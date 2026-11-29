@@ -1,0 +1,5 @@
+PySide6>=6.6
+numpy>=1.26
+pybind11>=2.12
+cmake>=3.28
+pytest>=8
