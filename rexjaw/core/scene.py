@@ -86,16 +86,29 @@ class AttrSpec:
 # --------------------------------------------------------------------------- nodes
 
 
+def _same_opt(a, b) -> bool:
+    """Optional per-key arrays are equal (None only equals None; NaN equals NaN)."""
+    if a is None or b is None:
+        return a is None and b is None
+    return a.shape == b.shape and np.array_equal(a, b, equal_nan=a.dtype.kind == "f")
+
+
 class Curve:
     """Animation curve: values at integer frames, evaluated with interpolation.
 
     interp: "linear" | "step" | "spline" (Catmull-Rom through the keys).
     Outside the key range the curve holds its first/last value.
+
+    Optional per-key tangents (graph editor): ``tangents`` holds one mode code
+    per key (rexjaw.core.curves.tangents.MODES; 0 = "auto" follows interp) and
+    ``slopes`` an (n, 2) array of [in, out] slopes per frame (NaN = automatic).
+    Both are None on curves that never had a tangent edited, and a curve whose
+    keys are all "auto" evaluates exactly as one without tangents.
     """
 
     INTERPS = ("linear", "step", "spline")
 
-    def __init__(self, frames=(), values=(), interp: str = "linear"):
+    def __init__(self, frames=(), values=(), interp: str = "linear", tangents=None, slopes=None):
         f = np.asarray(frames, np.int32).reshape(-1)
         v = np.asarray(values, np.float64).reshape(-1)
         if len(f) != len(v):
@@ -107,6 +120,12 @@ class Curve:
         if len(f) > 1 and np.any(np.diff(f) == 0):
             raise ValueError("Curve frames must be unique")
         self.frames, self.values, self.interp = f, v, interp
+        self.tangents = None if tangents is None else np.asarray(tangents, np.int8).reshape(-1)[order]
+        self.slopes = None if slopes is None else np.asarray(slopes, np.float64).reshape(-1, 2)[order]
+        if self.tangents is not None and len(self.tangents) != len(f):
+            raise ValueError("Curve tangents must have one entry per key")
+        if self.slopes is not None and len(self.slopes) != len(f):
+            raise ValueError("Curve slopes must have one row per key")
 
     def __len__(self) -> int:
         return len(self.frames)
@@ -114,13 +133,17 @@ class Curve:
     def __eq__(self, other: object) -> bool:
         return (isinstance(other, Curve) and self.interp == other.interp
                 and np.array_equal(self.frames, other.frames)
-                and np.array_equal(self.values, other.values))
+                and np.array_equal(self.values, other.values)
+                and _same_opt(self.tangents, other.tangents)
+                and _same_opt(self.slopes, other.slopes))
 
     def __repr__(self) -> str:
         return f"Curve({len(self)} keys, {self.interp})"
 
     def copy(self) -> "Curve":
-        return Curve(self.frames.copy(), self.values.copy(), self.interp)
+        return Curve(self.frames.copy(), self.values.copy(), self.interp,
+                     None if self.tangents is None else self.tangents.copy(),
+                     None if self.slopes is None else self.slopes.copy())
 
     def evaluate(self, frame):
         """Value at a frame (float) or at an array of frames."""
@@ -131,6 +154,10 @@ class Curve:
             out = np.full(x.shape, np.nan)
         elif len(f) == 1:
             out = np.full(x.shape, v[0])
+        elif self.tangents is not None and self.tangents.any():
+            from rexjaw.core.curves.tangents import evaluate as _eval_tangents
+
+            out = _eval_tangents(f, v, self.interp, self.tangents, self.slopes, x)
         elif self.interp == "step":
             i = np.clip(np.searchsorted(f, x, side="right") - 1, 0, len(f) - 1)
             out = v[i]
