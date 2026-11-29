@@ -1,0 +1,418 @@
+"""Solver panel, outlier finder, solve overlay and the Solve menu.
+
+The solve runs in a worker thread on a deep copy of the project, so the UI
+stays live; its commands are applied as ONE undo step ("Solve") when it ends.
+Hotkeys: F5 solve, Shift+F5 refine, Ctrl+F5 solve the current frame only,
+Alt+F5 cancel, F8 find outliers, Shift+F8 disable the listed outliers.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+import re
+import time
+
+import numpy as np
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QPen
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+                               QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+
+from rexjaw.core.solve import SolveOptions, survey
+from rexjaw.core.solve.api import LOSSES, MODES
+
+log = logging.getLogger("rexjaw.solve")
+
+MODE_LABELS = {"free": "Free move", "nodal": "Nodal (tripod)", "fixed_position": "Fixed position",
+               "nodal_offset": "Nodal with offset"}
+
+
+def parse_frames(text: str) -> list[int]:
+    """'5-8, 12' -> [5, 6, 7, 8, 12]."""
+    out: list[int] = []
+    for part in re.split(r"[,\s]+", text.strip()):
+        if not part:
+            continue
+        m = re.fullmatch(r"(-?\d+)\s*-\s*(-?\d+)", part)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            out += list(range(min(a, b), max(a, b) + 1))
+        else:
+            out.append(int(part))
+    return sorted(set(out))
+
+
+class _Worker(QObject):
+    progress = Signal(float, str)
+    finished = Signal(object, object)      # result, error
+
+    def __init__(self, project, options):
+        super().__init__()
+        self.project, self.options = project, options
+        self.cancelled = False
+
+    def run(self):
+        from rexjaw.core.solve import solve
+        try:
+            res = solve(self.project, self.options, progress=lambda f, t: self.progress.emit(float(f), str(t)),
+                        cancel=lambda: self.cancelled)
+            self.finished.emit(res, None)
+        except Exception as exc:  # reported in the panel
+            self.finished.emit(None, exc)
+
+
+class SolverPanel(QWidget):
+    solve_done = Signal(object)
+
+    def __init__(self, window):
+        super().__init__()
+        self.win = window
+        self.thread: QThread | None = None
+        self.worker: _Worker | None = None
+        self.last_result = None
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.mode = QComboBox()
+        for m in MODES:
+            self.mode.addItem(MODE_LABELS[m], m)
+        form.addRow("Camera motion", self.mode)
+        self.cameras = QComboBox()
+        self.cameras.addItems(["All cameras", "Active camera"])
+        form.addRow("Cameras", self.cameras)
+        self.groups = QComboBox()
+        self.groups.addItems(["All groups", "Selected groups"])
+        form.addRow("Point groups", self.groups)
+        rng = QHBoxLayout()
+        self.whole = QCheckBox("Whole shot")
+        self.whole.setChecked(True)
+        self.first = QSpinBox()
+        self.last = QSpinBox()
+        for sb in (self.first, self.last):
+            sb.setRange(-1000000, 1000000)
+            sb.setEnabled(False)
+        self.first.setValue(1)
+        self.last.setValue(100)
+        self.whole.toggled.connect(lambda on: (self.first.setEnabled(not on), self.last.setEnabled(not on)))
+        rng.addWidget(self.whole)
+        rng.addWidget(self.first)
+        rng.addWidget(QLabel("to"))
+        rng.addWidget(self.last)
+        form.addRow("Frames", rng)
+        self.only = QLineEdit()
+        self.only.setPlaceholderText("e.g. 5-8, 12 (empty = all)")
+        form.addRow("Solve only", self.only)
+        lay.addLayout(form)
+
+        box = QGroupBox("Solve for")
+        bl = QVBoxLayout(box)
+        self.c_focal = QCheckBox("Focal length")
+        self.c_zoom = QCheckBox("Animated focal (zoom)")
+        self.c_center = QCheckBox("Lens centre")
+        self.c_rs = QCheckBox("Rolling shutter readout")
+        self.c_stereo = QCheckBox("Stereo interocular / convergence")
+        self.c_points = QCheckBox("Points")
+        self.c_points.setChecked(True)
+        self.dist = QLineEdit()
+        self.dist.setPlaceholderText("distortion parameters, e.g. k1 k2")
+        for w in (self.c_focal, self.c_zoom, self.c_center, self.c_rs, self.c_stereo, self.c_points, self.dist):
+            bl.addWidget(w)
+        lay.addWidget(box)
+
+        form2 = QFormLayout()
+        self.loss = QComboBox()
+        self.loss.addItems(list(LOSSES))
+        form2.addRow("Robust loss", self.loss)
+        self.iters = QSpinBox()
+        self.iters.setRange(1, 1000)
+        self.iters.setValue(50)
+        form2.addRow("Max iterations", self.iters)
+        self.smooth = QDoubleSpinBox()
+        self.smooth.setRange(0, 1e6)
+        self.smooth.setValue(1.0)
+        form2.addRow("Zoom smoothness", self.smooth)
+        lay.addLayout(form2)
+
+        btns = QHBoxLayout()
+        self.b_solve = QPushButton("Solve")
+        self.b_refine = QPushButton("Refine")
+        self.b_cancel = QPushButton("Cancel")
+        self.b_cancel.setEnabled(False)
+        self.b_solve.clicked.connect(lambda: self.start(refine=False))
+        self.b_refine.clicked.connect(lambda: self.start(refine=True))
+        self.b_cancel.clicked.connect(self.cancel)
+        for b in (self.b_solve, self.b_refine, self.b_cancel):
+            btns.addWidget(b)
+        lay.addLayout(btns)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.status = QLabel("")
+        lay.addWidget(self.bar)
+        lay.addWidget(self.status)
+        self.show_overlay = QCheckBox("Show solved points in the viewport")
+        self.show_overlay.setChecked(True)
+        self.show_overlay.toggled.connect(lambda _on: self.win.viewport.update())
+        lay.addWidget(self.show_overlay)
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        lay.addWidget(self.report, 1)
+
+    # ---------------------------------------------------------------- options
+    def options(self, refine: bool = False, frames=None) -> SolveOptions:
+        w = self.win
+        cams = []
+        if self.cameras.currentIndex() == 1 and w.active_camera() is not None:
+            cams = [w.active_camera().id]
+        groups = []
+        if self.groups.currentIndex() == 1:
+            p = w.session.project
+            for nid in w.browser.selected_ids():
+                n = p.try_find(nid)
+                if n is None:
+                    continue
+                if n.KIND == "group":
+                    groups.append(n.id)
+                elif n.KIND == "point":
+                    groups.append(p.group_of(n.id).id)
+            groups = list(dict.fromkeys(groups))
+        only = frames if frames is not None else (parse_frames(self.only.text()) or None)
+        return SolveOptions(
+            cameras=cams, groups=groups,
+            frame_range=None if self.whole.isChecked() else (self.first.value(), self.last.value()),
+            frames=only, mode=self.mode.currentData(), solve_focal=self.c_focal.isChecked(),
+            animated_focal=self.c_zoom.isChecked(), solve_lens_center=self.c_center.isChecked(),
+            solve_rolling_shutter=self.c_rs.isChecked(), solve_stereo=self.c_stereo.isChecked(),
+            solve_points=self.c_points.isChecked(),
+            solve_distortion=[t for t in re.split(r"[,\s]+", self.dist.text().strip()) if t],
+            robust_loss=self.loss.currentText(), max_iterations=self.iters.value(),
+            focal_smoothness=self.smooth.value(), refine=refine)
+
+    # ------------------------------------------------------------------- run
+    @property
+    def running(self) -> bool:
+        return self.thread is not None
+
+    def start(self, refine: bool = False, frames=None, wait: bool = False) -> None:
+        if self.running:
+            return
+        opts = self.options(refine, frames)
+        project = copy.deepcopy(self.win.session.project)
+        self._depth = self.win.session.undo_stack.depth
+        self._t0 = time.perf_counter()
+        self.worker = _Worker(project, opts)
+        self.thread = QThread(self)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self._progress)
+        self.worker.finished.connect(self._finished)
+        self.b_solve.setEnabled(False)
+        self.b_refine.setEnabled(False)
+        self.b_cancel.setEnabled(True)
+        self.bar.setValue(0)
+        self.status.setText("Solving...")
+        self.thread.start()
+        if wait:  # scripting and tests
+            while self.running:
+                self.thread.wait(20)
+                from PySide6.QtWidgets import QApplication
+                QApplication.processEvents()
+
+    def cancel(self) -> None:
+        if self.worker is not None:
+            self.worker.cancelled = True
+            self.status.setText("Cancelling...")
+
+    def _progress(self, frac: float, text: str) -> None:
+        self.bar.setValue(int(1000 * max(0.0, min(1.0, frac))))
+        self.status.setText(text)
+
+    def _finished(self, res, err) -> None:
+        self.thread.quit()
+        self.thread.wait()
+        self.thread = None
+        self.worker = None
+        self.b_solve.setEnabled(True)
+        self.b_refine.setEnabled(True)
+        self.b_cancel.setEnabled(False)
+        from rexjaw.core.solve import SolveCancelled
+        if err is not None:
+            msg = "Solve cancelled" if isinstance(err, SolveCancelled) else f"Solve failed: {err}"
+            self.status.setText(msg)
+            (log.info if isinstance(err, SolveCancelled) else log.error)(msg)
+            self.bar.setValue(0)
+            return
+        s = self.win.session
+        if s.undo_stack.depth != self._depth:
+            log.warning("The project changed during the solve; applying the solve on top")
+        try:
+            s.batch("Solve", res.commands())
+        except Exception as exc:
+            self.status.setText(f"Could not apply the solve: {exc}")
+            log.error("Could not apply the solve: %s", exc)
+            return
+        self.last_result = res
+        rep = res.report
+        self.bar.setValue(1000)
+        self.status.setText(rep.summary())
+        self.report.setPlainText(format_report(rep, s.project))
+        log.info("Solve: %s", rep.summary())
+        self.win.viewport.update()
+        self.solve_done.emit(res)
+
+
+def format_report(rep, project) -> str:
+    lines = [f"Average error   {rep.average_px:.3f} px", f"Worst error     {rep.worst_px:.3f} px",
+             f"Frames solved   {rep.frames_solved}", f"Time            {rep.seconds:.2f} s", "", "Solved:"]
+    lines += [f"  {p}" for p in rep.params_solved]
+    for k, v in rep.focal_mm.items():
+        lines.append(f"  {k} focal = {v:.3f} mm")
+    for k, v in rep.extra.items():
+        lines.append(f"  {k} = {np.round(v, 4).tolist() if isinstance(v, list) else round(float(v), 5)}")
+    for cid, d in rep.per_frame.items():
+        node = project.try_find(cid)
+        if d:
+            worst = max(d, key=d.get)
+            lines.append(f"  {getattr(node, 'name', cid)}: worst frame {worst} ({d[worst]:.3f} px)")
+    if rep.messages:
+        lines += ["", "Notes:"] + [f"  {m}" for m in rep.messages]
+    return "\n".join(lines)
+
+
+class OutlierPanel(QWidget):
+    def __init__(self, window):
+        super().__init__()
+        self.win = window
+        lay = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.threshold = QDoubleSpinBox()
+        self.threshold.setRange(0.01, 1000)
+        self.threshold.setValue(2.0)
+        self.threshold.setSuffix(" px")
+        self.b_find = QPushButton("Find")
+        self.b_find.clicked.connect(self.find)
+        row.addWidget(QLabel("Over"))
+        row.addWidget(self.threshold)
+        row.addWidget(self.b_find)
+        lay.addLayout(row)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.list.itemSelectionChanged.connect(self._select)
+        lay.addWidget(self.list, 1)
+        row2 = QHBoxLayout()
+        self.b_disable = QPushButton("Disable selected")
+        self.b_disable_all = QPushButton("Disable all")
+        self.b_disable.clicked.connect(lambda: self.disable(selected_only=True))
+        self.b_disable_all.clicked.connect(lambda: self.disable(selected_only=False))
+        row2.addWidget(self.b_disable)
+        row2.addWidget(self.b_disable_all)
+        lay.addLayout(row2)
+
+    def find(self) -> list:
+        found = survey.find_outliers(self.win.session.project, self.threshold.value())
+        self.list.clear()
+        for pid, name, err in found:
+            it = QListWidgetItem(f"{name}    {err:.3f} px")
+            it.setData(Qt.UserRole, pid)
+            self.list.addItem(it)
+        return found
+
+    def _ids(self, selected_only: bool) -> list[str]:
+        items = self.list.selectedItems() if selected_only else [self.list.item(i) for i in range(self.list.count())]
+        return [it.data(Qt.UserRole) for it in items]
+
+    def _select(self) -> None:
+        ids = self._ids(True)
+        if ids:
+            self.win.browser.select(ids)
+
+    def disable(self, selected_only: bool = False) -> None:
+        ids = self._ids(selected_only)
+        if ids:
+            self.win.session.batch(f"Disable {len(ids)} outliers", survey.disable_commands(ids))
+            self.find()
+
+
+def _overlay(window, panel: SolverPanel):
+    """Draw each solved point's reprojection and its deviation from the track."""
+    from rexjaw.core import lens as lensmod
+    from rexjaw.core.solve.build import camera_has_pose, plate_size
+    from rexjaw.core.solve.transforms import camera_to_world, group_to_world
+
+    def draw(painter, xf, frame):
+        if not panel.show_overlay.isChecked():
+            return
+        cam = window.active_camera()
+        if cam is None or not camera_has_pose(cam):
+            return
+        p = window.session.project
+        (W, H), _ = plate_size(p, cam)
+        lens = p.try_find(cam.lens_id) if cam.lens_id else None
+        M = camera_to_world(cam, frame)
+        f = cam.value("focal", frame, lens.value("focal_mm", frame) if lens is not None else 35.0)
+        fx = f * W / cam.filmback[0]
+        fy = fx * cam.pixel_aspect
+        co = lens.center_offset if lens is not None else (0.0, 0.0)
+        cx, cy = W / 2 + co[0] * W / cam.filmback[0], H / 2 - co[1] * W * cam.pixel_aspect / cam.filmback[0]
+        shot = frame * cam.sync_rate + cam.frame_offset
+        X, tracked = [], []
+        for g in p.groups:
+            T = group_to_world(p, g, shot) if g.kind == "object" else np.eye(4)
+            for pt in g.points:
+                if not pt.solved:
+                    continue
+                if g.kind == "mocap":
+                    if "pos_x" not in pt.curves:
+                        continue
+                    pos = np.array([pt.curves[c].evaluate(shot) for c in ("pos_x", "pos_y", "pos_z")])
+                else:
+                    pos = T[:3, :3] @ np.asarray(pt.pos) + T[:3, 3]
+                tr = pt.tracks.get(cam.id)
+                X.append(pos)
+                tracked.append(tr.at(frame) if tr is not None else None)
+        if not X:
+            return
+        X = np.array(X)
+        xc = (X - M[:3, 3]) @ M[:3, :3]
+        z = -xc[:, 2]
+        ok = z > 1e-9
+        uv = np.c_[cx + fx * xc[:, 0] / np.where(ok, z, 1), cy - fy * xc[:, 1] / np.where(ok, z, 1)]
+        uv = lensmod.distort(cam, lens, frame, uv, W, H)
+        pen_p = QPen(QColor("#4cd964"))
+        pen_p.setWidthF(1.2)
+        pen_e = QPen(QColor("#ff3b30"))
+        pen_e.setWidthF(1.0)
+        for (u, v), t, good in zip(uv, tracked, ok):
+            if not good:
+                continue
+            wx, wy = xf.image_to_widget(float(u), float(v))
+            painter.setPen(pen_p)
+            painter.drawLine(int(wx - 4), int(wy), int(wx + 4), int(wy))
+            painter.drawLine(int(wx), int(wy - 4), int(wx), int(wy + 4))
+            if t is not None:
+                tx, ty = xf.image_to_widget(*t)
+                painter.setPen(pen_e)
+                painter.drawLine(int(wx), int(wy), int(tx), int(ty))
+    return draw
+
+
+def install(window):
+    panel = SolverPanel(window)
+    outliers = OutlierPanel(window)
+    window.add_dock(panel, "Solver", "dock.solve", Qt.RightDockWidgetArea, layouts=("Solving",))
+    window.add_dock(outliers, "Outliers", "dock.solve_outliers", Qt.RightDockWidgetArea, layouts=("Solving",))
+    reg = window.reg
+    m = window.solve_menu
+    m.addAction(reg.add("solve.run", "&Solve", lambda: panel.start(False), "Solve cameras and points", default="F5"))
+    m.addAction(reg.add("solve.refine", "&Refine solve", lambda: panel.start(True),
+                        "Refine the current solve", default="Shift+F5"))
+    m.addAction(reg.add("solve.current_frame", "Solve &current frame",
+                        lambda: panel.start(True, frames=[int(window.playback.frame)]),
+                        "Re-solve only the current frame", default="Ctrl+F5"))
+    m.addAction(reg.add("solve.cancel", "Ca&ncel solve", panel.cancel, default="Alt+F5"))
+    m.addSeparator()
+    m.addAction(reg.add("solve.find_outliers", "Find &outliers", outliers.find, default="F8"))
+    m.addAction(reg.add("solve.disable_outliers", "&Disable outliers", lambda: outliers.disable(False),
+                        default="Shift+F8"))
+    m.addSeparator()
+    window.viewport.overlays.append(_overlay(window, panel))
+    return {"panel": panel, "outliers": outliers}
