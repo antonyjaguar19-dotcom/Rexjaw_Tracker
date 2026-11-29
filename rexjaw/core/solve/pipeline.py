@@ -452,6 +452,8 @@ def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
         if need:
             ok = _init_object(b, out, oi, cancel)
             if not ok:
+                ok = _init_object_in_rest(b, out, oi)
+            if not ok:
                 b.messages.append(f"{b.obj_groups[oi].name}: could not start the object solve")
                 continue
         else:
@@ -503,6 +505,46 @@ def _object_scale_prior(b: Build, out: Outcome, oi: int):
     d0 = float(np.linalg.norm(st.PX[i] - st.PX[j]))
     p.border[[i, j]] = True
     return [T.PointFunction([i, j], T.distance_fn(d0), 1e-2 * p.fpx / max(d0, 1e-9), 1e-6 * max(d0, 1e-9))]
+
+
+def _init_object_in_rest(b: Build, out: Outcome, oi: int) -> bool:
+    """Fallback start for small objects: assume the current motion (curves,
+    or none) and triangulate the points in rest space through the camera and
+    the pivot chain. The bundle then solves the motion."""
+    p, st = b.problem, out.st
+    o = p.objs[oi]
+    rows = np.arange(o.row0, o.row0 + len(o.shot))
+    T = np.zeros((len(st.OCH), 4, 4))
+    T[:, :3, :] = p.object_transforms(st)
+    T[:, 3, 3] = 1
+    found = False
+    for i in np.nonzero(p.point_obj == oi)[0]:
+        obs = np.nonzero((p.o_pt == i) & out.row_ok[p.o_prow])[0]
+        obs = [k for k in obs if p.cams[p.o_cam[k]].master < 0]
+        if b.pt_fixed[i]:
+            out.pt_ok[i] = True
+            found = True
+            continue
+        if len(obs) < 2:
+            continue
+        poses, intrs, uvs = [], [], []
+        for k in obs:
+            R, C = row_pose(p, st, int(p.o_prow[k]))
+            Ti = invert(T[p.o_orow[k]])
+            poses.append((Ti[:3, :3] @ R, Ti[:3, :3] @ C + Ti[:3, 3]))
+            intrs.append(row_intr(p, st, int(p.o_row[k])))
+            uvs.append(p.o_ideal[k])
+        X = geo.triangulate(poses, intrs, uvs)
+        if X is None:
+            continue
+        st.PX[i] = geo.refine_point(X, poses, intrs, uvs, 5)
+        out.pt_ok[i] = True
+        found = True
+    if found:
+        out.obj_ok[rows] = True
+        if not _object_has_scale(b, oi) and len(o.shot):
+            b.obj_gauge_fixed.setdefault(oi, o.row0)
+    return found
 
 
 def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
@@ -624,6 +666,9 @@ def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
             else:
                 lo = m1
         kk = float(np.exp((lo + hi) / 2))
+        import os
+        if os.environ.get("RJ_DEBUG"):
+            print("k grid", [(round(float(g_), 4), round(float(c_), 6)) for g_, c_ in zip(grid[::5], costs[::5])], "kk", kk, lock_cost(kk), "locked", locked_k)
     if kk is None:
         depth = np.median([np.linalg.norm(Xo - OC[s][1], axis=1).mean() for s in shots])
         kk = p.scale / max(depth, 1e-12) if depth > 0 else 1.0

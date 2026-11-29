@@ -156,3 +156,36 @@ def channels_of(motion_4x4: np.ndarray, order="ZXY"):
 
 __all__ = ["SynthCamera", "SynthGroup", "build", "box_points", "free_move", "nodal_pan",
            "project_point", "compose", "invert", "Curve"]
+
+
+def door_shot(n_frames=60, noise=0.1, seed=7, open_deg=-70.0, rest_deg=40.0, hinge=(-50.0, 0.0, -400.0),
+              order="ZXY", survey=8):
+    """Static set plus a door swinging on a vertical hinge. The door panel's rest
+    pose is turned ``rest_deg`` about the hinge; it opens by ``open_deg``.
+    Returns (session, truth, theta(shot) function)."""
+    rng = np.random.default_rng(seed)
+    hinge = np.asarray(hinge, np.float64)
+    P0 = compose(np.eye(3), hinge)
+
+    def theta(s):
+        return open_deg * max(0.0, (s - 1) / (n_frames - 1)) ** 1.2
+
+    def motion(s):
+        return P0 @ compose(euler_to_matrix([0.0, theta(s), 0.0], order)) @ invert(P0)
+
+    gx, gy = np.meshgrid(np.linspace(5, 85, 5), np.linspace(-90, 90, 7))
+    door = np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)]
+    door = np.r_[door, [[75, 0, 6], [75, 8, 6], [80, -4, 8]]]
+    door = door @ euler_to_matrix([0, rest_deg, 0]).T + hinge
+    static = box_points(rng, 80)
+    cam = SynthCamera("Cam", np.arange(1, n_frames + 1), free_move(n_frames), focal=lambda s: 35.0)
+    s, truth = build([cam], [SynthGroup("camera", static, name="Set"),
+                             SynthGroup("object", door, motion, name="Door", attrs={"rotation_order": order})],
+                     noise=noise, seed=seed)
+    grp = next(g for g in s.project.groups if g.kind == "camera")
+    for pt in grp.points[:survey]:
+        s.set_attr(pt.id, "survey", "exact")
+        s.set_attr(pt.id, "survey_pos", tuple(truth["points"][pt.id]))
+    s.undo_stack.clear()
+    truth["hinge"] = hinge
+    return s, truth, theta

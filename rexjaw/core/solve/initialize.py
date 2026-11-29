@@ -301,19 +301,37 @@ class Grower:
 # ------------------------------------------------------------- entry points
 
 def init_free(p: Problem, st: State, cam: int, obs, fCH, animated_focal=False, cancel=None,
-              depth_target=100.0, fG=None):
+              depth_target=100.0, fG=None, max_candidates=3):
     """Two-view start on camera ``cam`` then incremental growth.
-    Returns the Grower (state, registered rows, triangulated points) or None."""
+
+    Flat scenes give several valid two-view solutions; each is grown and the
+    one with the lowest final error wins. Returns the Grower (state,
+    registered rows, triangulated points) or None."""
     c = p.cams[cam]
-    g = Grower(p, st, obs, fCH, cancel=cancel, animated_focal=animated_focal)
-    g.fG = fG
-    rows = [r for r in range(c.row0, c.row0 + len(c.frames)) if r in g.by_row]
+    probe = Grower(p, st, obs, fCH, cancel=cancel, animated_focal=animated_focal)
+    rows = [r for r in range(c.row0, c.row0 + len(c.frames)) if r in probe.by_row]
     if len(rows) < 2:
         return None
-    pair = _pick_pair(g, rows)
+    pair = _pick_pair(probe, rows)
     if pair is None:
         return None
-    ra, rb, Rcv, tcv, Xcv, good, pts = pair
+    ra, rb, cands, pts = pair
+    best = None
+    for Rcv, tcv, Xcv, good, _ in cands[:max_candidates]:
+        g = Grower(p, st.copy(), obs, fCH, cancel=cancel, animated_focal=animated_focal)
+        g.fG = fG
+        _start_pair(p, g, ra, rb, Rcv, tcv, Xcv, good, pts, depth_target)
+        g.bundle(20)
+        g.grow(rows)
+        sel = np.nonzero(g.active())[0]
+        e = float(np.mean(obs_errors(p, g.st, sel))) if len(sel) else 1e9
+        score = (int(g.reg.sum()), -e)
+        if best is None or score > best[0]:
+            best = (score, g)
+    return best[1]
+
+
+def _start_pair(p, g, ra, rb, Rcv, tcv, Xcv, good, pts, depth_target):
     st = g.st
     # camera a at the origin looking down -Z, scale 1 between a and b
     set_row_pose(p, st, ra, np.eye(3), np.zeros(3), near=np.zeros(3))
@@ -333,9 +351,6 @@ def init_free(p: Problem, st: State, cam: int, obs, fCH, animated_focal=False, c
     p.scale = depth_target
     g.extra = _gauge_terms(p, st, ra, rb)
     g.ref = (ra, rb)
-    g.bundle(20)
-    g.grow(rows)
-    return g
 
 
 def _pick_pair(g: Grower, rows):
@@ -373,12 +388,13 @@ def _pick_pair(g: Grower, rows):
     if best is None:
         return None
     _, a, b, R, t, X, good, common, oa, ob = best
-    # the chosen pair again, now also with homography candidates (flat scenes)
-    res = geo.two_view(p.o_ideal[oa], p.o_ideal[ob], row_intr(p, st, int(p.o_row[oa[0]])),
-                       row_intr(p, st, int(p.o_row[ob[0]])), with_h=True)
-    if res is not None and res[3].sum() >= good.sum():
-        R, t, X, good, _ = res
-    return a, b, R, t, X, good, common
+    # the chosen pair again, now with every plausible candidate (flat scenes
+    # have two valid solutions; homography decompositions included)
+    cands = geo.two_view(p.o_ideal[oa], p.o_ideal[ob], row_intr(p, st, int(p.o_row[oa[0]])),
+                         row_intr(p, st, int(p.o_row[ob[0]])), with_h=True, all_candidates=True)
+    if not cands:
+        cands = [(R, t, X, good, None)]
+    return a, b, cands, common
 
 
 def init_from_known(p: Problem, st: State, rows, obs, fCH, known_pts, animated_focal=False,

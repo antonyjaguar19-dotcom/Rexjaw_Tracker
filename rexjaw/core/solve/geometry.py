@@ -130,13 +130,14 @@ def relative_pose_candidates(n1, n2, thresh, with_h=True):
     return out, inl
 
 
-def two_view(uv1, uv2, intr1, intr2, px_thresh=1.5, with_h=True):
+def two_view(uv1, uv2, intr1, intr2, px_thresh=1.5, with_h=True, all_candidates=False):
     """Best two-view reconstruction. Returns (Rcv, tcv, X (n,3) in camera-1
     OpenCV space, good mask, median angle deg) or None."""
     n1, n2 = normalize(uv1, intr1), normalize(uv2, intr2)
     f = 0.5 * (intr1[0] + intr2[0])
     cands, _ = relative_pose_candidates(n1, n2, px_thresh / f, with_h)
     best = None
+    found = []
     P1 = np.hstack([np.eye(3), np.zeros((3, 1))])
     for R, t in cands:
         P2 = np.hstack([R, t[:, None]])
@@ -160,10 +161,20 @@ def two_view(uv1, uv2, intr1, intr2, px_thresh=1.5, with_h=True):
         med = float(np.median(ang[good]))
         err = float(np.median(np.r_[e1[good], e2[good]]))
         key = (score, -err)
+        found.append((key, R, t, X, good & (ang > 0.25), med))
         if best is None or key > best[0]:
-            best = (key, R, t, X, good & (ang > 0.25), med)
+            best = found[-1]
     if best is None:
-        return None
+        return [] if all_candidates else None
+    if all_candidates:
+        found.sort(key=lambda x: x[0], reverse=True)
+        keep = [f for f in found if f[0][0] >= 0.8 * best[0][0]]
+        # drop near-duplicates (same rotation)
+        out = []
+        for f in keep:
+            if all(np.linalg.norm(f[1] - o[0]) > 1e-3 for o in out):
+                out.append(f[1:])
+        return out
     return best[1], best[2], best[3], best[4], best[5]
 
 
