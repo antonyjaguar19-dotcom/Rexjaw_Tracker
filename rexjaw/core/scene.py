@@ -6,6 +6,7 @@ Pure Python and NumPy; no Qt.
 """
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Iterator
@@ -216,6 +217,9 @@ class Lens(Node):
     center_offset: tuple[float, float] = (0.0, 0.0)
     squeeze: float = 1.0
     distortion: dict[str, float] = field(default_factory=dict)
+    # Dynamic distortion: parameter name -> lookup table over focal and/or
+    # focus distance (JSON-safe; format in rexjaw/core/lens/dynamic.py).
+    dynamic: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -556,7 +560,8 @@ class Project(Node):
 
         d = nd(self)
         d["schema"] = SCHEMA_VERSION
-        d["lenses"] = [nd(l) | {"distortion": dict(l.distortion)} for l in self.lenses]
+        d["lenses"] = [nd(l) | {"distortion": dict(l.distortion), "dynamic": copy.deepcopy(l.dynamic)}
+                       for l in self.lenses]
         d["cameras"] = [nd(c) for c in self.cameras]
         d["groups"] = [group_dict(g) for g in self.groups]
         d["constraints"] = [nd(c) | {"point_ids": list(c.point_ids), "extra": dict(c.extra)}
@@ -580,6 +585,7 @@ class Project(Node):
             lens = Lens()
             ld_(lens, d)
             lens.distortion = {str(k): float(v) for k, v in d.get("distortion", {}).items()}
+            lens.dynamic = copy.deepcopy(dict(d.get("dynamic", {})))
             proj.lenses.append(lens)
         for d in data.get("cameras", []):
             cam = Camera()
