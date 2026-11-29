@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from rexjaw.core import lens as lensmod
-from rexjaw.core.solve import terms as T
 from rexjaw.core.solve.problem import CamSpec, LensSpec, ObjSpec, Problem, State
 from rexjaw.core.solve.transforms import group_to_world, pivot_frame
 
