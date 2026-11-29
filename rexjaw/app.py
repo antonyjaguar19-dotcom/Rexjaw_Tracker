@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from rexjaw.core.autosave import AutosaveSession
 from rexjaw.ui import theme
 from rexjaw.ui.main_window import MainWindow
+from rexjaw.ui.viewport import set_default_gl_format
 
 
 def offer_recovery(win: MainWindow) -> None:
@@ -34,6 +35,7 @@ def offer_recovery(win: MainWindow) -> None:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    set_default_gl_format()
     app = QApplication(argv)
     app.setApplicationName("RexJaw Tracker")
     theme.apply(app)

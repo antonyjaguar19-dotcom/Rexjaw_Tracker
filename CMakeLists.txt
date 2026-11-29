@@ -10,6 +10,7 @@ find_package(pybind11 CONFIG REQUIRED)
 pybind11_add_module(_core
     cpp/src/bindings.cpp
     cpp/src/camera.cpp
+    cpp/src/image.cpp
 )
 target_include_directories(_core PRIVATE cpp/include)
 

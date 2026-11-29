@@ -53,6 +53,9 @@ class AttributeEditor(QWidget):
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
         self.session = session
+        # kind -> function(node) returning [(label, value)] for combo-box kinds
+        # such as "colorspace" and "layer"; set by the main window.
+        self.choice_providers: dict[str, Callable[[Node], list[tuple[str, str]]]] = {}
         self.ids: list[str] = []
         self.fields: dict[str, _Field] = {}
         self.title = QLabel("Nothing selected")
@@ -100,7 +103,7 @@ class AttributeEditor(QWidget):
         )
         boxes: dict[str, QFormLayout] = {}
         for spec in n0.ATTRS:
-            if len(nodes) > 1 and spec.name == "name":
+            if spec.hidden or (len(nodes) > 1 and spec.name == "name"):
                 continue
             form = boxes.get(spec.group)
             if form is None:
@@ -170,6 +173,8 @@ class AttributeEditor(QWidget):
             return _Field(w, w.setCurrentText, [w])
         if k == "ref":
             return self._ref_field(spec)
+        if k in self.choice_providers:
+            return self._choice_field(spec, self.choice_providers[k])
         if k in ("vec2", "vec3"):
             return self._vec_field(spec, 2 if k == "vec2" else 3)
         if k == "color":
@@ -218,6 +223,24 @@ class AttributeEditor(QWidget):
                 s.setValue(float(x))
 
         return _Field(holder, show, list(spins))
+
+    def _choice_field(self, spec: AttrSpec, provider: Callable[[Node], list[tuple[str, str]]]) -> _Field:
+        w = QComboBox()
+
+        def show(value: str) -> None:
+            nodes = self._nodes()
+            w.clear()
+            choices = provider(nodes[0]) if nodes else []
+            for label, val in choices:
+                w.addItem(label, val)
+            i = w.findData(value)
+            if i < 0 and value:
+                w.addItem(f"{value} (not available)", value)
+                i = w.count() - 1
+            w.setCurrentIndex(max(0, i))
+
+        w.activated.connect(lambda _i: self._commit(spec.name, w.currentData() or ""))
+        return _Field(w, show, [w])
 
     def _ref_field(self, spec: AttrSpec) -> _Field:
         w = QComboBox()

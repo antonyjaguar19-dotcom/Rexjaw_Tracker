@@ -30,6 +30,34 @@ def test_project_points_matches_numpy():
     np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-9)
 
 
+def test_assemble_rgba_matches_numpy():
+    core = _core()
+    rng = np.random.default_rng(3)
+    src = rng.uniform(-2, 70000, size=(12, 18, 5)).astype(np.float16)
+    src[0, 0, 0] = np.float16(6e-6)   # subnormal half
+    src[0, 1, 0] = np.float16("inf")
+    # channel pick, no shrink: bit-exact copy
+    out = core.assemble_rgba(src.view(np.uint16), [4, 2, 0, -1], 1).view(np.float16)
+    assert np.array_equal(out[..., 0], src[..., 4]) and np.array_equal(out[..., 2], src[..., 0])
+    assert np.all(out[..., 3] == 1.0)
+    # 3x shrink: box mean, rounded to half
+    small = rng.uniform(0, 4, size=(9, 12, 3)).astype(np.float16)
+    got = core.assemble_rgba(small.view(np.uint16), [0, 1, 2, -1], 3).view(np.float16)
+    ref = small.astype(np.float32).reshape(3, 3, 4, 3, 3).mean(axis=(1, 3)).astype(np.float16)
+    assert got.shape == (3, 4, 4)
+    np.testing.assert_array_equal(got[..., :3], ref)
+    with pytest.raises(ValueError):
+        core.assemble_rgba(small.view(np.uint16), [0, 1, 7, -1], 1)
+
+
+def test_half_roundtrip_all_values():
+    core = _core()
+    allh = np.arange(65536, dtype=np.uint16).reshape(1, -1, 1)
+    out = core.assemble_rgba(allh, [0, 0, 0, 0], 1)
+    finite = np.isfinite(allh.view(np.float16)).reshape(-1)
+    assert np.array_equal(out[0, finite, 0], allh[0, finite, 0])
+
+
 def test_behind_camera_is_nan_and_shapes_checked():
     core = _core()
     K, R = np.eye(3), np.eye(3)

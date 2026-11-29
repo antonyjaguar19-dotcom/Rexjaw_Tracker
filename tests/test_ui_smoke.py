@@ -1,4 +1,4 @@
-"""Main window builds offscreen and its actions drive the session."""
+﻿"""Main window builds offscreen and its actions drive the session."""
 import pytest
 
 pytest.importorskip("PySide6")
@@ -15,7 +15,7 @@ def app():
 
 
 def test_window_create_edit_undo(app, tmp_path):
-    win = MainWindow(Prefs(), Hotkeys())
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     s = win.session
     win.reg["create.lens"].trigger()
     win.reg["create.camera"].trigger()
@@ -50,7 +50,7 @@ def test_window_create_edit_undo(app, tmp_path):
 
 
 def test_layouts_switch_and_save(app):
-    win = MainWindow(Prefs(), Hotkeys())
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     win.layouts.apply("Lineup")
     assert win.dock_browser.isHidden()
     win.layouts.apply("Solving")
@@ -58,6 +58,31 @@ def test_layouts_switch_and_save(app):
     win.layouts.save_current("Mine")
     assert "Mine" in win.layouts.names()
     win.session.undo_stack.set_clean()
+    win.close()
+
+
+def test_footage_panel_sets_camera_and_shows_frames(app, tmp_path):
+    import numpy as np
+
+    from rexjaw.core import image_io
+
+    for f in (11, 12, 14):
+        image_io.write(str(tmp_path / f"sh.{f:04d}.exr"), np.full((8, 16, 4), 0.5, np.float32))
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    s = win.session
+    cam = s.add_camera()
+    win.set_active_camera(cam.id)
+    win.footage._set_footage(str(tmp_path / "sh.0012.exr"))
+    assert (cam.first_frame, cam.last_frame) == (11, 14)
+    assert cam.footage.endswith("sh.####.exr")
+    assert cam.input_colorspace == "Linear Rec.709 (sRGB)"
+    assert (win.playback.first, win.playback.last) == (11, 14)
+    assert win._layer_choices(cam) == [("RGBA", "0:")]
+    assert win.plates.frame_blocking(cam, 12) is not None
+    assert win.plates.is_missing(cam, 13)
+    s.undo()  # one step undoes footage, range and colour space
+    assert cam.footage == "" and cam.last_frame == 100
+    s.undo_stack.set_clean()
     win.close()
 
 

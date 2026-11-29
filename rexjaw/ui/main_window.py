@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDockWidget,
@@ -14,26 +14,39 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QToolBar,
+    QVBoxLayout,
+    QWidget,
 )
 
 from rexjaw import __version__
 from rexjaw.api import Session
 from rexjaw.core.autosave import AutosaveSession
+from rexjaw.core.color import ColorManager
 from rexjaw.core.config import Hotkeys, Prefs
+from rexjaw.core.plates import PlateManager
 from rexjaw.core.project_io import EXTENSION
-from rexjaw.core.scene import PointGroup
+from rexjaw.core.scene import Camera, Node, PointGroup
 from rexjaw.ui.actions import ActionRegistry
 from rexjaw.ui.attribute_editor import AttributeEditor
 from rexjaw.ui.dialogs import HotkeyEditor, PreferencesDialog
+from rexjaw.ui.footage_panel import FootagePanel
+from rexjaw.ui.image_controls import ImageControlsPanel
 from rexjaw.ui.layouts import BUILT_IN, LayoutManager
 from rexjaw.ui.log_panel import LogPanel
 from rexjaw.ui.object_browser import ObjectBrowser
+from rexjaw.ui.playback import PlaybackController
+from rexjaw.ui.playback_bar import PlaybackBar
 from rexjaw.ui.viewport import Viewport2D
 
 log = logging.getLogger("rexjaw.ui")
 
 _FILTER = f"RexJaw project (*{EXTENSION})"
 _LAST = "__last__"
+_PREFETCH_SECONDS = 3.0
+
+
+class _FrameReady(QObject):
+    ready = Signal(object)  # FrameKey, emitted from reader threads
 
 
 class MainWindow(QMainWindow):
@@ -47,26 +60,77 @@ class MainWindow(QMainWindow):
         self.autosave.start()
         self._autosaved_depth = -1
 
+        # plates and colour
+        from rexjaw.core.decode_pool import default_process_count
+
+        n = self.prefs.decode_processes
+        procs = default_process_count() if n == 0 else max(0, n)
+        self.plates = PlateManager(self.prefs.cache_mb, processes=procs)
+        try:
+            self.colors: ColorManager | None = ColorManager(self.prefs.ocio_config)
+        except Exception as exc:  # broken $OCIO or missing package
+            log.error("Colour management unavailable: %s", exc)
+            self.colors = None
+        if self.colors is not None:
+            disp = self.prefs.ocio_display if self.prefs.ocio_display in self.colors.displays() \
+                else self.colors.default_display()
+            view = self.prefs.ocio_view if self.prefs.ocio_view in self.colors.views(disp) \
+                else self.colors.default_view(disp)
+            self.display, self.view = disp, view
+        else:
+            self.display = self.view = ""
+        self._lut_key: tuple | None = None
+        self.camera_id = ""
+        self._frame_ready = _FrameReady()
+        self._frame_ready.ready.connect(self._on_frame_ready)
+
         self.resize(1500, 900)
         self.setDockNestingEnabled(True)
         self.viewport = Viewport2D()
-        self.setCentralWidget(self.viewport)
+        self.playback = PlaybackController(self)
+        self.playback.is_ready = self._frame_is_ready
+        self.playback_bar = PlaybackBar(self.playback)
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.viewport, 1)
+        cl.addWidget(self.playback_bar)
+        self.setCentralWidget(central)
 
         self.browser = ObjectBrowser(self.session)
         self.attrs = AttributeEditor(self.session)
+        self.attrs.choice_providers["colorspace"] = self._colorspace_choices
+        self.attrs.choice_providers["layer"] = self._layer_choices
+        self.footage = FootagePanel(self.session, self.plates, self.colors)
+        self.footage.set_display_view(self.display, self.view)
+        self.image_controls = ImageControlsPanel(self.session)
         self.log_panel = LogPanel()
         self.dock_browser = self._dock("Object Browser", "dock.browser", self.browser)
         self.dock_attrs = self._dock("Attributes", "dock.attributes", self.attrs)
+        self.dock_footage = self._dock("Footage", "dock.footage", self.footage)
+        self.dock_ic = self._dock("Image Controls", "dock.image_controls", self.image_controls)
         self.dock_log = self._dock("Log", "dock.log", self.log_panel)
+        self.docks = (self.dock_browser, self.dock_attrs, self.dock_footage, self.dock_ic, self.dock_log)
+
         self.browser.selection_changed.connect(self.attrs.set_selection)
+        self.browser.selection_changed.connect(self._selection_to_camera)
+        self.footage.display_changed.connect(self._set_display_view)
+        self.footage.cache_whole_range.connect(self._cache_range)
+        self.image_controls.preview.connect(self.viewport.set_controls)
+        self.playback.frame_changed.connect(self._show_frame)
+        self.playback_bar.proxy_changed.connect(lambda _p: self._show_frame(self.playback.frame))
+        self.viewport.pixel_hover.connect(self._pixel_readout)
 
         self.reg = ActionRegistry(self, hotkeys or Hotkeys.load())
         self._build_actions()
         self._build_menus()
         self._build_toolbar()
 
+        self.status_pixel = QLabel()
         self.status_path = QLabel()
         self.status_undo = QLabel()
+        self.statusBar().addWidget(self.status_pixel)
         self.statusBar().addPermanentWidget(self.status_undo)
         self.statusBar().addPermanentWidget(self.status_path)
 
@@ -79,6 +143,9 @@ class MainWindow(QMainWindow):
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self._autosave_tick)
         self._apply_prefs()
+        self.cache_timer = QTimer(self)
+        self.cache_timer.timeout.connect(self._refresh_cache_views)
+        self.cache_timer.start(500)
 
         self.session.subscribe(self._on_change)
         self._on_change()
@@ -110,6 +177,16 @@ class MainWindow(QMainWindow):
         a("create.group_object", "Object Point Group", lambda: self._create("group", "object"))
         a("create.group_mocap", "Mocap Point Group", lambda: self._create("group", "mocap"))
         a("create.point", "Point", lambda: self._create("point"))
+        a("view.fit", "Fit Plate", self.viewport.fit)
+        a("view.one_to_one", "Actual Pixels (100%)", self.viewport.one_to_one)
+        a("view.safe_areas", "Safe-Area Guides", self._toggle_safe_areas)
+        self.reg["view.safe_areas"].setCheckable(True)
+        a("play.toggle", "Play / Stop", lambda: self.playback.toggle(1))
+        a("play.backward", "Play Backwards", lambda: self.playback.toggle(-1))
+        a("play.next", "Next Frame", lambda: self.playback.step(1))
+        a("play.prev", "Previous Frame", lambda: self.playback.step(-1))
+        a("play.first", "First Frame", lambda: self.playback.seek(self.playback.first))
+        a("play.last", "Last Frame", lambda: self.playback.seek(self.playback.last))
         a("window.hotkeys", "&Hotkeys...", self.open_hotkeys)
         a("window.layout_save", "Save Layout As...", self.save_layout_as)
         a("window.layout_delete", "Delete or Reset Layout", self.delete_layout)
@@ -151,8 +228,16 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.reg["create.point"])
 
+        m = mb.addMenu("&View")
+        for aid in ("view.fit", "view.one_to_one", "view.safe_areas"):
+            m.addAction(self.reg[aid])
+
+        m = mb.addMenu("&Playback")
+        for aid in ("play.toggle", "play.backward", "play.next", "play.prev", "play.first", "play.last"):
+            m.addAction(self.reg[aid])
+
         m = mb.addMenu("&Window")
-        for d in (self.dock_browser, self.dock_attrs, self.dock_log):
+        for d in self.docks:
             m.addAction(d.toggleViewAction())
         m.addSeparator()
         self.layout_menu = m.addMenu("Layouts")
@@ -169,6 +254,12 @@ class MainWindow(QMainWindow):
         for aid in ("create.camera", "create.lens", "create.group_object", "create.point"):
             tb.addAction(self.reg[aid])
         tb.addSeparator()
+        tb.addWidget(QLabel(" Camera "))
+        self.camera_combo = QComboBox()
+        self.camera_combo.setMinimumWidth(140)
+        self.camera_combo.activated.connect(lambda _i: self.set_active_camera(self.camera_combo.currentData() or ""))
+        tb.addWidget(self.camera_combo)
+        tb.addSeparator()
         tb.addWidget(QLabel(" Layout "))
         self.layout_combo = QComboBox()
         self.layout_combo.setMinimumWidth(120)
@@ -176,19 +267,22 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.layout_combo)
 
     def _arrange_builtin(self, name: str) -> None:
-        for d in (self.dock_browser, self.dock_attrs, self.dock_log):
+        for d in self.docks:
             d.setFloating(False)
         self.addDockWidget(Qt.LeftDockWidgetArea, self.dock_browser)
         self.addDockWidget(Qt.RightDockWidgetArea, self.dock_attrs)
+        self.tabifyDockWidget(self.dock_attrs, self.dock_footage)
+        self.tabifyDockWidget(self.dock_footage, self.dock_ic)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.dock_log)
         show = {
-            "Tracking": (True, True, False),
-            "Solving": (True, True, True),
-            "Lineup": (False, True, False),
-        }.get(name, (True, True, True))
-        for d, visible in zip((self.dock_browser, self.dock_attrs, self.dock_log), show):
+            "Tracking": (True, True, True, True, False),
+            "Solving": (True, True, True, False, True),
+            "Lineup": (False, True, False, True, False),
+        }.get(name, (True,) * 5)
+        for d, visible in zip(self.docks, show):
             d.setVisible(visible)
-        self.resizeDocks([self.dock_browser, self.dock_attrs], [280, 320], Qt.Horizontal)
+        self.dock_footage.raise_() if name == "Tracking" else self.dock_attrs.raise_()
+        self.resizeDocks([self.dock_browser, self.dock_attrs], [280, 340], Qt.Horizontal)
         self.resizeDocks([self.dock_log], [160], Qt.Vertical)
 
     # ------------------------------------------------------------ state refresh
@@ -204,12 +298,15 @@ class MainWindow(QMainWindow):
         self.reg["edit.redo"].setText(f"&Redo {st.redo_label}".rstrip())
         self.status_path.setText(str(s.path) if s.path else "not saved yet")
         self.status_undo.setText(f"{st.depth} undo steps")
+        self._refresh_camera_combo()
+        self._sync_camera()
 
     def _apply_prefs(self) -> None:
         if self.prefs.autosave_enabled:
             self.autosave_timer.start(self.prefs.autosave_minutes * 60_000)
         else:
             self.autosave_timer.stop()
+        self.plates.cache.set_limit(self.prefs.cache_mb * 1024 * 1024)
 
     def _autosave_tick(self) -> None:
         if not self.session.dirty or self.session.undo_stack.depth == self._autosaved_depth:
@@ -220,6 +317,182 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Autosaved", 3000)
         except OSError as exc:
             log.error("Autosave failed: %s", exc)
+
+    # --------------------------------------------------------- active camera
+
+    def active_camera(self) -> Camera | None:
+        node = self.session.project.try_find(self.camera_id) if self.camera_id else None
+        return node if isinstance(node, Camera) else None
+
+    def set_active_camera(self, camera_id: str) -> None:
+        if camera_id == self.camera_id:
+            return
+        self.camera_id = camera_id
+        self.footage.set_camera(camera_id)
+        self.image_controls.set_camera(camera_id)
+        self._lut_key = None
+        self._refresh_camera_combo()
+        self._sync_camera(refit=True)
+
+    def _selection_to_camera(self, ids: list[str]) -> None:
+        p = self.session.project
+        for nid in ids:
+            node = p.try_find(nid)
+            if isinstance(node, Camera):
+                self.set_active_camera(node.id)
+                return
+            if isinstance(node, PointGroup) and node.camera_id:
+                self.set_active_camera(node.camera_id)
+                return
+
+    def _refresh_camera_combo(self) -> None:
+        cams = self.session.project.cameras
+        if self.active_camera() is None:
+            self.camera_id = ""
+            if cams:
+                self.camera_id = cams[0].id
+                self.footage.set_camera(self.camera_id)
+                self.image_controls.set_camera(self.camera_id)
+            else:
+                self.footage.set_camera("")
+                self.image_controls.set_camera("")
+        self.camera_combo.blockSignals(True)
+        self.camera_combo.clear()
+        for c in cams:
+            self.camera_combo.addItem(c.name, c.id)
+        self.camera_combo.setCurrentIndex(max(0, self.camera_combo.findData(self.camera_id)))
+        self.camera_combo.blockSignals(False)
+
+    def _sync_camera(self, refit: bool = False) -> None:
+        """Push the active camera's footage, range, colour and controls to the viewer."""
+        cam = self.active_camera()
+        if cam is None:
+            self.viewport.set_image(None, 0)
+            return
+        self.playback.fps = cam.fps
+        self.playback.set_range(cam.first_frame, cam.last_frame)
+        pi = self.plates.plate(cam.footage)
+        if pi is not None:
+            if refit:
+                self.viewport._fitted = False
+            self.viewport.set_plate_size(pi.info.width, pi.info.height, cam.pixel_aspect)
+        self._update_lut(cam)
+        self.viewport.set_controls(self.image_controls.values())
+        self._show_frame(self.playback.frame)
+
+    def _update_lut(self, cam: Camera) -> None:
+        if self.colors is None:
+            return
+        space = cam.input_colorspace or self.colors.default_input(cam.footage or "x.exr")
+        key = (space, self.display, self.view)
+        if key == self._lut_key:
+            return
+        try:
+            self.viewport.set_lut(self.colors.display_lut(space, self.display, self.view))
+            self._lut_key = key
+        except Exception as exc:
+            log.error("Colour transform %s -> %s / %s failed: %s", space, self.display, self.view, exc)
+
+    def _set_display_view(self, display: str, view: str) -> None:
+        self.display, self.view = display, view
+        self.prefs.ocio_display, self.prefs.ocio_view = display, view
+        self.prefs.save()
+        self._lut_key = None
+        cam = self.active_camera()
+        if cam is not None:
+            self._update_lut(cam)
+
+    # ---------------------------------------------------------------- frames
+
+    def _key(self, frame: int):
+        cam = self.active_camera()
+        return None if cam is None else self.plates.key(cam, frame, self.playback_bar.proxy_factor)
+
+    def _frame_is_ready(self, frame: int) -> bool:
+        k = self._key(frame)
+        return k is None or self.plates.cache.contains(k) or not self.plates.plate(k.pattern).sequence.has(frame)
+
+    def _show_frame(self, frame: int) -> None:
+        cam = self.active_camera()
+        if cam is None or not cam.footage:
+            self.viewport.set_image(None, frame)
+            return
+        proxy = self.playback_bar.proxy_factor
+        k = self.plates.key(cam, frame, proxy)
+        if k is None:
+            self.viewport.message = f"Footage not found: {cam.footage}"
+            self.viewport.set_image(None, frame)
+            return
+        img = self.plates.cache.get(k)
+        if img is not None:
+            self.viewport.set_image(img, frame, proxy)
+        elif self.plates.is_missing(cam, frame, proxy):
+            err = self.plates.cache.errors.get(k)
+            if err:
+                log.warning("Frame %d: %s", frame, err)
+            self.viewport.set_image(None, frame, proxy, missing=True)
+        else:
+            fut = self.plates.cache.request(k)
+            fut.add_done_callback(lambda _f, k=k: self._frame_ready.ready.emit(k))
+        self._prefetch(cam, frame, proxy)
+
+    def _on_frame_ready(self, key) -> None:
+        if key == self._key(self.playback.frame):
+            self._show_frame(self.playback.frame)
+
+    def _prefetch(self, cam: Camera, frame: int, proxy: int) -> None:
+        d = self.playback.direction or 1
+        n = int(max(8, cam.fps * _PREFETCH_SECONDS))
+        first, last = self.playback.first, self.playback.last
+        frames = []
+        f = frame
+        for _ in range(n):
+            f += d
+            if f > last:
+                f = first
+            elif f < first:
+                f = last
+            if f == frame:
+                break
+            frames.append(f)
+        self.plates.prefetch(cam, frames, proxy)
+
+    def _cache_range(self) -> None:
+        cam = self.active_camera()
+        if cam is not None:
+            frames = list(range(self.playback.first, self.playback.last + 1))
+            self.plates.prefetch(cam, frames, self.playback_bar.proxy_factor)
+
+    def _refresh_cache_views(self) -> None:
+        cam = self.active_camera()
+        if cam is not None and self.isVisible():
+            cached = self.plates.cached_frames(cam, self.playback_bar.proxy_factor)
+            self.playback_bar.strip.set_state(self.playback.first, self.playback.last, cached)
+            self.footage.refresh_cache()
+
+    def _pixel_readout(self, x: float, y: float, rgba) -> None:
+        if rgba is None:
+            self.status_pixel.setText("")
+        else:
+            vals = "  ".join(f"{v:.4f}" for v in rgba)
+            self.status_pixel.setText(f"x {x:.1f}  y {y:.1f}   {vals}")
+
+    def _toggle_safe_areas(self) -> None:
+        self.viewport.show_safe_areas = self.reg["view.safe_areas"].isChecked()
+        self.viewport.update()
+
+    # ------------------------------------------------------- attribute choices
+
+    def _colorspace_choices(self, _node: Node) -> list[tuple[str, str]]:
+        if self.colors is None:
+            return []
+        return [(s, s) for s in self.colors.colorspaces()]
+
+    def _layer_choices(self, node: Node) -> list[tuple[str, str]]:
+        pi = self.plates.plate(getattr(node, "footage", ""))
+        if pi is None:
+            return [("(default)", "")]
+        return [(l.label, l.id) for l in pi.info.layers]
 
     # ------------------------------------------------------------------ files
 
@@ -236,6 +509,7 @@ class MainWindow(QMainWindow):
 
     def file_new(self) -> None:
         if self._confirm_discard():
+            self.playback.stop()
             self.session.new()
             self.session.project.units = self.prefs.units
             self.session.undo_stack.set_clean()
@@ -248,6 +522,7 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "Open project", "", _FILTER)
             if not path:
                 return
+        self.playback.stop()
         try:
             self.session.open(path)
         except (OSError, ValueError, KeyError) as exc:
@@ -386,7 +661,10 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             event.ignore()
             return
+        self.playback.stop()
+        self.cache_timer.stop()
         self.layouts.save_current(_LAST)
         self.autosave.end()
+        self.plates.shutdown()
         self.log_panel.detach()
         event.accept()

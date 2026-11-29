@@ -27,6 +27,7 @@ GROUP_KINDS = ("camera", "object", "mocap")
 SURVEY_KINDS = ("free", "approximate", "exact")
 ROTATION_ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
 UNITS = ("mm", "cm", "m", "in", "ft")
+CHANNELS = ("rgb", "red", "green", "blue", "alpha", "luma")
 
 
 def new_id() -> str:
@@ -39,7 +40,7 @@ class AttrSpec:
 
     name: str
     label: str
-    kind: str  # str | float | int | bool | enum | vec2 | vec3 | color | ref
+    kind: str  # str | float | int | bool | enum | vec2 | vec3 | color | ref | colorspace | layer
     unit: str = ""
     group: str = "General"
     choices: tuple[str, ...] = ()
@@ -48,11 +49,12 @@ class AttrSpec:
     decimals: int = 3
     readonly: bool = False
     ref_kind: str = ""  # node kind a "ref" attribute points at
+    hidden: bool = False  # edited in its own panel, not in the attribute editor
 
     def coerce(self, value: Any) -> Any:
         """Convert a value to this attribute's stored type, or raise ValueError."""
         k = self.kind
-        if k == "str" or k == "color" or k == "ref":
+        if k in ("str", "color", "ref", "colorspace", "layer"):
             value = str(value)
         elif k == "float":
             value = float(value)
@@ -145,6 +147,8 @@ class Camera(Node):
         _NAME,
         AttrSpec("lens_id", "Lens", "ref", group="Camera", ref_kind="lens"),
         AttrSpec("footage", "Footage", "str", group="Footage"),
+        AttrSpec("input_colorspace", "Colour space", "colorspace", group="Footage"),
+        AttrSpec("layer", "EXR layer", "layer", group="Footage"),
         AttrSpec("first_frame", "First frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
         AttrSpec("last_frame", "Last frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
         AttrSpec("fps", "Frame rate", "float", "fps", "Footage", minimum=0.1, maximum=1000),
@@ -153,10 +157,20 @@ class Camera(Node):
         AttrSpec("pixel_aspect", "Pixel aspect", "float", "", "Sensor", minimum=0.1, maximum=4.0),
         AttrSpec("rolling_shutter", "Rolling shutter", "bool", group="Sensor"),
         AttrSpec("rs_readout", "Readout time", "float", "frame", "Sensor", minimum=0.0, maximum=1.0, decimals=4),
+        # Image controls: viewing and tracking aids, never applied to the source files.
+        AttrSpec("ic_exposure", "Exposure", "float", "stops", "Image controls", minimum=-20, maximum=20, hidden=True),
+        AttrSpec("ic_gamma", "Gamma", "float", "", "Image controls", minimum=0.05, maximum=10, hidden=True),
+        AttrSpec("ic_contrast", "Contrast", "float", "", "Image controls", minimum=0.0, maximum=10, hidden=True),
+        AttrSpec("ic_saturation", "Saturation", "float", "", "Image controls", minimum=0.0, maximum=10, hidden=True),
+        AttrSpec("ic_sharpen", "Sharpen", "float", "", "Image controls", minimum=0.0, maximum=5, hidden=True),
+        AttrSpec("ic_channel", "Channel", "enum", group="Image controls", choices=CHANNELS, hidden=True),
+        AttrSpec("ic_invert", "Invert", "bool", group="Image controls", hidden=True),
     )
 
     lens_id: str = ""
     footage: str = ""
+    input_colorspace: str = ""
+    layer: str = ""
     first_frame: int = 1
     last_frame: int = 100
     fps: float = 24.0
@@ -165,6 +179,13 @@ class Camera(Node):
     pixel_aspect: float = 1.0
     rolling_shutter: bool = False
     rs_readout: float = 0.0
+    ic_exposure: float = 0.0
+    ic_gamma: float = 1.0
+    ic_contrast: float = 1.0
+    ic_saturation: float = 1.0
+    ic_sharpen: float = 0.0
+    ic_channel: str = "rgb"
+    ic_invert: bool = False
 
 
 @dataclass

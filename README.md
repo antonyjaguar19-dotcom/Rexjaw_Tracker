@@ -3,7 +3,14 @@
 Matchmove workstation: 2D tracking, lens and camera solving, object and pivot
 solves, lineup and export. Python (PySide6) application with a C++17 maths core.
 
-Status: **Phase 0** (app shell and project model). See the build plan doc for all phases.
+Status: **Phase 1** (footage, colour, 2D viewport, playback). See the build plan doc for all phases.
+
+## Checks beyond the test suite
+
+```bat
+.venv\Scripts\python.exe tools\check_viewport_gl.py   :: GPU colour matches the CPU path
+.venv\Scripts\python.exe tools\bench_phase1.py        :: 300-frame 4K EXR real-time playback gate
+```
 
 ## Setup (Windows)
 

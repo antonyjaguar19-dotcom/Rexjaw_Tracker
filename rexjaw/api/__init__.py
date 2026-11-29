@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from rexjaw.core.commands import AddNode, Command, Macro, RemoveNode, SetAttr, UndoStack
+from rexjaw.core.footage import Sequence
 from rexjaw.core.project_io import load_project, save_project
 from rexjaw.core.scene import (
     GROUP_KINDS,
@@ -131,6 +132,26 @@ class Session:
         cmds = [SetAttr(n, a, v) for n, a, v in edits]
         if cmds:
             self.run(Macro(label, cmds))
+
+    def set_footage(self, camera_id: str, path: str, colorspace: str = "") -> "Sequence":
+        """Point a camera at an image sequence (any frame of it, or a #### pattern).
+
+        Sets footage, first and last frame, and the input colour space if given,
+        as one undo step.
+        """
+        from rexjaw.core.footage import detect
+
+        seq = detect(path)
+        edits: list[tuple[str, str, Any]] = [
+            (camera_id, "footage", seq.pattern),
+            (camera_id, "layer", ""),
+            (camera_id, "first_frame", seq.first),
+            (camera_id, "last_frame", seq.last),
+        ]
+        if colorspace:
+            edits.append((camera_id, "input_colorspace", colorspace))
+        self.set_attrs(edits, label="Set footage")
+        return seq
 
     def remove(self, node_ids: Iterable[str]) -> None:
         """Remove nodes as one undo step. References to them are cleared."""

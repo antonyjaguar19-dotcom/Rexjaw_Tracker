@@ -2,4 +2,7 @@ PySide6>=6.6
 numpy>=1.26
 pybind11>=2.12
 cmake>=3.28
+OpenImageIO>=3.0
+opencolorio>=2.3
+PyOpenGL>=3.1.7
 pytest>=8

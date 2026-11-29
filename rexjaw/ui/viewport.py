@@ -1,13 +1,425 @@
-"""2D viewport. Phase 0 placeholder; Phase 1 replaces it with the OpenGL plate view."""
+"""2D viewport: the plate on the GPU with colour management and image controls."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel
+import ctypes
+import logging
+
+import numpy as np
+from OpenGL import GL
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QSurfaceFormat
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+from rexjaw.core.color import DisplayLUT
+from rexjaw.ui.view_transform import ViewTransform
+
+log = logging.getLogger("rexjaw.ui")
+
+_VERT = """
+#version 330 core
+layout(location = 0) in vec2 pos;
+layout(location = 1) in vec2 uv_in;
+out vec2 uv;
+void main() { uv = uv_in; gl_Position = vec4(pos, 0.0, 1.0); }
+"""
+
+_FRAG = """
+#version 330 core
+in vec2 uv;
+out vec4 color;
+uniform sampler2D plate;
+uniform sampler3D lut;
+uniform float lut_size;
+uniform int shaper_log;
+uniform vec2 shaper_range;
+uniform vec2 texel;
+uniform float exposure;
+uniform float gamma;
+uniform float contrast;
+uniform float saturation;
+uniform float sharpen;
+uniform int channel;   // 0 rgb, 1 red, 2 green, 3 blue, 4 alpha, 5 luma
+uniform int invert;
+
+vec3 shape(vec3 c) {
+    vec3 s;
+    if (shaper_log == 1) {
+        s = (log2(max(c, vec3(exp2(shaper_range.x)))) - shaper_range.x)
+            / (shaper_range.y - shaper_range.x);
+    } else {
+        s = (c - shaper_range.x) / (shaper_range.y - shaper_range.x);
+    }
+    return clamp(s, 0.0, 1.0);
+}
+
+vec3 to_display(vec3 c) {
+    vec3 s = shape(c);
+    vec3 coord = s * ((lut_size - 1.0) / lut_size) + 0.5 / lut_size;
+    return texture(lut, coord).rgb;
+}
+
+void main() {
+    vec4 p = texture(plate, uv);
+    if (sharpen > 0.0) {
+        vec3 n = texture(plate, uv + vec2(texel.x, 0.0)).rgb
+               + texture(plate, uv - vec2(texel.x, 0.0)).rgb
+               + texture(plate, uv + vec2(0.0, texel.y)).rgb
+               + texture(plate, uv - vec2(0.0, texel.y)).rgb;
+        p.rgb += sharpen * (4.0 * p.rgb - n);
+    }
+    vec3 c;
+    if (channel == 4) {
+        c = vec3(p.a);
+    } else {
+        c = to_display(p.rgb * exp2(exposure));
+        c = (c - 0.5) * contrast + 0.5;
+        float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = mix(vec3(y), c, saturation);
+        c = pow(max(c, vec3(0.0)), vec3(1.0 / gamma));
+        if (channel == 1) c = vec3(c.r);
+        else if (channel == 2) c = vec3(c.g);
+        else if (channel == 3) c = vec3(c.b);
+        else if (channel == 5) c = vec3(dot(c, vec3(0.2126, 0.7152, 0.0722)));
+    }
+    if (invert == 1) c = 1.0 - c;
+    color = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+"""
+
+CHANNEL_INDEX = {"rgb": 0, "red": 1, "green": 2, "blue": 3, "alpha": 4, "luma": 5}
+DEFAULT_CONTROLS = {
+    "ic_exposure": 0.0, "ic_gamma": 1.0, "ic_contrast": 1.0, "ic_saturation": 1.0,
+    "ic_sharpen": 0.0, "ic_channel": "rgb", "ic_invert": False,
+}
 
 
-class Viewport2D(QLabel):
+def set_default_gl_format() -> None:
+    """Call before creating the QApplication."""
+    fmt = QSurfaceFormat()
+    fmt.setVersion(3, 3)
+    fmt.setProfile(QSurfaceFormat.CoreProfile)
+    fmt.setSwapInterval(1)
+    QSurfaceFormat.setDefaultFormat(fmt)
+
+
+class Viewport2D(QOpenGLWidget):
+    pixel_hover = Signal(float, float, object)  # image x, y, rgba tuple or None
+    view_changed = Signal()
+
     def __init__(self, parent=None):
-        super().__init__("2D viewport\n(plate playback arrives in Phase 1)", parent)
-        self.setAlignment(Qt.AlignCenter)
+        super().__init__(parent)
         self.setMinimumSize(320, 200)
-        self.setStyleSheet("background: #141618; color: #5d636a; font-size: 15px;")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+        self.xf = ViewTransform()
+        self._image: np.ndarray | None = None
+        self._proxy = 1
+        self._dirty_tex = False
+        self._lut: DisplayLUT | None = None
+        self._dirty_lut = False
+        self.controls = dict(DEFAULT_CONTROLS)
+        self.frame = 0
+        self.missing = False
+        self.message = "No footage. Set a camera's footage in the Footage panel."
+        self.show_safe_areas = False
+        self.show_display_window = True
+        self.roi: QRectF | None = None
+        self._gl_ok = False
+        self._fitted = False
+        self._drag: tuple[str, float, float] | None = None
+        self._prog = self._vao = self._vbo = 0
+        self._tex = self._lut_tex = 0
+        self._tex_size = (0, 0)
+        self._uniforms: dict[str, int] = {}
+
+    # ------------------------------------------------------------- public API
+
+    def set_plate_size(self, w: int, h: int, pixel_aspect: float = 1.0) -> None:
+        if self.xf.set_image(w, h, pixel_aspect) or not self._fitted:
+            self.xf.resize(self.width(), self.height())
+            self.xf.fit()
+            self._fitted = True
+        self.update()
+
+    def set_image(self, img: np.ndarray | None, frame: int, proxy: int = 1, missing: bool = False) -> None:
+        self._image = img
+        self._proxy = proxy
+        self.frame = frame
+        self.missing = missing
+        self._dirty_tex = img is not None
+        self.update()
+
+    def set_lut(self, lut: DisplayLUT | None) -> None:
+        self._lut = lut
+        self._dirty_lut = True
+        self.update()
+
+    def set_controls(self, controls: dict) -> None:
+        self.controls = {**DEFAULT_CONTROLS, **controls}
+        self.update()
+
+    def fit(self) -> None:
+        self.xf.resize(self.width(), self.height())
+        self.xf.fit()
+        self.view_changed.emit()
+        self.update()
+
+    def one_to_one(self) -> None:
+        self.xf.one_to_one()
+        self.view_changed.emit()
+        self.update()
+
+    def sample(self, x: float, y: float) -> tuple[float, ...] | None:
+        """Source pixel value at full-resolution image coords (from the shown proxy)."""
+        img = self._image
+        if img is None:
+            return None
+        px, py = int(x // self._proxy), int(y // self._proxy)
+        if 0 <= py < img.shape[0] and 0 <= px < img.shape[1]:
+            return tuple(float(v) for v in img[py, px])
+        return None
+
+    # --------------------------------------------------------------------- GL
+
+    def initializeGL(self) -> None:
+        try:
+            self._init_gl()
+            self._gl_ok = True
+        except Exception as exc:  # no usable OpenGL 3.3
+            self._gl_ok = False
+            self.message = f"OpenGL 3.3 is not available: {exc}"
+            log.error("Viewport: %s", exc)
+
+    def _init_gl(self) -> None:
+        def compile_shader(src: str, kind) -> int:
+            sh = GL.glCreateShader(kind)
+            GL.glShaderSource(sh, src)
+            GL.glCompileShader(sh)
+            if not GL.glGetShaderiv(sh, GL.GL_COMPILE_STATUS):
+                raise RuntimeError(GL.glGetShaderInfoLog(sh).decode(errors="replace"))
+            return sh
+
+        vs = compile_shader(_VERT, GL.GL_VERTEX_SHADER)
+        fs = compile_shader(_FRAG, GL.GL_FRAGMENT_SHADER)
+        prog = GL.glCreateProgram()
+        GL.glAttachShader(prog, vs)
+        GL.glAttachShader(prog, fs)
+        GL.glLinkProgram(prog)
+        if not GL.glGetProgramiv(prog, GL.GL_LINK_STATUS):
+            raise RuntimeError(GL.glGetProgramInfoLog(prog).decode(errors="replace"))
+        GL.glDeleteShader(vs)
+        GL.glDeleteShader(fs)
+        self._prog = prog
+        for name in ("plate", "lut", "lut_size", "shaper_log", "shaper_range", "texel", "exposure",
+                     "gamma", "contrast", "saturation", "sharpen", "channel", "invert"):
+            self._uniforms[name] = GL.glGetUniformLocation(prog, name)
+
+        self._vao = GL.glGenVertexArrays(1)
+        self._vbo = GL.glGenBuffers(1)
+        GL.glBindVertexArray(self._vao)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._vbo)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, 16 * 4, None, GL.GL_DYNAMIC_DRAW)
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 2, GL.GL_FLOAT, GL.GL_FALSE, 16, ctypes.c_void_p(0))
+        GL.glEnableVertexAttribArray(1)
+        GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, GL.GL_FALSE, 16, ctypes.c_void_p(8))
+        GL.glBindVertexArray(0)
+
+        self._tex = GL.glGenTextures(1)
+        self._lut_tex = GL.glGenTextures(1)
+        self._dirty_tex = self._image is not None
+        self._dirty_lut = True
+
+    def _upload_plate(self) -> None:
+        img = np.ascontiguousarray(self._image, dtype=np.float16)
+        h, w = img.shape[:2]
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        if (w, h) != self._tex_size:
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA16F, w, h, 0, GL.GL_RGBA, GL.GL_HALF_FLOAT, img)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+            self._tex_size = (w, h)
+        else:
+            GL.glTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, w, h, GL.GL_RGBA, GL.GL_HALF_FLOAT, img)
+        self._dirty_tex = False
+
+    def _upload_lut(self) -> None:
+        GL.glBindTexture(GL.GL_TEXTURE_3D, self._lut_tex)
+        lut = self._lut.lut if self._lut is not None else _identity_lut(2)
+        n = lut.shape[0]
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        GL.glTexImage3D(GL.GL_TEXTURE_3D, 0, GL.GL_RGB32F, n, n, n, 0, GL.GL_RGB, GL.GL_FLOAT,
+                        np.ascontiguousarray(lut, np.float32))
+        for p in (GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T, GL.GL_TEXTURE_WRAP_R):
+            GL.glTexParameteri(GL.GL_TEXTURE_3D, p, GL.GL_CLAMP_TO_EDGE)
+        GL.glTexParameteri(GL.GL_TEXTURE_3D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_3D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        self._dirty_lut = False
+
+    def resizeGL(self, w: int, h: int) -> None:
+        self.xf.resize(self.width(), self.height())
+
+    def paintGL(self) -> None:
+        self.xf.resize(self.width(), self.height())
+        painter = QPainter(self)
+        painter.beginNativePainting()
+        # QPainter's core-profile engine keeps its own vertex array bound; put it
+        # back after our drawing or every overlay below silently disappears.
+        qt_vao = GL.glGetIntegerv(GL.GL_VERTEX_ARRAY_BINDING)
+        qt_buf = GL.glGetIntegerv(GL.GL_ARRAY_BUFFER_BINDING)
+        GL.glClearColor(0.08, 0.086, 0.094, 1.0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        drew = False
+        if self._gl_ok and self._image is not None and not self.missing:
+            try:
+                self._draw_plate()
+                drew = True
+            except Exception as exc:
+                log.error("Viewport draw failed: %s", exc)
+                self._gl_ok = False
+        GL.glBindVertexArray(int(qt_vao))
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, int(qt_buf))
+        painter.endNativePainting()
+        self._draw_overlays(painter, drew)
+        painter.end()
+
+    def _draw_plate(self) -> None:
+        if self._dirty_tex:
+            self._upload_plate()
+        if self._dirty_lut:
+            self._upload_lut()
+        l, t, r, b = self.xf.image_rect_ndc()
+        quad = np.array([l, t, 0, 0, r, t, 1, 0, l, b, 0, 1, r, b, 1, 1], np.float32)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._vbo)
+        GL.glBufferSubData(GL.GL_ARRAY_BUFFER, 0, quad.nbytes, quad)
+
+        GL.glUseProgram(self._prog)
+        u = self._uniforms
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
+        # Show crisp pixels when zoomed in far enough to inspect them.
+        filt = GL.GL_NEAREST if self.xf.zoom * self._proxy >= 3 else GL.GL_LINEAR
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, filt)
+        GL.glUniform1i(u["plate"], 0)
+        GL.glActiveTexture(GL.GL_TEXTURE1)
+        GL.glBindTexture(GL.GL_TEXTURE_3D, self._lut_tex)
+        GL.glUniform1i(u["lut"], 1)
+        lut = self._lut
+        if lut is not None:
+            GL.glUniform1f(u["lut_size"], float(lut.size))
+            GL.glUniform1i(u["shaper_log"], int(lut.shaper.log))
+            GL.glUniform2f(u["shaper_range"], lut.shaper.lo, lut.shaper.hi)
+        else:
+            GL.glUniform1f(u["lut_size"], 2.0)
+            GL.glUniform1i(u["shaper_log"], 0)
+            GL.glUniform2f(u["shaper_range"], 0.0, 1.0)
+        tw, th = self._tex_size
+        GL.glUniform2f(u["texel"], 1.0 / max(1, tw), 1.0 / max(1, th))
+        c = self.controls
+        GL.glUniform1f(u["exposure"], float(c["ic_exposure"]))
+        GL.glUniform1f(u["gamma"], max(0.05, float(c["ic_gamma"])))
+        GL.glUniform1f(u["contrast"], float(c["ic_contrast"]))
+        GL.glUniform1f(u["saturation"], float(c["ic_saturation"]))
+        GL.glUniform1f(u["sharpen"], float(c["ic_sharpen"]))
+        GL.glUniform1i(u["channel"], CHANNEL_INDEX.get(c["ic_channel"], 0))
+        GL.glUniform1i(u["invert"], int(bool(c["ic_invert"])))
+        GL.glBindVertexArray(self._vao)
+        GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
+        GL.glBindVertexArray(0)
+        GL.glUseProgram(0)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+
+    # --------------------------------------------------------------- overlays
+
+    def _draw_overlays(self, p: QPainter, drew: bool) -> None:
+        p.setRenderHint(QPainter.Antialiasing, False)
+        xf = self.xf
+        x0, y0 = xf.image_to_widget(0, 0)
+        x1, y1 = xf.image_to_widget(xf.img_w, xf.img_h)
+        if self.show_display_window and (drew or self.missing):
+            p.setPen(QPen(QColor(120, 126, 133), 1))
+            p.drawRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)))
+        if self.show_safe_areas:
+            for frac, col in ((0.9, QColor(232, 163, 61, 150)), (0.8, QColor(232, 163, 61, 90))):
+                mx, my = (x1 - x0) * (1 - frac) / 2, (y1 - y0) * (1 - frac) / 2
+                p.setPen(QPen(col, 1, Qt.DashLine))
+                p.drawRect(QRectF(QPointF(x0 + mx, y0 + my), QPointF(x1 - mx, y1 - my)))
+        if self.roi is not None:
+            a = xf.image_to_widget(self.roi.left(), self.roi.top())
+            b = xf.image_to_widget(self.roi.right(), self.roi.bottom())
+            p.setPen(QPen(QColor(90, 200, 250), 1))
+            p.drawRect(QRectF(QPointF(*a), QPointF(*b)))
+        p.setFont(QFont(self.font().family(), 10))
+        p.setPen(QColor(200, 204, 208))
+        if self.missing:
+            p.drawText(self.rect(), Qt.AlignCenter, f"Frame {self.frame} is missing")
+        elif not drew:
+            p.setPen(QColor(110, 116, 122))
+            p.drawText(self.rect(), Qt.AlignCenter, self.message)
+        if drew or self.missing:
+            p.setPen(QColor(160, 166, 172))
+            zoom = f"{xf.zoom * 100:.0f}%"
+            proxy = "" if self._proxy == 1 else f"  proxy 1/{self._proxy}"
+            p.drawText(8, 18, f"frame {self.frame}   {zoom}{proxy}")
+
+    # ------------------------------------------------------------------ input
+
+    def wheelEvent(self, e) -> None:
+        steps = e.angleDelta().y() / 120.0
+        if steps:
+            pos = e.position()
+            self.xf.zoom_about(pos.x(), pos.y(), 1.2 ** steps)
+            self.view_changed.emit()
+            self.update()
+
+    def mousePressEvent(self, e) -> None:
+        pos = e.position()
+        alt = e.modifiers() & Qt.AltModifier
+        if e.button() == Qt.MiddleButton or (alt and e.button() == Qt.LeftButton):
+            self._drag = ("pan", pos.x(), pos.y())
+        elif alt and e.button() == Qt.RightButton:
+            self._drag = ("zoom", pos.x(), pos.y())
+            self._zoom_anchor = (pos.x(), pos.y())
+        elif e.button() == Qt.LeftButton and e.modifiers() & Qt.ShiftModifier:
+            ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
+            self._drag = ("roi", ix, iy)
+            self.roi = QRectF(ix, iy, 0, 0)
+        else:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e) -> None:
+        pos = e.position()
+        ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
+        self.pixel_hover.emit(ix, iy, self.sample(ix, iy))
+        if not self._drag:
+            return
+        mode, lx, ly = self._drag
+        if mode == "pan":
+            self.xf.pan(pos.x() - lx, pos.y() - ly)
+            self._drag = ("pan", pos.x(), pos.y())
+        elif mode == "zoom":
+            ax, ay = self._zoom_anchor
+            self.xf.zoom_about(ax, ay, 1.01 ** (pos.x() - lx))
+            self._drag = ("zoom", pos.x(), pos.y())
+        elif mode == "roi":
+            self.roi = QRectF(QPointF(lx, ly), QPointF(ix, iy)).normalized()
+        self.view_changed.emit()
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if self._drag and self._drag[0] == "roi" and self.roi is not None and self.roi.width() < 2:
+            self.roi = None
+        self._drag = None
+        self.update()
+
+    def mouseDoubleClickEvent(self, e) -> None:
+        if e.button() == Qt.MiddleButton:
+            self.fit()
+
+
+def _identity_lut(n: int) -> np.ndarray:
+    a = np.linspace(0, 1, n, dtype=np.float32)
+    b, g, r = np.meshgrid(a, a, a, indexing="ij")
+    return np.stack([r, g, b], -1)

@@ -43,6 +43,10 @@ class Prefs:
     autosave_minutes: int = 5
     undo_limit: int = 1000
     recent_files: list[str] | None = None
+    decode_processes: int = 0  # 0 = automatic, -1 = decode in threads (no extra processes)
+    ocio_config: str = ""      # empty = $OCIO, else the built-in studio config
+    ocio_display: str = ""
+    ocio_view: str = ""
 
     @classmethod
     def load(cls) -> "Prefs":
@@ -83,6 +87,15 @@ DEFAULT_HOTKEYS: dict[str, str] = {
     "create.group_object": "",
     "create.point": "Ctrl+Shift+P",
     "window.hotkeys": "",
+    "view.fit": "F",
+    "view.one_to_one": "1",
+    "view.safe_areas": "",
+    "play.toggle": "Space",
+    "play.backward": "Shift+Space",
+    "play.next": "Right",
+    "play.prev": "Left",
+    "play.first": "Home",
+    "play.last": "End",
 }
 
 

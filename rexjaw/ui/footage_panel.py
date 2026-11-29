@@ -1,0 +1,222 @@
+"""Footage panel: the active camera's image sequence, colour and cache."""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from rexjaw.api import Session
+from rexjaw.core.color import ColorManager
+from rexjaw.core.plates import PlateManager
+from rexjaw.core.scene import Camera
+
+log = logging.getLogger("rexjaw.ui")
+
+_FILTER = "Images (*.exr *.jpg *.jpeg *.png);;All files (*)"
+
+
+class FootagePanel(QWidget):
+    display_changed = Signal(str, str)   # display, view
+    cache_whole_range = Signal()
+
+    def __init__(self, session: Session, plates: PlateManager, colors: ColorManager | None, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.plates = plates
+        self.colors = colors
+        self.camera_id = ""
+        self._updating = False
+
+        self.cam_label = QLabel("No camera")
+        self.cam_label.setStyleSheet("font-weight: 600;")
+        self.path = QLineEdit()
+        self.path.setPlaceholderText("Pick any frame, or type a pattern like plate.####.exr")
+        self.path.editingFinished.connect(lambda: self._set_footage(self.path.text().strip()))
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.addWidget(self.path, 1)
+        row.addWidget(browse)
+
+        self.l_pattern = QLabel("-")
+        self.l_range = QLabel("-")
+        self.l_missing = QLabel("-")
+        self.l_res = QLabel("-")
+        self.l_format = QLabel("-")
+        for l in (self.l_pattern, self.l_missing):
+            l.setWordWrap(True)
+        self.layer = QComboBox()
+        self.layer.activated.connect(lambda _i: self._set("layer", self.layer.currentData() or ""))
+        self.space = QComboBox()
+        self.space.activated.connect(lambda _i: self._set("input_colorspace", self.space.currentText()))
+
+        seq_box = QGroupBox("Sequence")
+        f = QFormLayout(seq_box)
+        f.addRow("Pattern", self.l_pattern)
+        f.addRow("Frames", self.l_range)
+        f.addRow("Missing", self.l_missing)
+        f.addRow("Resolution", self.l_res)
+        f.addRow("Format", self.l_format)
+        f.addRow("Layer", self.layer)
+        f.addRow("Colour space", self.space)
+
+        self.display = QComboBox()
+        self.view = QComboBox()
+        self.display.activated.connect(self._display_picked)
+        self.view.activated.connect(lambda _i: self.display_changed.emit(self.display.currentText(),
+                                                                         self.view.currentText()))
+        view_box = QGroupBox("Viewing (all cameras)")
+        fv = QFormLayout(view_box)
+        fv.addRow("Display", self.display)
+        fv.addRow("View", self.view)
+
+        self.cache_bar = QProgressBar()
+        self.cache_bar.setTextVisible(True)
+        b_fill = QPushButton("Cache range")
+        b_fill.clicked.connect(self.cache_whole_range.emit)
+        b_clear = QPushButton("Clear cache")
+        b_clear.clicked.connect(self._clear_cache)
+        cache_box = QGroupBox("Frame cache")
+        cl = QVBoxLayout(cache_box)
+        cl.addWidget(self.cache_bar)
+        cr = QHBoxLayout()
+        cr.addWidget(b_fill)
+        cr.addWidget(b_clear)
+        cl.addLayout(cr)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.cam_label)
+        lay.addLayout(row)
+        lay.addWidget(seq_box)
+        lay.addWidget(view_box)
+        lay.addWidget(cache_box)
+        lay.addStretch(1)
+
+        if colors is not None:
+            self.space.addItems(colors.colorspaces())
+            self.display.addItems(colors.displays())
+        session.subscribe(self.refresh)
+
+    # --------------------------------------------------------------- binding
+
+    def camera(self) -> Camera | None:
+        node = self.session.project.try_find(self.camera_id) if self.camera_id else None
+        return node if isinstance(node, Camera) else None
+
+    def set_camera(self, camera_id: str) -> None:
+        self.camera_id = camera_id
+        self.refresh()
+
+    def set_display_view(self, display: str, view: str) -> None:
+        self.display.setCurrentText(display)
+        self._fill_views()
+        self.view.setCurrentText(view)
+
+    def _fill_views(self) -> None:
+        if self.colors is None:
+            return
+        cur = self.view.currentText()
+        self.view.clear()
+        self.view.addItems(self.colors.views(self.display.currentText()))
+        if cur:
+            self.view.setCurrentText(cur)
+
+    def _display_picked(self, _i: int) -> None:
+        self._fill_views()
+        if self.colors is not None:
+            self.view.setCurrentText(self.colors.default_view(self.display.currentText()))
+        self.display_changed.emit(self.display.currentText(), self.view.currentText())
+
+    def refresh(self) -> None:
+        cam = self.camera()
+        self.setEnabled(cam is not None)
+        if cam is None:
+            self.cam_label.setText("No camera selected")
+            return
+        self.cam_label.setText(cam.name)
+        if not self.path.hasFocus():
+            self.path.setText(cam.footage)
+        pi = self.plates.plate(cam.footage)
+        self.layer.clear()
+        if pi is None:
+            for l in (self.l_pattern, self.l_range, self.l_missing, self.l_res, self.l_format):
+                l.setText("-")
+            if cam.footage:
+                self.l_pattern.setText(f"Not found: {Path(cam.footage).name}")
+                self.l_pattern.setToolTip(cam.footage)
+        else:
+            seq, info = pi.sequence, pi.info
+            self.l_pattern.setText(Path(seq.pattern).name)
+            self.l_pattern.setToolTip(seq.pattern)
+            self.l_range.setText("still image" if seq.is_still else f"{seq.first} - {seq.last} ({len(seq.frames)} files)")
+            miss = seq.missing()
+            if not miss:
+                self.l_missing.setText("none")
+                self.l_missing.setStyleSheet("")
+            else:
+                head = ", ".join(str(m) for m in miss[:12])
+                self.l_missing.setText(f"{len(miss)}: {head}{' ...' if len(miss) > 12 else ''}")
+                self.l_missing.setStyleSheet("color: #e8a33d;")
+            dw = info.data_window
+            extra = "" if dw == info.display_window else f"  (data window {dw[2]}x{dw[3]} at {dw[0]},{dw[1]})"
+            self.l_res.setText(f"{info.width} x {info.height}{extra}")
+            self.l_format.setText(info.format)
+            for lyr in info.layers:
+                self.layer.addItem(lyr.label, lyr.id)
+            i = self.layer.findData(cam.layer)
+            self.layer.setCurrentIndex(max(0, i))
+        if cam.input_colorspace:
+            self.space.setCurrentText(cam.input_colorspace)
+        self.refresh_cache()
+
+    def refresh_cache(self) -> None:
+        used = self.plates.cache.bytes_used / (1024 * 1024)
+        total = self.plates.cache.max_bytes / (1024 * 1024)
+        self.cache_bar.setRange(0, max(1, int(total)))
+        self.cache_bar.setValue(int(used))
+        self.cache_bar.setFormat(f"{used:,.0f} of {total:,.0f} MB")
+
+    # ----------------------------------------------------------------- edits
+
+    def _browse(self) -> None:
+        start = self.camera().footage if self.camera() else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Pick any frame of the sequence", start, _FILTER)
+        if path:
+            self._set_footage(path)
+
+    def _set_footage(self, path: str) -> None:
+        cam = self.camera()
+        if cam is None or not path or path == cam.footage:
+            return
+        space = self.colors.default_input(path) if self.colors else ""
+        try:
+            seq = self.session.set_footage(cam.id, path, space)
+        except (OSError, FileNotFoundError, ValueError) as exc:
+            log.warning("Footage not found: %s", exc)
+            self.refresh()
+            return
+        self.plates.forget(seq.pattern)
+        log.info("%s: %s, frames %d-%d", cam.name, seq.pattern, seq.first, seq.last)
+
+    def _set(self, attr: str, value: str) -> None:
+        cam = self.camera()
+        if cam is not None and getattr(cam, attr) != value:
+            self.session.set_attr(cam.id, attr, value)
+
+    def _clear_cache(self) -> None:
+        self.plates.cache.clear()
+        self.refresh_cache()
