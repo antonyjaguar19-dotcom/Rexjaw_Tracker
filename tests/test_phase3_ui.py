@@ -341,3 +341,24 @@ def test_strip_paints_valid_and_overlay_zoom_draw(app, plate):
     ctl.zoom.grab()
     win.session.undo_stack.set_clean()
     win.close()
+
+
+def test_tools_and_overlay_follow_the_undistorted_view(app, plate):
+    path, shot = plate
+    win, ctl = _window(path)
+    vp = win.viewport
+    shift = np.array([12.0, -7.0])
+    vp.set_warp(np.zeros((2, 2, 2), np.float32), (0, 0, 560, 400),
+                lambda xy: np.asarray(xy) + shift, lambda xy: np.asarray(xy) - shift)
+    x, y = shot.truth[0, 0]
+    # click where the plate point is drawn in the warped view
+    wx, wy = vp.xf.image_to_widget(x + shift[0], y + shift[1])
+    ix, iy = vp.xf.widget_to_image(wx, wy)
+    ctl.point_tool.press(_mouse("press", wx, wy), ix, iy)
+    ctl.point_tool.release(_mouse("release", wx, wy), ix, iy)
+    p = ctl.current_point()
+    assert p.tracks[ctl.camera_id].at(FIRST) == pytest.approx((x, y))
+    assert ctl.overlay.to_widget([(x, y)])[0] == pytest.approx([wx, wy])
+    vp.set_warp(None)
+    win.session.undo_stack.set_clean()
+    win.close()
