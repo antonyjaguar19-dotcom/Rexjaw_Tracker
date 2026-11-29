@@ -235,6 +235,8 @@ class Camera(Node):
         AttrSpec("convergence", "Convergence", "float", "deg", "Stereo", minimum=-90, maximum=90, decimals=4),
         AttrSpec("footage", "Footage", "str", group="Footage"),
         AttrSpec("input_colorspace", "Colour space", "colorspace", group="Footage"),
+        AttrSpec("width", "Plate width", "int", "px", "Footage", minimum=0, maximum=100000),
+        AttrSpec("height", "Plate height", "int", "px", "Footage", minimum=0, maximum=100000),
         AttrSpec("layer", "EXR layer", "layer", group="Footage"),
         AttrSpec("first_frame", "First frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
         AttrSpec("last_frame", "Last frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
@@ -262,6 +264,8 @@ class Camera(Node):
     stereo_partner_id: str = ""
     footage: str = ""
     input_colorspace: str = ""
+    width: int = 0    # plate size in pixels (display window); 0 = unknown, filled from footage
+    height: int = 0
     layer: str = ""
     first_frame: int = 1
     last_frame: int = 100
