@@ -146,7 +146,8 @@ class SetTrackExtra(Command):
         if parent is None:
             self.old = _MISSING
             return
-        self.old = copy.deepcopy(parent.get(key, _MISSING))
+        old = parent.get(key, _MISSING)
+        self.old = old if old is _MISSING else copy.deepcopy(old)
         if self.value is None:
             parent.pop(key, None)
         else:
