@@ -237,9 +237,9 @@ def _restore_locked(b: Build, st: State, CH0):
 
 def _bundle_outer(b: Build, st: State, opts, cancel, prog):
     p = b.problem
-    rs = any(c.g_rs >= 0 or c.rs for c in p.cams)
+    rs = False  # rolling shutter is exact in the model (no outer pass needed)
     lens_dyn = any(not L.identity for L in p.lenses)
-    n_outer = int(getattr(opts, "outer_iterations", 4)) if (rs or lens_dyn) else 1
+    n_outer = int(getattr(opts, "outer_iterations", 4)) if lens_dyn else 1
     prev = None
     for k in range(n_outer):
         if rs:
@@ -381,6 +381,10 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
             d0 = float(np.linalg.norm(st.CH[ra, :3] - st.CH[rb, :3]))
             if d0 > 0:
                 out.append(T.CentreDistance(ra, rb, d0, 1.0 / s))
+    for c in p.cams:
+        if c.g_piv >= 0:
+            gi = np.arange(c.g_piv, c.g_piv + 3)
+            out.append(T.GlobalValue(gi, st.G[gi].copy(), 1.0 / sc))
     for term in b.point_terms:
         if term[0] == "approx":
             _, i, X, w = term

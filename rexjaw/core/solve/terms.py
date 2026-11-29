@@ -200,3 +200,19 @@ def line_fn():
         u = vt[0]
         return (d - np.outer(d @ u, u)).reshape(-1)
     return f
+
+
+class GlobalValue:
+    """w * (G[i] - value): weak prior on shared parameters (nodal pivot)."""
+
+    def __init__(self, gidx, values, w):
+        self.g = np.asarray(gidx, np.int64)
+        self.v = np.asarray(values, np.float64)
+        self.w = float(w)
+
+    def __call__(self, st, L, want_j):
+        r = self.w * (st.G[self.g] - self.v)
+        if not want_j:
+            return r, None
+        m = len(r)
+        return r, _J(np.arange(m), L.colG[self.g], np.full(m, self.w), m, L.n)

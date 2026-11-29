@@ -105,7 +105,7 @@ def ray_angle_deg(X, centres):
     return float(np.degrees(np.arccos(c.min())))
 
 
-def relative_pose_candidates(n1, n2, thresh):
+def relative_pose_candidates(n1, n2, thresh, with_h=True):
     """Candidate relative poses (R, t) (OpenCV, camera 2 from camera 1) for
     normalized coordinates n1, n2. Includes homography decompositions."""
     out = []
@@ -119,7 +119,9 @@ def relative_pose_candidates(n1, n2, thresh):
         inl = mask.reshape(-1).astype(bool)
     else:
         inl = np.ones(len(n1), bool)
-    H, hm = cv2.findHomography(n1, n2, cv2.RANSAC, thresh)
+    if not with_h:
+        return out, inl
+    H, hm = cv2.findHomography(n1, n2, cv2.RANSAC, thresh, maxIters=500, confidence=0.995)
     if H is not None and hm is not None and hm.sum() >= 0.8 * max(1, inl.sum()):
         n_sol, Rs, ts, _ = cv2.decomposeHomographyMat(H, np.eye(3))
         for R, t in zip(Rs, ts):
@@ -128,12 +130,12 @@ def relative_pose_candidates(n1, n2, thresh):
     return out, inl
 
 
-def two_view(uv1, uv2, intr1, intr2, px_thresh=1.5):
+def two_view(uv1, uv2, intr1, intr2, px_thresh=1.5, with_h=True):
     """Best two-view reconstruction. Returns (Rcv, tcv, X (n,3) in camera-1
     OpenCV space, good mask, median angle deg) or None."""
     n1, n2 = normalize(uv1, intr1), normalize(uv2, intr2)
     f = 0.5 * (intr1[0] + intr2[0])
-    cands, _ = relative_pose_candidates(n1, n2, px_thresh / f)
+    cands, _ = relative_pose_candidates(n1, n2, px_thresh / f, with_h)
     best = None
     P1 = np.hstack([np.eye(3), np.zeros((3, 1))])
     for R, t in cands:

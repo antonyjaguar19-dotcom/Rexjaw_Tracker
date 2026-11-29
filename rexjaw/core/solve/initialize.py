@@ -361,7 +361,7 @@ def _pick_pair(g: Grower, rows):
         oa = np.array([sets[a][i] for i in common])
         ob = np.array([sets[b][i] for i in common])
         res = geo.two_view(p.o_ideal[oa], p.o_ideal[ob], row_intr(p, st, int(p.o_row[oa[0]])),
-                           row_intr(p, st, int(p.o_row[ob[0]])))
+                           row_intr(p, st, int(p.o_row[ob[0]])), with_h=False)
         if res is None:
             continue
         R, t, X, good, med = res
@@ -369,10 +369,15 @@ def _pick_pair(g: Grower, rows):
             continue
         score = good.sum() * min(med, 8.0)
         if best is None or score > best[0]:
-            best = (score, a, b, R, t, X, good, common)
+            best = (score, a, b, R, t, X, good, common, oa, ob)
     if best is None:
         return None
-    _, a, b, R, t, X, good, common = best
+    _, a, b, R, t, X, good, common, oa, ob = best
+    # the chosen pair again, now also with homography candidates (flat scenes)
+    res = geo.two_view(p.o_ideal[oa], p.o_ideal[ob], row_intr(p, st, int(p.o_row[oa[0]])),
+                       row_intr(p, st, int(p.o_row[ob[0]])), with_h=True)
+    if res is not None and res[3].sum() >= good.sum():
+        R, t, X, good, _ = res
     return a, b, R, t, X, good, common
 
 

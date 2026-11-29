@@ -29,7 +29,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from rexjaw.core.solve import native
-from rexjaw.core.solve.transforms import axis_matrix, euler_to_matrix
+from rexjaw.core.solve.transforms import axis_matrix, euler_to_matrix, matrix_to_rotvec
 
 
 @dataclass
@@ -152,22 +152,35 @@ class Problem:
 
     # ------------------------------------------------------- RS velocities
     def update_velocity(self, st: State) -> None:
-        self.VEL = np.zeros((len(st.CH), 6))
+        self.VEL = self.velocity(st.CH)
+
+    def velocity(self, CH) -> np.ndarray:
+        """Per row: centre velocity (units/frame) and body angular rate
+        (rad/frame), from the neighbouring rows of the same camera."""
+        VEL = np.zeros((len(CH), 6))
         for c in self.cams:
             r = c.rows
             n = len(c.frames)
             if n < 2:
                 continue
-            P = st.CH[r, :6]
+            P = CH[r, :6]
             f = c.frames.astype(np.float64)
             v = np.zeros((n, 6))
-            v[1:-1] = (P[2:] - P[:-2]) / (f[2:] - f[:-2])[:, None]
-            v[0] = (P[1] - P[0]) / (f[1] - f[0])
-            v[-1] = (P[-1] - P[-2]) / (f[-1] - f[-2])
-            self.VEL[r] = v
+            v[1:-1, :3] = (P[2:, :3] - P[:-2, :3]) / (f[2:] - f[:-2])[:, None]
+            v[0, :3] = (P[1, :3] - P[0, :3]) / (f[1] - f[0])
+            v[-1, :3] = (P[-1, :3] - P[-2, :3]) / (f[-1] - f[-2])
+            # body angular rate (radians per frame, camera axes)
+            R = euler_to_matrix(P[:, 3:6], c.order)
+            step = matrix_to_rotvec(np.einsum("nji,njk->nik", R[:-1], R[1:])) / np.diff(f)[:, None]
+            w = np.zeros((n, 3))
+            w[1:-1] = 0.5 * (step[:-1] + step[1:])
+            w[0], w[-1] = step[0], step[-1]
+            v[:, 3:] = w
+            VEL[r] = v
+        return VEL
 
-    def has_rs(self, st: State) -> bool:
-        return any((c.g_rs >= 0 and st.G[c.g_rs] != 0) or c.rs != 0 for c in self.cams)
+    def has_rs(self) -> bool:
+        return any(c.g_rs >= 0 or c.rs != 0 for c in self.cams)
 
     # --------------------------------------------------------- prediction
     def _effective_ch(self, st: State) -> np.ndarray:
@@ -225,14 +238,18 @@ class Problem:
                         np.int64)[oc] if len(self.cams) else oc
         rs = ca[oc, 6]
         dt = rs * self.o_rowfac[sel]
+        Rrows = np.empty((len(CH), 3, 3))
+        for c in self.cams:
+            r = c.rows
+            Rrows[r] = euler_to_matrix(CH[r, 3:6], c.order)
+        R = Rrows[pr]
         chs = CH[pr, :6]
         if np.any(dt != 0):
-            chs = chs + self.VEL[pr] * dt[:, None]
-        R = np.empty((len(sel), 3, 3))
-        orders = np.array([c.order for c in self.cams])[pcam] if len(sel) else np.zeros(0, str)
-        for order in set(orders.tolist()):
-            m = orders == order
-            R[m] = euler_to_matrix(chs[m, 3:6], order)
+            # rolling shutter: each row's own time, first order in the frame's motion
+            vel = self.velocity(st.CH)[pr]
+            chs = chs.copy()
+            chs[:, :3] += vel[:, :3] * dt[:, None]
+            R = np.einsum("nij,njk->nik", R, small_rotation(vel[:, 3:] * dt[:, None]))
         C = chs[:, :3].copy()
         modes = np.array([c.pose_mode in ("nodal", "nodal_offset") for c in self.cams])
         if len(sel) and np.any(modes):
@@ -428,16 +445,39 @@ class Problem:
 
         otr = None
         prow, own, orow, pt = self.o_prow[sel], self.o_row[sel], self.o_orow[sel], self.o_pt[sel]
+        rs = self.has_rs()
+        nrow = len(st.CH)
+        rowcam = np.zeros(nrow, np.int64)
+        for i, c in enumerate(self.cams):
+            rowcam[c.rows] = i
         for k in range(7):
             cc = L.colCH[:, k]
             if not np.any(cc >= 0):
                 continue
             h = hstep[cc[cc >= 0][0]]
-            sp_, sm = st.copy(), st.copy()
-            sp_.CH[:, k] += h
-            sm.CH[:, k] -= h
-            d = central(sp_, sm, h)
-            add(cc[own] if k == 6 else cc[prow], d)
+            if k == 6 or not rs:
+                sp_, sm = st.copy(), st.copy()
+                sp_.CH[:, k] += h
+                sm.CH[:, k] -= h
+                d = central(sp_, sm, h)
+                add(cc[own] if k == 6 else cc[prow], d)
+                continue
+            # rolling shutter: an observation also depends on the neighbouring
+            # rows (velocity); colour rows mod 3 so each colour hits one of them
+            for color in range(3):
+                m = (np.arange(nrow) % 3) == color
+                sp_, sm = st.copy(), st.copy()
+                sp_.CH[m, k] += h
+                sm.CH[m, k] -= h
+                d = central(sp_, sm, h)
+                col = np.full(n, -1, np.int64)
+                for off in (-1, 0, 1):
+                    rr = prow + off
+                    ok = (rr >= 0) & (rr < nrow)
+                    rr_c = np.clip(rr, 0, nrow - 1)
+                    ok &= (rr_c % 3 == color) & (rowcam[rr_c] == rowcam[prow])
+                    col[ok] = cc[rr_c[ok]]
+                add(col, d)
         if len(self.objs):
             otr = self.object_transforms(st)
             for k in range(6):
@@ -512,3 +552,22 @@ def _gstep(name: str, scale: float) -> float:
     if name.startswith("rs"):
         return 1e-5
     return 1e-6  # distortion parameters
+
+
+def small_rotation(w):
+    """Rodrigues for many rotation vectors (radians), without batched matmul."""
+    th = np.sqrt((w * w).sum(1))
+    safe = np.where(th < 1e-15, 1.0, th)
+    k = w / safe[:, None]
+    c, s = np.cos(th), np.sin(th)
+    R = (1 - c)[:, None, None] * k[:, :, None] * k[:, None, :]
+    R[:, 0, 0] += c
+    R[:, 1, 1] += c
+    R[:, 2, 2] += c
+    R[:, 0, 1] -= s * k[:, 2]
+    R[:, 0, 2] += s * k[:, 1]
+    R[:, 1, 0] += s * k[:, 2]
+    R[:, 1, 2] -= s * k[:, 0]
+    R[:, 2, 0] -= s * k[:, 1]
+    R[:, 2, 1] += s * k[:, 0]
+    return R

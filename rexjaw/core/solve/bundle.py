@@ -51,7 +51,7 @@ class BundleInfo:
 
 class Bundle:
     def __init__(self, problem: Problem, max_iterations: int = 50, cancel=None, progress=None,
-                 tol: float = 1e-10):
+                 tol: float = 1e-8):
         self.p = problem
         self.max_iterations = max_iterations
         self.cancel = cancel
@@ -164,7 +164,12 @@ class Bundle:
         dE = np.einsum("nii->ni", V).reshape(-1)
         diag = np.concatenate([dR, dE])
         floor = 1e-12 * max(float(diag.max()) if len(diag) else 1.0, 1e-300)
-        return dict(ARR=ARR, ARE=ARE, V=V, g=g, dR=np.maximum(dR, floor),
+        dense = nR <= 4000 and nR * 3 * nE <= 3e7
+        if dense:
+            ARR = ARR.toarray()
+            if nE:
+                ARE = ARE.toarray()
+        return dict(ARR=ARR, ARE=ARE, V=V, g=g, dR=np.maximum(dR, floor), dense=dense,
                     dE=np.maximum(dE, floor).reshape(-1, 3) if nE else np.zeros((0, 3)), nR=nR, nE=nE)
 
     def _solve(self, P, L: Layout, lam: float):
@@ -177,8 +182,23 @@ class Bundle:
                 idx = np.arange(3)
                 V[:, idx, idx] += lam * P["dE"] + 1e-9 * P["dE"]
                 Vi = np.linalg.inv(V)
-                Vi_sp = sp.bsr_matrix((Vi, np.arange(nE), np.arange(nE + 1)), shape=(3 * nE, 3 * nE))
-            if nR:
+                if not P["dense"]:
+                    Vi_sp = sp.bsr_matrix((Vi, np.arange(nE), np.arange(nE + 1)), shape=(3 * nE, 3 * nE))
+            if nR and P["dense"]:
+                S = P["ARR"].copy()
+                S[np.diag_indices(nR)] += lam * P["dR"] + 1e-12 * P["dR"]
+                bR = -gR
+                if nE:
+                    ARE = P["ARE"]
+                    Y = np.einsum("rnj,nij->rni", ARE.reshape(nR, nE, 3), Vi).reshape(nR, 3 * nE)
+                    S -= Y @ ARE.T
+                    bR = bR + Y @ gE
+                S = 0.5 * (S + S.T)
+                c = sla.cho_factor(S, check_finite=False)
+                xR = sla.cho_solve(c, bR, check_finite=False)
+                if not np.all(np.isfinite(xR)):
+                    return None
+            elif nR:
                 ARR = P["ARR"] + sp.diags(lam * P["dR"] + 1e-12 * P["dR"])
                 bR = -gR
                 if nE:
