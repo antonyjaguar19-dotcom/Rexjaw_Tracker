@@ -15,7 +15,15 @@ class ActionRegistry:
         self.hotkeys = hotkeys
         self.actions: dict[str, QAction] = {}
 
-    def add(self, action_id: str, text: str, slot: Callable[[], None], tip: str = "") -> QAction:
+    def add(self, action_id: str, text: str, slot: Callable[[], None], tip: str = "",
+            default: str = "") -> QAction:
+        """Register an action. `default` = its default shortcut (extensions use this)."""
+        if default:
+            from rexjaw.core.config import DEFAULT_HOTKEYS
+
+            DEFAULT_HOTKEYS.setdefault(action_id, default)
+        if action_id in self.actions:
+            raise ValueError(f"action {action_id!r} is already registered")
         act = QAction(text, self.parent)
         act.setObjectName(action_id)
         act.setStatusTip(tip or text.replace("&", ""))

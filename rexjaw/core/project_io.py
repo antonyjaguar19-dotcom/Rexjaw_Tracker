@@ -1,7 +1,8 @@
-"""Project files: <name>.rjt (JSON) plus <name>.rjt.npz (binary track and curve data).
+"""Project files: <name>.rjt (JSON) plus <name>.rjt.npz (binary arrays).
 
-Both files are written to a temporary name first and then moved into place, so
-a crash mid-save never leaves a half-written project.
+The sidecar holds 2D tracks, per-frame errors and animation curves. Both files
+are written to a temporary name first and then moved into place, so a crash
+mid-save never leaves a half-written project.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rexjaw.core.scene import Project, Track2D
+from rexjaw.core.scene import Curve, Project, Track2D
 
 FORMAT = "rexjaw-project"
 EXTENSION = ".rjt"
@@ -35,6 +36,14 @@ def _key(point_id: str, camera_id: str, field: str) -> str:
     return f"{point_id}__{camera_id}__{field}"
 
 
+def _ckey(node_id: str, channel: str, field: str) -> str:
+    return f"c__{node_id}__{channel}__{field}"
+
+
+def _ekey(point_id: str, camera_id: str, field: str) -> str:
+    return f"e__{point_id}__{camera_id}__{field}"
+
+
 def save_project(project: Project, path: str | os.PathLike) -> Path:
     path = Path(path)
     if path.suffix.lower() != EXTENSION:
@@ -42,12 +51,19 @@ def save_project(project: Project, path: str | os.PathLike) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
 
     arrays: dict[str, np.ndarray] = {}
-    for g in project.groups:
-        for p in g.points:
-            for cam_id, trk in p.tracks.items():
-                arrays[_key(p.id, cam_id, "frames")] = trk.frames
-                arrays[_key(p.id, cam_id, "xy")] = trk.xy
-                arrays[_key(p.id, cam_id, "valid")] = trk.valid
+    for n in project.iter_nodes():
+        for ch, c in n.curves.items():
+            arrays[_ckey(n.id, ch, "f")] = c.frames
+            arrays[_ckey(n.id, ch, "v")] = c.values
+    for p in project.points():
+        for cam_id, trk in p.tracks.items():
+            arrays[_key(p.id, cam_id, "frames")] = trk.frames
+            arrays[_key(p.id, cam_id, "xy")] = trk.xy
+            arrays[_key(p.id, cam_id, "valid")] = trk.valid
+            arrays[_key(p.id, cam_id, "keyed")] = trk.keyed
+        for cam_id, c in p.errors.items():
+            arrays[_ekey(p.id, cam_id, "f")] = c.frames
+            arrays[_ekey(p.id, cam_id, "v")] = c.values
 
     doc = {"format": FORMAT, "project": project.to_dict()}
     side = sidecar_path(path)
@@ -68,24 +84,28 @@ def load_project(path: str | os.PathLike) -> Project:
         raise ValueError(f"{path.name} is not a RexJaw Tracker project")
     project = Project.from_dict(doc["project"])
 
-    wanted = {
-        (pd["id"], cam_id)
-        for gd in doc["project"].get("groups", [])
-        for pd in gd.get("points", [])
-        for cam_id in pd.get("tracks", [])
-    }
-    if wanted:
-        side = sidecar_path(path)
-        if not side.exists():
-            raise FileNotFoundError(f"track data file is missing: {side.name}")
-        with np.load(side) as npz:
-            for g in project.groups:
-                for p in g.points:
-                    for pid, cam_id in wanted:
-                        if pid == p.id:
-                            p.tracks[cam_id] = Track2D(
-                                npz[_key(pid, cam_id, "frames")],
-                                npz[_key(pid, cam_id, "xy")],
-                                npz[_key(pid, cam_id, "valid")],
-                            )
+    needs = any(n.curves for n in project.iter_nodes())
+    pdocs = {pd["id"]: pd for gd in doc["project"].get("groups", []) for pd in gd.get("points", [])}
+    needs = needs or any(pd.get("tracks") or pd.get("errors") for pd in pdocs.values())
+    if not needs:
+        return project
+    side = sidecar_path(path)
+    if not side.exists():
+        raise FileNotFoundError(f"track data file is missing: {side.name}")
+    with np.load(side) as npz:
+        for n in project.iter_nodes():
+            for ch, c in list(n.curves.items()):
+                n.curves[ch] = Curve(npz[_ckey(n.id, ch, "f")], npz[_ckey(n.id, ch, "v")], c.interp)
+        for p in project.points():
+            pd = pdocs.get(p.id, {})
+            for cam_id in pd.get("tracks", []):
+                kk = _key(p.id, cam_id, "keyed")
+                p.tracks[cam_id] = Track2D(
+                    npz[_key(p.id, cam_id, "frames")],
+                    npz[_key(p.id, cam_id, "xy")],
+                    npz[_key(p.id, cam_id, "valid")],
+                    npz[kk] if kk in npz.files else None,
+                )
+            for cam_id in pd.get("errors", []):
+                p.errors[cam_id] = Curve(npz[_ekey(p.id, cam_id, "f")], npz[_ekey(p.id, cam_id, "v")])
     return project

@@ -86,6 +86,30 @@ def test_footage_panel_sets_camera_and_shows_frames(app, tmp_path):
     win.close()
 
 
+def test_browse_with_no_camera_creates_one(app, tmp_path):
+    import numpy as np
+
+    from rexjaw.core import image_io
+
+    image_io.write(str(tmp_path / "a.0001.exr"), np.full((4, 4, 4), 0.5, np.float32))
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    assert win.session.project.cameras == []
+    assert win.footage.isEnabled()
+    win.footage._set_footage(str(tmp_path / "a.0001.exr"))
+    cams = win.session.project.cameras
+    assert len(cams) == 1 and cams[0].footage.endswith("a.####.exr")
+    assert win.camera_id == cams[0].id and len(win.session.project.lenses) == 1
+    assert "file.import_footage" in win.reg.actions
+    win.session.undo_stack.set_clean()
+    win.close()
+
+
+def test_extensions_load_and_register(app):
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    assert isinstance(win.extensions, dict)
+    win.close()
+
+
 def test_hotkey_conflicts_detected():
     hk = Hotkeys({"file.new": "Ctrl+S"})
     assert "ctrl+s" in hk.conflicts(["file.new", "file.save"])

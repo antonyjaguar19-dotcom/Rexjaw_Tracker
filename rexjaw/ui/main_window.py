@@ -50,7 +50,10 @@ class _FrameReady(QObject):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, prefs: Prefs | None = None, hotkeys: Hotkeys | None = None):
+    active_camera_changed = Signal(str)
+
+    def __init__(self, prefs: Prefs | None = None, hotkeys: Hotkeys | None = None,
+                 load_extensions: bool = True):
         super().__init__()
         self.prefs = prefs or Prefs.load()
         self.session = Session(undo_limit=self.prefs.undo_limit)
@@ -111,7 +114,11 @@ class MainWindow(QMainWindow):
         self.dock_footage = self._dock("Footage", "dock.footage", self.footage)
         self.dock_ic = self._dock("Image Controls", "dock.image_controls", self.image_controls)
         self.dock_log = self._dock("Log", "dock.log", self.log_panel)
-        self.docks = (self.dock_browser, self.dock_attrs, self.dock_footage, self.dock_ic, self.dock_log)
+        self.base_docks = (self.dock_browser, self.dock_attrs, self.dock_footage, self.dock_ic, self.dock_log)
+        self.docks: list[QDockWidget] = list(self.base_docks)
+        # extension docks: name -> (dock, area, layouts it is visible in)
+        self.extension_docks: dict[str, tuple[QDockWidget, Qt.DockWidgetArea, set[str]]] = {}
+        self.footage.ensure_camera = self.ensure_camera
 
         self.browser.selection_changed.connect(self.attrs.set_selection)
         self.browser.selection_changed.connect(self._selection_to_camera)
@@ -126,6 +133,9 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_menus()
         self._build_toolbar()
+        self.extensions: dict[str, object] = {}
+        if load_extensions:
+            self._load_extensions()
 
         self.status_pixel = QLabel()
         self.status_path = QLabel()
@@ -164,6 +174,7 @@ class MainWindow(QMainWindow):
         a = self.reg.add
         a("file.new", "&New Project", self.file_new)
         a("file.open", "&Open...", self.file_open)
+        a("file.import_footage", "&Import Footage...", self.import_footage)
         a("file.save", "&Save", self.file_save)
         a("file.save_as", "Save &As...", self.file_save_as)
         a("file.quit", "&Quit", self.close)
@@ -201,10 +212,15 @@ class MainWindow(QMainWindow):
     def _build_menus(self) -> None:
         mb = self.menuBar()
         m = mb.addMenu("&File")
+        self.file_menu = m
         for aid in ("file.new", "file.open"):
             m.addAction(self.reg[aid])
         self.recent_menu = m.addMenu("Open &Recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
+        m.addSeparator()
+        m.addAction(self.reg["file.import_footage"])
+        self.import_menu = m.addMenu("Import")
+        self.export_menu = m.addMenu("Export")
         m.addSeparator()
         for aid in ("file.save", "file.save_as"):
             m.addAction(self.reg[aid])
@@ -229,6 +245,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.reg["create.point"])
 
         m = mb.addMenu("&View")
+        self.view_menu = m
         for aid in ("view.fit", "view.one_to_one", "view.safe_areas"):
             m.addAction(self.reg[aid])
 
@@ -236,9 +253,18 @@ class MainWindow(QMainWindow):
         for aid in ("play.toggle", "play.backward", "play.next", "play.prev", "play.first", "play.last"):
             m.addAction(self.reg[aid])
 
+        # Menus that extensions fill: Track, Lens, Solve, Scene, Tools
+        self.track_menu = mb.addMenu("&Track")
+        self.lens_menu = mb.addMenu("&Lens")
+        self.solve_menu = mb.addMenu("&Solve")
+        self.scene_menu = mb.addMenu("Sce&ne")
+        self.tools_menu = mb.addMenu("T&ools")
+
         m = mb.addMenu("&Window")
+        self.window_menu = m
+        self.panels_menu = m.addMenu("Panels")
         for d in self.docks:
-            m.addAction(d.toggleViewAction())
+            self.panels_menu.addAction(d.toggleViewAction())
         m.addSeparator()
         self.layout_menu = m.addMenu("Layouts")
         self.layout_menu.aboutToShow.connect(self._fill_layout_menu)
@@ -266,6 +292,36 @@ class MainWindow(QMainWindow):
         self.layout_combo.activated.connect(lambda _i: self.apply_layout(self.layout_combo.currentText()))
         tb.addWidget(self.layout_combo)
 
+    # ------------------------------------------------------------- extensions
+
+    def add_dock(self, widget, title: str, name: str, area=Qt.RightDockWidgetArea,
+                 layouts: tuple[str, ...] = BUILT_IN) -> QDockWidget:
+        """Add a panel from an extension. `layouts` = built-in layouts showing it."""
+        d = self._dock(title, name, widget)
+        self.addDockWidget(area, d)
+        self.docks.append(d)
+        self.extension_docks[name] = (d, area, set(layouts))
+        self.panels_menu.addAction(d.toggleViewAction())
+        return d
+
+    def _load_extensions(self) -> None:
+        """Import every module in rexjaw.ui.extensions and call its install(window)."""
+        import importlib
+        import pkgutil
+
+        import rexjaw.ui.extensions as pkg
+
+        for info in sorted(pkgutil.iter_modules(pkg.__path__), key=lambda m: m.name):
+            if info.name.startswith("_"):
+                continue
+            try:
+                mod = importlib.import_module(f"{pkg.__name__}.{info.name}")
+                install = getattr(mod, "install", None)
+                if install is not None:
+                    self.extensions[info.name] = install(self)
+            except Exception:
+                log.exception("Extension %s failed to load", info.name)
+
     def _arrange_builtin(self, name: str) -> None:
         for d in self.docks:
             d.setFloating(False)
@@ -279,8 +335,11 @@ class MainWindow(QMainWindow):
             "Solving": (True, True, True, False, True),
             "Lineup": (False, True, False, True, False),
         }.get(name, (True,) * 5)
-        for d, visible in zip(self.docks, show):
+        for d, visible in zip(self.base_docks, show):
             d.setVisible(visible)
+        for d, area, layouts in getattr(self, "extension_docks", {}).values():
+            self.addDockWidget(area, d)
+            d.setVisible(name in layouts)
         self.dock_footage.raise_() if name == "Tracking" else self.dock_attrs.raise_()
         self.resizeDocks([self.dock_browser, self.dock_attrs], [280, 340], Qt.Horizontal)
         self.resizeDocks([self.dock_log], [160], Qt.Vertical)
@@ -333,6 +392,23 @@ class MainWindow(QMainWindow):
         self._lut_key = None
         self._refresh_camera_combo()
         self._sync_camera(refit=True)
+        self.active_camera_changed.emit(camera_id)
+
+    def ensure_camera(self) -> str:
+        """Active camera id, creating a lens and camera first if the project has none."""
+        cam = self.active_camera()
+        if cam is not None:
+            return cam.id
+        s = self.session
+        lens = s.project.lenses[0] if s.project.lenses else s.add_lens()
+        cam = s.add_camera(lens_id=lens.id)
+        self.set_active_camera(cam.id)
+        return cam.id
+
+    def import_footage(self) -> None:
+        self.dock_footage.show()
+        self.dock_footage.raise_()
+        self.footage.browse()
 
     def _selection_to_camera(self, ids: list[str]) -> None:
         p = self.session.project
@@ -348,6 +424,7 @@ class MainWindow(QMainWindow):
     def _refresh_camera_combo(self) -> None:
         cams = self.session.project.cameras
         if self.active_camera() is None:
+            old = self.camera_id
             self.camera_id = ""
             if cams:
                 self.camera_id = cams[0].id
@@ -356,6 +433,8 @@ class MainWindow(QMainWindow):
             else:
                 self.footage.set_camera("")
                 self.image_controls.set_camera("")
+            if self.camera_id != old:
+                self.active_camera_changed.emit(self.camera_id)
         self.camera_combo.blockSignals(True)
         self.camera_combo.clear()
         for c in cams:

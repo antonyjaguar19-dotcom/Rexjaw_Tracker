@@ -12,7 +12,7 @@ from typing import Any, ClassVar, Iterator
 
 import numpy as np
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 LENS_MODELS = (
     "none",
@@ -27,6 +27,7 @@ GROUP_KINDS = ("camera", "object", "mocap")
 SURVEY_KINDS = ("free", "approximate", "exact")
 ROTATION_ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
 UNITS = ("mm", "cm", "m", "in", "ft")
+CAMERA_KINDS = ("sequence", "reference")
 CHANNELS = ("rgb", "red", "green", "blue", "alpha", "luma")
 
 
@@ -84,6 +85,70 @@ class AttrSpec:
 # --------------------------------------------------------------------------- nodes
 
 
+class Curve:
+    """Animation curve: values at integer frames, evaluated with interpolation.
+
+    interp: "linear" | "step" | "spline" (Catmull-Rom through the keys).
+    Outside the key range the curve holds its first/last value.
+    """
+
+    INTERPS = ("linear", "step", "spline")
+
+    def __init__(self, frames=(), values=(), interp: str = "linear"):
+        f = np.asarray(frames, np.int32).reshape(-1)
+        v = np.asarray(values, np.float64).reshape(-1)
+        if len(f) != len(v):
+            raise ValueError("Curve frames and values must have the same length")
+        if interp not in self.INTERPS:
+            raise ValueError(f"interp must be one of {self.INTERPS}")
+        order = np.argsort(f, kind="stable")
+        f, v = f[order], v[order]
+        if len(f) > 1 and np.any(np.diff(f) == 0):
+            raise ValueError("Curve frames must be unique")
+        self.frames, self.values, self.interp = f, v, interp
+
+    def __len__(self) -> int:
+        return len(self.frames)
+
+    def __eq__(self, other: object) -> bool:
+        return (isinstance(other, Curve) and self.interp == other.interp
+                and np.array_equal(self.frames, other.frames)
+                and np.array_equal(self.values, other.values))
+
+    def __repr__(self) -> str:
+        return f"Curve({len(self)} keys, {self.interp})"
+
+    def copy(self) -> "Curve":
+        return Curve(self.frames.copy(), self.values.copy(), self.interp)
+
+    def evaluate(self, frame):
+        """Value at a frame (float) or at an array of frames."""
+        scalar = np.ndim(frame) == 0
+        x = np.atleast_1d(np.asarray(frame, np.float64))
+        f, v = self.frames.astype(np.float64), self.values
+        if len(f) == 0:
+            out = np.full(x.shape, np.nan)
+        elif len(f) == 1:
+            out = np.full(x.shape, v[0])
+        elif self.interp == "step":
+            i = np.clip(np.searchsorted(f, x, side="right") - 1, 0, len(f) - 1)
+            out = v[i]
+        elif self.interp == "linear":
+            out = np.interp(x, f, v)
+        else:  # Catmull-Rom (uniform in key index, scaled by key spacing)
+            xc = np.clip(x, f[0], f[-1])
+            i = np.clip(np.searchsorted(f, xc, side="right") - 1, 0, len(f) - 2)
+            x0, x1 = f[i], f[i + 1]
+            t = (xc - x0) / (x1 - x0)
+            p0 = v[np.maximum(i - 1, 0)]
+            p1, p2 = v[i], v[i + 1]
+            p3 = v[np.minimum(i + 2, len(v) - 1)]
+            t2, t3 = t * t, t * t * t
+            out = 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
+                         + (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+        return float(out[0]) if scalar else out
+
+
 @dataclass
 class Node:
     KIND: ClassVar[str] = "node"
@@ -91,6 +156,19 @@ class Node:
 
     id: str = field(default_factory=new_id)
     name: str = ""
+    # Animated channels (see docs/CONVENTIONS.md for channel names) and the
+    # channels the solver and curve filters must leave untouched.
+    curves: dict[str, Curve] = field(default_factory=dict)
+    locked: set[str] = field(default_factory=set)
+
+    def value(self, channel: str, frame: float, default: float | None = None) -> float:
+        """Animated value if the channel has a curve, else the static attribute."""
+        c = self.curves.get(channel)
+        if c is not None and len(c):
+            return c.evaluate(frame)
+        if default is not None:
+            return default
+        return float(getattr(self, channel))
 
     @classmethod
     def spec(cls, attr: str) -> AttrSpec:
@@ -145,7 +223,10 @@ class Camera(Node):
     KIND: ClassVar[str] = "camera"
     ATTRS: ClassVar[tuple[AttrSpec, ...]] = (
         _NAME,
+        AttrSpec("kind", "Camera type", "enum", group="Camera", choices=CAMERA_KINDS),
         AttrSpec("lens_id", "Lens", "ref", group="Camera", ref_kind="lens"),
+        AttrSpec("rotation_order", "Rotation order", "enum", group="Camera", choices=ROTATION_ORDERS),
+        AttrSpec("stereo_partner_id", "Stereo partner", "ref", group="Camera", ref_kind="camera"),
         AttrSpec("footage", "Footage", "str", group="Footage"),
         AttrSpec("input_colorspace", "Colour space", "colorspace", group="Footage"),
         AttrSpec("layer", "EXR layer", "layer", group="Footage"),
@@ -167,7 +248,10 @@ class Camera(Node):
         AttrSpec("ic_invert", "Invert", "bool", group="Image controls", hidden=True),
     )
 
+    kind: str = "sequence"
     lens_id: str = ""
+    rotation_order: str = "ZXY"
+    stereo_partner_id: str = ""
     footage: str = ""
     input_colorspace: str = ""
     layer: str = ""
@@ -190,21 +274,35 @@ class Camera(Node):
 
 @dataclass
 class Track2D:
-    """2D track of one point in one camera. Pixel coordinates, top-left origin."""
+    """2D track of one point in one camera. Pixel coordinates, top-left origin.
+
+    keyed marks frames the artist placed or confirmed by hand; tracked frames
+    have keyed False. Frames are sorted and unique.
+    """
 
     frames: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))
     xy: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), np.float64))
     valid: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
+    keyed: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         self.frames = np.asarray(self.frames, np.int32).reshape(-1)
         self.xy = np.asarray(self.xy, np.float64).reshape(-1, 2)
         self.valid = np.asarray(self.valid, bool).reshape(-1)
-        if not (len(self.frames) == len(self.xy) == len(self.valid)):
+        n = len(self.frames)
+        self.keyed = np.zeros(n, bool) if self.keyed is None else np.asarray(self.keyed, bool).reshape(-1)
+        if not (n == len(self.xy) == len(self.valid) == len(self.keyed)):
             raise ValueError("Track2D arrays must have the same length")
 
     def copy(self) -> "Track2D":
-        return Track2D(self.frames.copy(), self.xy.copy(), self.valid.copy())
+        return Track2D(self.frames.copy(), self.xy.copy(), self.valid.copy(), self.keyed.copy())
+
+    def at(self, frame: int) -> tuple[float, float] | None:
+        """Position at a frame if tracked and valid there."""
+        i = np.searchsorted(self.frames, frame)
+        if i < len(self.frames) and self.frames[i] == frame and self.valid[i]:
+            return float(self.xy[i, 0]), float(self.xy[i, 1])
+        return None
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -212,6 +310,7 @@ class Track2D:
             and np.array_equal(self.frames, other.frames)
             and np.array_equal(self.xy, other.xy)
             and np.array_equal(self.valid, other.valid)
+            and np.array_equal(self.keyed, other.keyed)
         )
 
 
@@ -225,6 +324,10 @@ class Point(Node):
         AttrSpec("passive", "Passive", "bool", group="Solve"),
         AttrSpec("survey", "Survey", "enum", group="Survey", choices=SURVEY_KINDS),
         AttrSpec("survey_pos", "Survey position", "vec3", group="Survey", decimals=4),
+        AttrSpec("survey_weight", "Survey weight", "float", group="Survey", minimum=0.0, maximum=1e6),
+        AttrSpec("pos", "Solved position", "vec3", group="Result", decimals=4, readonly=True),
+        AttrSpec("solved", "Solved", "bool", group="Result", readonly=True),
+        AttrSpec("error_px", "Average error", "float", "px", "Result", decimals=3, readonly=True),
     )
 
     color: str = "#ffcc33"
@@ -232,7 +335,12 @@ class Point(Node):
     passive: bool = False
     survey: str = "free"
     survey_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    survey_weight: float = 1.0
+    pos: tuple[float, float, float] = (0.0, 0.0, 0.0)   # in its group's space
+    solved: bool = False
+    error_px: float = 0.0
     tracks: dict[str, Track2D] = field(default_factory=dict)  # camera id -> track
+    errors: dict[str, Curve] = field(default_factory=dict)    # camera id -> per-frame px error
 
 
 @dataclass
@@ -246,6 +354,7 @@ class PointGroup(Node):
         AttrSpec("pivot_rot", "Pivot orientation", "vec3", "deg", "Pivot", decimals=3),
         AttrSpec("rotation_order", "Rotation order", "enum", group="Pivot", choices=ROTATION_ORDERS),
         AttrSpec("pivot_parent_id", "Pivot parent", "ref", group="Pivot", ref_kind="group"),
+        AttrSpec("solve_channels", "Solved channels", "str", group="Pivot"),
     )
 
     kind: str = "object"
@@ -254,10 +363,76 @@ class PointGroup(Node):
     pivot_rot: tuple[float, float, float] = (0.0, 0.0, 0.0)
     rotation_order: str = "ZXY"
     pivot_parent_id: str = ""
+    solve_channels: str = "tx ty tz rx ry rz"
     points: list[Point] = field(default_factory=list)
 
 
-NODE_TYPES: dict[str, type[Node]] = {c.KIND: c for c in (Lens, Camera, PointGroup, Point)}
+CONSTRAINT_KINDS = (
+    "distance",        # two points, value = distance in scene units
+    "plane",           # three or more points lie on one plane
+    "line",            # two or more points lie on one line
+    "camera_height",   # camera ty stays at value
+    "camera_axis",     # camera channel in extra["channel"] stays at value
+    "camera_plane",    # camera centre stays on a plane (extra: normal, offset)
+    "smooth",          # camera path smoothness, weight = strength
+)
+
+
+@dataclass
+class Constraint(Node):
+    KIND: ClassVar[str] = "constraint"
+    ATTRS: ClassVar[tuple[AttrSpec, ...]] = (
+        _NAME,
+        AttrSpec("kind", "Type", "enum", group="Constraint", choices=CONSTRAINT_KINDS),
+        AttrSpec("enabled", "Enabled", "bool", group="Constraint"),
+        AttrSpec("value", "Value", "float", group="Constraint", decimals=4),
+        AttrSpec("weight", "Weight", "float", group="Constraint", minimum=0.0, maximum=1e9),
+        AttrSpec("camera_id", "Camera", "ref", group="Constraint", ref_kind="camera"),
+    )
+
+    kind: str = "distance"
+    enabled: bool = True
+    value: float = 1.0
+    weight: float = 1.0
+    camera_id: str = ""
+    point_ids: list[str] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+MESH_DISPLAY = ("wireframe", "shaded", "transparent", "hidden")
+
+
+@dataclass
+class Mesh(Node):
+    KIND: ClassVar[str] = "mesh"
+    ATTRS: ClassVar[tuple[AttrSpec, ...]] = (
+        _NAME,
+        AttrSpec("source", "Source", "str", group="Mesh"),   # file path or "primitive:<type>"
+        AttrSpec("display", "Display", "enum", group="Mesh", choices=MESH_DISPLAY),
+        AttrSpec("color", "Colour", "color", group="Mesh"),
+        AttrSpec("translate", "Translate", "vec3", group="Transform", decimals=4),
+        AttrSpec("rotate", "Rotate", "vec3", "deg", "Transform", decimals=3),
+        AttrSpec("scale", "Scale", "vec3", group="Transform", decimals=4),
+        AttrSpec("group_id", "Attached to group", "ref", group="Transform", ref_kind="group"),
+    )
+
+    source: str = "primitive:cube"
+    display: str = "wireframe"
+    color: str = "#5ac8fa"
+    translate: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    rotate: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    group_id: str = ""
+    params: dict[str, float] = field(default_factory=dict)        # primitive size etc.
+    lineup: list[dict[str, Any]] = field(default_factory=list)    # lineup points on the mesh
+
+
+NODE_TYPES: dict[str, type[Node]] = {
+    c.KIND: c for c in (Lens, Camera, PointGroup, Point, Constraint, Mesh)
+}
+
+_TOP_LEVEL = {"lens": "lenses", "camera": "cameras", "group": "groups",
+              "constraint": "constraints", "mesh": "meshes"}
 
 
 @dataclass
@@ -275,6 +450,9 @@ class Project(Node):
     lenses: list[Lens] = field(default_factory=list)
     cameras: list[Camera] = field(default_factory=list)
     groups: list[PointGroup] = field(default_factory=list)
+    constraints: list[Constraint] = field(default_factory=list)
+    meshes: list[Mesh] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)  # per-feature project settings (JSON-safe)
 
     # ----------------------------------------------------------------- lookup
 
@@ -285,6 +463,8 @@ class Project(Node):
         for g in self.groups:
             yield g
             yield from g.points
+        yield from self.constraints
+        yield from self.meshes
 
     def find(self, node_id: str) -> Node:
         for n in self.iter_nodes():
@@ -300,12 +480,8 @@ class Project(Node):
 
     def container(self, kind: str, parent_id: str = "") -> list:
         """The list a node of `kind` lives in. Points live in their group."""
-        if kind == "lens":
-            return self.lenses
-        if kind == "camera":
-            return self.cameras
-        if kind == "group":
-            return self.groups
+        if kind in _TOP_LEVEL:
+            return getattr(self, _TOP_LEVEL[kind])
         if kind == "point":
             group = self.find(parent_id)
             if not isinstance(group, PointGroup):
@@ -315,7 +491,8 @@ class Project(Node):
 
     def locate(self, node_id: str) -> tuple[list, int, str]:
         """(container list, index, parent id) of a node. Parent id is '' at top level."""
-        for lst in (self.lenses, self.cameras, self.groups):
+        for attr in _TOP_LEVEL.values():
+            lst = getattr(self, attr)
             for i, n in enumerate(lst):
                 if n.id == node_id:
                     return lst, i, ""
@@ -324,6 +501,14 @@ class Project(Node):
                 if p.id == node_id:
                     return g.points, i, g.id
         raise KeyError(f"no node with id {node_id!r}")
+
+    def group_of(self, point_id: str) -> PointGroup:
+        _, _, parent = self.locate(point_id)
+        return self.find(parent)  # type: ignore[return-value]
+
+    def points(self) -> Iterator[Point]:
+        for g in self.groups:
+            yield from g.points
 
     def references_to(self, node_id: str) -> list[tuple[Node, str]]:
         """(node, attribute) pairs whose ref attribute points at node_id."""
@@ -343,18 +528,41 @@ class Project(Node):
 
     # ------------------------------------------------------------ (de)serialize
 
-    def to_dict(self) -> dict[str, Any]:
-        """JSON-ready dict. Track arrays are left out; project_io stores them."""
-        def group_dict(g: PointGroup) -> dict[str, Any]:
-            d = g.attr_dict()
-            d["points"] = [p.attr_dict() | {"tracks": sorted(p.tracks)} for p in g.points]
-            return d
+    @staticmethod
+    def _node_dict(n: Node) -> dict[str, Any]:
+        d = n.attr_dict()
+        if n.curves:
+            d["curves"] = {ch: c.interp for ch, c in n.curves.items()}
+        if n.locked:
+            d["locked"] = sorted(n.locked)
+        return d
 
-        d = self.attr_dict()
+    @staticmethod
+    def _load_node(n: Node, d: dict[str, Any]) -> None:
+        n.load_attrs(d)
+        n.locked = set(d.get("locked", []))
+        # curve arrays come from the sidecar; remember the interpolation now
+        n.curves = {str(ch): Curve(interp=str(ip)) for ch, ip in d.get("curves", {}).items()}
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-ready dict. Track, error and curve arrays are left out; project_io stores them."""
+        nd = self._node_dict
+
+        def point_dict(p: Point) -> dict[str, Any]:
+            return nd(p) | {"tracks": sorted(p.tracks), "errors": sorted(p.errors)}
+
+        def group_dict(g: PointGroup) -> dict[str, Any]:
+            return nd(g) | {"points": [point_dict(p) for p in g.points]}
+
+        d = nd(self)
         d["schema"] = SCHEMA_VERSION
-        d["lenses"] = [l.attr_dict() | {"distortion": dict(l.distortion)} for l in self.lenses]
-        d["cameras"] = [c.attr_dict() for c in self.cameras]
+        d["lenses"] = [nd(l) | {"distortion": dict(l.distortion)} for l in self.lenses]
+        d["cameras"] = [nd(c) for c in self.cameras]
         d["groups"] = [group_dict(g) for g in self.groups]
+        d["constraints"] = [nd(c) | {"point_ids": list(c.point_ids), "extra": dict(c.extra)}
+                            for c in self.constraints]
+        d["meshes"] = [nd(m) | {"params": dict(m.params), "lineup": list(m.lineup)} for m in self.meshes]
+        d["extra"] = dict(self.extra)
         return d
 
     @classmethod
@@ -364,23 +572,37 @@ class Project(Node):
             raise ValueError(
                 f"project was written by a newer RexJaw Tracker (schema {schema})"
             )
+        ld_ = cls._load_node
         proj = cls()
-        proj.load_attrs(data)
-        for ld in data.get("lenses", []):
+        ld_(proj, data)
+        proj.extra = dict(data.get("extra", {}))
+        for d in data.get("lenses", []):
             lens = Lens()
-            lens.load_attrs(ld)
-            lens.distortion = {str(k): float(v) for k, v in ld.get("distortion", {}).items()}
+            ld_(lens, d)
+            lens.distortion = {str(k): float(v) for k, v in d.get("distortion", {}).items()}
             proj.lenses.append(lens)
-        for cd in data.get("cameras", []):
+        for d in data.get("cameras", []):
             cam = Camera()
-            cam.load_attrs(cd)
+            ld_(cam, d)
             proj.cameras.append(cam)
         for gd in data.get("groups", []):
             g = PointGroup()
-            g.load_attrs(gd)
+            ld_(g, gd)
             for pd in gd.get("points", []):
                 p = Point()
-                p.load_attrs(pd)
+                ld_(p, pd)
                 g.points.append(p)
             proj.groups.append(g)
+        for d in data.get("constraints", []):
+            c = Constraint()
+            ld_(c, d)
+            c.point_ids = [str(x) for x in d.get("point_ids", [])]
+            c.extra = dict(d.get("extra", {}))
+            proj.constraints.append(c)
+        for d in data.get("meshes", []):
+            m = Mesh()
+            ld_(m, d)
+            m.params = {str(k): float(v) for k, v in d.get("params", {}).items()}
+            m.lineup = list(d.get("lineup", []))
+            proj.meshes.append(m)
         return proj

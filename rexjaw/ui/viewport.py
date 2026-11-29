@@ -131,6 +131,25 @@ class Viewport2D(QOpenGLWidget):
         self._tex = self._lut_tex = 0
         self._tex_size = (0, 0)
         self._uniforms: dict[str, int] = {}
+        # Extension hooks. Overlays: fn(painter, view_transform, frame) drawn on
+        # top of the plate in widget pixels. Tool: object with optional
+        # press(e, ix, iy) / move(e, ix, iy) / release(e, ix, iy) /
+        # double_click(e, ix, iy) / key(e) methods returning True when they
+        # handled the event; navigation (wheel, middle/alt drags) always wins.
+        self.overlays: list = []
+        self.tool = None
+
+    def set_tool(self, tool) -> None:
+        self.tool = tool
+        self.update()
+
+    def _tool_call(self, name: str, e, *args) -> bool:
+        fn = getattr(self.tool, name, None) if self.tool is not None else None
+        try:
+            return bool(fn(e, *args)) if fn is not None else False
+        except Exception:
+            log.exception("Viewport tool %s failed", name)
+            return False
 
     # ------------------------------------------------------------- public API
 
@@ -363,6 +382,13 @@ class Viewport2D(QOpenGLWidget):
             zoom = f"{xf.zoom * 100:.0f}%"
             proxy = "" if self._proxy == 1 else f"  proxy 1/{self._proxy}"
             p.drawText(8, 18, f"frame {self.frame}   {zoom}{proxy}")
+        for fn in list(self.overlays):
+            p.save()
+            try:
+                fn(p, xf, self.frame)
+            except Exception:
+                log.exception("Viewport overlay failed")
+            p.restore()
 
     # ------------------------------------------------------------------ input
 
@@ -382,6 +408,9 @@ class Viewport2D(QOpenGLWidget):
         elif alt and e.button() == Qt.RightButton:
             self._drag = ("zoom", pos.x(), pos.y())
             self._zoom_anchor = (pos.x(), pos.y())
+        elif self._tool_call("press", e, *self.xf.widget_to_image(pos.x(), pos.y())):
+            self._drag = ("tool", pos.x(), pos.y())
+            self.update()
         elif e.button() == Qt.LeftButton and e.modifiers() & Qt.ShiftModifier:
             ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
             self._drag = ("roi", ix, iy)
@@ -393,7 +422,9 @@ class Viewport2D(QOpenGLWidget):
         pos = e.position()
         ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
         self.pixel_hover.emit(ix, iy, self.sample(ix, iy))
-        if not self._drag:
+        if not self._drag or self._drag[0] == "tool":
+            if self._tool_call("move", e, ix, iy):
+                self.update()
             return
         mode, lx, ly = self._drag
         if mode == "pan":
@@ -409,6 +440,9 @@ class Viewport2D(QOpenGLWidget):
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:
+        if self._drag and self._drag[0] == "tool":
+            pos = e.position()
+            self._tool_call("release", e, *self.xf.widget_to_image(pos.x(), pos.y()))
         if self._drag and self._drag[0] == "roi" and self.roi is not None and self.roi.width() < 2:
             self.roi = None
         self._drag = None
@@ -417,6 +451,16 @@ class Viewport2D(QOpenGLWidget):
     def mouseDoubleClickEvent(self, e) -> None:
         if e.button() == Qt.MiddleButton:
             self.fit()
+            return
+        pos = e.position()
+        if self._tool_call("double_click", e, *self.xf.widget_to_image(pos.x(), pos.y())):
+            self.update()
+
+    def keyPressEvent(self, e) -> None:
+        if self._tool_call("key", e):
+            self.update()
+            return
+        super().keyPressEvent(e)
 
 
 def _identity_lut(n: int) -> np.ndarray:

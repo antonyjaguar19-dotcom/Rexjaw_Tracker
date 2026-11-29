@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -40,6 +41,8 @@ class FootagePanel(QWidget):
         self.colors = colors
         self.camera_id = ""
         self._updating = False
+        # set by the main window: creates a camera when none exists, returns its id
+        self.ensure_camera: "Callable[[], str] | None" = None
 
         self.cam_label = QLabel("No camera")
         self.cam_label.setStyleSheet("font-weight: 600;")
@@ -47,7 +50,7 @@ class FootagePanel(QWidget):
         self.path.setPlaceholderText("Pick any frame, or type a pattern like plate.####.exr")
         self.path.editingFinished.connect(lambda: self._set_footage(self.path.text().strip()))
         browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse)
+        browse.clicked.connect(self.browse)
         row = QHBoxLayout()
         row.addWidget(self.path, 1)
         row.addWidget(browse)
@@ -143,9 +146,12 @@ class FootagePanel(QWidget):
 
     def refresh(self) -> None:
         cam = self.camera()
-        self.setEnabled(cam is not None)
+        # Stay enabled with no camera: Browse then creates one.
+        for w in (self.layer, self.space):
+            w.setEnabled(cam is not None)
         if cam is None:
-            self.cam_label.setText("No camera selected")
+            self.cam_label.setText("No camera yet - Browse creates one")
+            self.path.clear()
             return
         self.cam_label.setText(cam.name)
         if not self.path.hasFocus():
@@ -192,14 +198,21 @@ class FootagePanel(QWidget):
 
     # ----------------------------------------------------------------- edits
 
-    def _browse(self) -> None:
-        start = self.camera().footage if self.camera() else ""
-        path, _ = QFileDialog.getOpenFileName(self, "Pick any frame of the sequence", start, _FILTER)
+    def browse(self) -> None:
+        """Pick any frame of a sequence. Creates a camera first if there is none."""
+        cam = self.camera()
+        start = str(Path(cam.footage).parent) if cam is not None and cam.footage else ""
+        path, _ = QFileDialog.getOpenFileName(self.window(), "Pick any frame of the sequence", start, _FILTER)
         if path:
             self._set_footage(path)
 
+    _browse = browse  # older name, kept for callers
+
     def _set_footage(self, path: str) -> None:
         cam = self.camera()
+        if cam is None and self.ensure_camera is not None:
+            self.camera_id = self.ensure_camera()
+            cam = self.camera()
         if cam is None or not path or path == cam.footage:
             return
         space = self.colors.default_input(path) if self.colors else ""

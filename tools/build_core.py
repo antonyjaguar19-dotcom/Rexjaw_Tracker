@@ -37,16 +37,21 @@ def main() -> int:
     ])
     run([cmake, "--build", str(BUILD), "--config", config, "--parallel"])
 
-    built = [p for p in BUILD.rglob("_core*") if p.suffix in (".pyd", ".so")]
+    built = [p for p in BUILD.rglob("_*") if p.suffix in (".pyd", ".so")]
     if not built:
-        print("build finished but no _core extension was found", file=sys.stderr)
+        print("build finished but no extension module was found", file=sys.stderr)
         return 1
-    newest = max(built, key=lambda p: p.stat().st_mtime)
-    for old in PKG.glob("_core*"):
-        if old.suffix in (".pyd", ".so"):
-            old.unlink()
-    shutil.copy2(newest, PKG / newest.name)
-    print(f"installed {newest.name} -> {PKG}")
+    by_module: dict[str, Path] = {}
+    for p in built:
+        mod = p.name.split(".")[0]
+        if mod not in by_module or p.stat().st_mtime > by_module[mod].stat().st_mtime:
+            by_module[mod] = p
+    for mod, src in sorted(by_module.items()):
+        for old in PKG.glob(f"{mod}.*"):
+            if old.suffix in (".pyd", ".so"):
+                old.unlink()
+        shutil.copy2(src, PKG / src.name)
+        print(f"installed {src.name} -> {PKG}")
     return 0
 
 

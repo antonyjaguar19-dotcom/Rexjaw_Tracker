@@ -17,20 +17,38 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from rexjaw.core.commands import AddNode, Command, Macro, RemoveNode, SetAttr, UndoStack
+from rexjaw.core.commands import (
+    AddNode,
+    Command,
+    Macro,
+    RemoveNode,
+    SetAttr,
+    SetCurve,
+    SetData,
+    SetLocked,
+    SetResult,
+    SetTrack,
+    UndoStack,
+)
 from rexjaw.core.footage import Sequence
 from rexjaw.core.project_io import load_project, save_project
 from rexjaw.core.scene import (
     GROUP_KINDS,
     Camera,
+    Constraint,
+    Curve,
     Lens,
+    Mesh,
     Node,
     Point,
     PointGroup,
     Project,
+    Track2D,
 )
 
-__all__ = ["Session", "Project", "Camera", "Lens", "PointGroup", "Point"]
+__all__ = ["Session", "Project", "Camera", "Lens", "PointGroup", "Point", "Constraint", "Mesh",
+           "Curve", "Track2D", "SetAttr", "SetCurve", "SetData", "SetLocked", "SetResult", "SetTrack",
+           "Macro"]
 
 _GROUP_BASE = {"camera": "Camera Group", "object": "Object Group", "mocap": "Mocap Group"}
 
@@ -130,6 +148,39 @@ class Session:
     def set_attrs(self, edits: Iterable[tuple[str, str, Any]], label: str = "Edit") -> None:
         """Several (node_id, attr, value) edits as one undo step."""
         cmds = [SetAttr(n, a, v) for n, a, v in edits]
+        if cmds:
+            self.run(Macro(label, cmds))
+
+    def add_constraint(self, kind: str = "distance", point_ids: Iterable[str] = (), name: str = "",
+                       **attrs: Any) -> Constraint:
+        c = Constraint(kind=kind, name=name or self.project.unique_name("constraint", "Constraint"))
+        c.point_ids = list(point_ids)
+        self._add(c, "", attrs)
+        return c
+
+    def add_mesh(self, source: str = "primitive:cube", name: str = "", **attrs: Any) -> Mesh:
+        base = Path(source).stem if not source.startswith("primitive:") else source.split(":", 1)[1].title()
+        m = Mesh(source=source, name=name or self.project.unique_name("mesh", base))
+        self._add(m, "", attrs)
+        return m
+
+    # curves, tracks, locks and results (all undoable)
+
+    def set_curve(self, node_id: str, channel: str, curve: Curve | None) -> None:
+        self.run(SetCurve(node_id, channel, curve))
+
+    def set_locked(self, node_id: str, channels: Iterable[str], locked: bool = True) -> None:
+        self.run(SetLocked(node_id, list(channels), locked))
+
+    def set_track(self, point_id: str, camera_id: str, track: Track2D | None, label: str = "Edit track") -> None:
+        self.run(SetTrack(point_id, camera_id, track, label))
+
+    def set_data(self, node_id: str, field: str, value: Any, label: str = "") -> None:
+        self.run(SetData(node_id, field, value, label))
+
+    def batch(self, label: str, commands: Iterable[Command]) -> None:
+        """Run many commands as one undo step (a solve writing all its results)."""
+        cmds = list(commands)
         if cmds:
             self.run(Macro(label, cmds))
 

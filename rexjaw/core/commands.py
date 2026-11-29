@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable
 
-from rexjaw.core.scene import Node, Project
+from rexjaw.core.scene import Curve, Node, Project, Track2D  # noqa: F401
 
 
 def _check_no_cycle(project: Project, group_id: str, new_parent: str) -> None:
@@ -90,6 +90,117 @@ class SetAttr(Command):
                 raise ValueError(f"{self.attr}: {new!r} is not a {spec.ref_kind}")
         if self.attr == "pivot_parent_id" and new:
             _check_no_cycle(project, node.id, new)
+        self.old = copy.deepcopy(getattr(node, self.attr))
+        setattr(node, self.attr, new)
+
+    def undo(self, project: Project) -> None:
+        setattr(project.find(self.node_id), self.attr, self.old)
+
+
+class SetCurve(Command):
+    """Set (or remove, with None) an animation curve on a node channel."""
+
+    def __init__(self, node_id: str, channel: str, curve: "Curve | None"):
+        self.node_id, self.channel = node_id, channel
+        self.curve = None if curve is None else curve.copy()
+        self.old = None
+        self.label = f"Set curve {channel}"
+
+    def do(self, project: Project) -> None:
+        node = project.find(self.node_id)
+        self.old = node.curves.get(self.channel)
+        if self.curve is None:
+            node.curves.pop(self.channel, None)
+        else:
+            node.curves[self.channel] = self.curve.copy()
+
+    def undo(self, project: Project) -> None:
+        node = project.find(self.node_id)
+        if self.old is None:
+            node.curves.pop(self.channel, None)
+        else:
+            node.curves[self.channel] = self.old
+
+
+class SetLocked(Command):
+    """Lock or unlock channels on a node (locked channels are never changed by
+    the solver or by curve filters)."""
+
+    def __init__(self, node_id: str, channels: list[str], locked: bool):
+        self.node_id, self.channels, self.locked = node_id, list(channels), locked
+        self.old: set[str] = set()
+        self.label = ("Lock " if locked else "Unlock ") + ", ".join(channels)
+
+    def do(self, project: Project) -> None:
+        node = project.find(self.node_id)
+        self.old = set(node.locked)
+        if self.locked:
+            node.locked |= set(self.channels)
+        else:
+            node.locked -= set(self.channels)
+
+    def undo(self, project: Project) -> None:
+        project.find(self.node_id).locked = set(self.old)
+
+
+class SetTrack(Command):
+    """Set (or remove, with None) a point's 2D track in one camera."""
+
+    def __init__(self, point_id: str, camera_id: str, track: "Track2D | None", label: str = "Edit track"):
+        self.point_id, self.camera_id = point_id, camera_id
+        self.track = None if track is None else track.copy()
+        self.old = None
+        self.label = label
+
+    def do(self, project: Project) -> None:
+        p = project.find(self.point_id)
+        self.old = p.tracks.get(self.camera_id)
+        if self.track is None:
+            p.tracks.pop(self.camera_id, None)
+        else:
+            p.tracks[self.camera_id] = self.track.copy()
+
+    def undo(self, project: Project) -> None:
+        p = project.find(self.point_id)
+        if self.old is None:
+            p.tracks.pop(self.camera_id, None)
+        else:
+            p.tracks[self.camera_id] = self.old
+
+
+class SetData(Command):
+    """Replace a non-attribute field of a node (point errors, constraint point
+    ids, mesh lineup points, project extra settings...). Value is deep-copied."""
+
+    def __init__(self, node_id: str, field: str, value, label: str = ""):
+        self.node_id, self.field = node_id, field
+        self.value = copy.deepcopy(value)
+        self.old = None
+        self.label = label or f"Set {field}"
+
+    def do(self, project: Project) -> None:
+        node = project.find(self.node_id)
+        if not hasattr(node, self.field):
+            raise KeyError(f"{node.KIND} has no field {self.field!r}")
+        self.old = copy.deepcopy(getattr(node, self.field))
+        setattr(node, self.field, copy.deepcopy(self.value))
+
+    def undo(self, project: Project) -> None:
+        setattr(project.find(self.node_id), self.field, self.old)
+
+
+class SetResult(Command):
+    """Write a solver result to a node, bypassing read-only flags (pos, solved,
+    error_px on points; attributes the solver owns). Value is validated by the spec."""
+
+    def __init__(self, node_id: str, attr: str, value):
+        self.node_id, self.attr, self.value = node_id, attr, value
+        self.old = None
+        self.label = f"Solve {attr}"
+
+    def do(self, project: Project) -> None:
+        node = project.find(self.node_id)
+        new = node.spec(self.attr).coerce(self.value)
         self.old = copy.deepcopy(getattr(node, self.attr))
         setattr(node, self.attr, new)
 
