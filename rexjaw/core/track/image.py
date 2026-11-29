@@ -18,6 +18,18 @@ _LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
 _CH = {"red": 0, "green": 1, "blue": 2}
 
 
+def apply_lut(lut: DisplayLUT, rgb: np.ndarray) -> np.ndarray:
+    """Display LUT on (..., 3) values: the C++ kernel when built, else DisplayLUT.apply."""
+    from rexjaw.core.track import kernels
+
+    cpp = kernels._CPP
+    if cpp is not None and hasattr(cpp, "lut_apply"):
+        sh = lut.shaper
+        return cpp.lut_apply(np.ascontiguousarray(rgb, np.float32), np.ascontiguousarray(lut.lut, np.float32),
+                             bool(sh.log), float(sh.lo), float(sh.hi))
+    return lut.apply(rgb).astype(np.float32)
+
+
 @dataclass(frozen=True)
 class ImageRecipe:
     """Everything that decides the tracking image (hashable)."""
@@ -63,7 +75,7 @@ def to_track_image(rgba: np.ndarray, recipe: ImageRecipe, lut: DisplayLUT | None
         rgb = rgb + recipe.sharpen * (4.0 * rgb - n)
     rgb = rgb * np.float32(2.0 ** recipe.exposure)
     if lut is not None:
-        rgb = lut.apply(rgb).astype(np.float32)
+        rgb = apply_lut(lut, rgb)
     else:
         rgb = np.clip(rgb, 0.0, None)
     rgb = (rgb - 0.5) * recipe.contrast + 0.5

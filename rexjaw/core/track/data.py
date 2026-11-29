@@ -291,6 +291,18 @@ def track_edit_cmds(project: Project, point: Point, camera_id: str, track: Track
     return cmds
 
 
+def weight_cmds(point: Point, fade_in: int, fade_out: int) -> list[Command]:
+    """Re-bake the weight curve of every camera track of a point for new fade lengths."""
+    from rexjaw.core.track.weights import weight_curve
+
+    out: list[Command] = []
+    for cam_id, t in point.tracks.items():
+        wc = weight_curve(t, fade_in, fade_out) if (fade_in or fade_out) else None
+        if wc is not None or weight_channel(cam_id) in point.curves:
+            out.append(SetCurve(point.id, weight_channel(cam_id), wc))
+    return out
+
+
 def set_key_cmds(project: Project, point: Point, camera_id: str, frame: int, xy,
                  label: str = "Key point") -> list[Command]:
     """Place (or move) a keyed position at one frame."""

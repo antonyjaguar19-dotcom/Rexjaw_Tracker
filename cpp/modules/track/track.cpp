@@ -446,6 +446,55 @@ py::dict lk_refine(const FArr& image, const FArr& templ, py::object weights, con
     return out;
 }
 
+// ------------------------------------------------------------- display LUT
+
+// Trilinear lookup of a (n, n, n, 3) LUT indexed [b, g, r] after a log2 or
+// linear shaper, matching rexjaw.core.color.DisplayLUT.apply.
+FArr lut_apply(const FArr& rgb, const FArr& lut, bool log_shaper, double lo, double hi) {
+    if (rgb.ndim() < 1 || rgb.shape(rgb.ndim() - 1) != 3) throw std::invalid_argument("rgb must be (..., 3)");
+    if (lut.ndim() != 4 || lut.shape(3) != 3 || lut.shape(0) != lut.shape(1) || lut.shape(1) != lut.shape(2))
+        throw std::invalid_argument("lut must be (n, n, n, 3)");
+    const int n = static_cast<int>(lut.shape(0));
+    const size_t count = static_cast<size_t>(rgb.size() / 3);
+    std::vector<py::ssize_t> shape(rgb.shape(), rgb.shape() + rgb.ndim());
+    FArr out(shape);
+    const float* src = rgb.data();
+    const float* L = lut.data();
+    float* o = out.mutable_data();
+    {
+        py::gil_scoped_release release;
+        const double span = hi - lo, floor_v = std::exp2(lo);
+        auto at = [&](int b, int g, int r, int c) {
+            return static_cast<double>(L[((static_cast<size_t>(b) * n + g) * n + r) * 3 + c]);
+        };
+        for (size_t k = 0; k < count; ++k) {
+            double sv[3];
+            int i0[3];
+            double f[3];
+            for (int c = 0; c < 3; ++c) {
+                double v = src[k * 3 + c];
+                v = log_shaper ? (std::log2(std::max(v, floor_v)) - lo) / span : (v - lo) / span;
+                v = std::min(std::max(v, 0.0), 1.0) * (n - 1);
+                sv[c] = v;
+                i0[c] = std::min(std::max(static_cast<int>(std::floor(v)), 0), n - 2);
+                f[c] = sv[c] - i0[c];
+            }
+            const int r0 = i0[0], g0 = i0[1], b0 = i0[2];
+            const double fr = f[0], fg = f[1], fb = f[2];
+            for (int c = 0; c < 3; ++c) {
+                double c00 = at(b0, g0, r0, c) * (1 - fr) + at(b0, g0, r0 + 1, c) * fr;
+                double c01 = at(b0, g0 + 1, r0, c) * (1 - fr) + at(b0, g0 + 1, r0 + 1, c) * fr;
+                double c10 = at(b0 + 1, g0, r0, c) * (1 - fr) + at(b0 + 1, g0, r0 + 1, c) * fr;
+                double c11 = at(b0 + 1, g0 + 1, r0, c) * (1 - fr) + at(b0 + 1, g0 + 1, r0 + 1, c) * fr;
+                double c0 = c00 * (1 - fg) + c01 * fg;
+                double c1 = c10 * (1 - fg) + c11 * fg;
+                o[k * 3 + c] = static_cast<float>(c0 * (1 - fb) + c1 * fb);
+            }
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_track, m) {
@@ -458,4 +507,6 @@ PYBIND11_MODULE(_track, m) {
           py::arg("A0"), py::arg("model") = 0, py::arg("max_iter") = 40, py::arg("eps") = 1e-4,
           py::arg("max_shift") = 0.0, py::arg("kernel") = 0,
           "Gauss-Newton alignment of templ to image with gain/bias; returns a dict.");
+    m.def("lut_apply", &lut_apply, py::arg("rgb"), py::arg("lut"), py::arg("log_shaper"), py::arg("lo"),
+          py::arg("hi"), "Trilinear 3D LUT lookup after a shaper (display transform).");
 }
