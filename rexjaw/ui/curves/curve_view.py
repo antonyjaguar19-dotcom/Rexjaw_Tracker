@@ -379,6 +379,7 @@ class CurveView(QWidget):
         d = self.shown(r)
         if d is None:
             return
+        p.setBrush(Qt.NoBrush)
         if (self.preview is not None and r in self.preview) or r in self.override:
             p.setPen(self._pen(r, ghost=True))
             p.drawPath(self._curve_path(r, self.data[r]))
@@ -396,6 +397,8 @@ class CurveView(QWidget):
         f = d.frames[vis]
         xs, ys = self.sx(f), self.sy(self.to_disp(r, d.values[vis]))
         col = QColor(channel_color(r.channel))
+        if not self.editable(r):
+            col.setAlpha(90)   # locked / read-only: keys dimmed and not selectable
         p.setRenderHint(QPainter.Antialiasing, False)
         selmask = np.isin(f, list(sel)) if sel else np.zeros(len(f), bool)
         draw_all = px_per_key > 5 or not d.is_track
@@ -460,6 +463,7 @@ class CurveView(QWidget):
         for r in self._visible_refs():
             d = self.data[r]
             p.setPen(QPen(QColor(channel_color(r.channel)), 1.4))
+            p.setBrush(Qt.NoBrush)
             p.drawPath(self._curve_path(r, d))
             over = d.values > self.threshold
             over_frames.update(int(f) for f in d.frames[over])

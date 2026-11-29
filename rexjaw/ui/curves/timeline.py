@@ -1,0 +1,477 @@
+"""Timeline dock: frame ruler, playback and solve ranges, witness cameras and
+per-point lifespan bars for the active camera.
+
+Rows, top to bottom
+  Frames     ruler. Click or drag to set the current frame. Drag the In / Out
+             markers to set the playback range; Shift+drag draws a new one.
+             Ticks under the numbers mark the keys of the channels shown in the
+             graph editor and the keyed frames of the selected points.
+  Solve      the solve range (Project.extra["solve_range"]). Drag an end to
+             move it, drag the middle to slide it; double-click clears it
+             (whole shot). Ctrl+drag draws a new one.
+  Witness    one row per other camera, placed by its sync offset (shot frame =
+             camera frame + frame_offset). Drag a bar to change the offset.
+  Points     one row per point tracked in the active camera: green valid,
+             red invalid, yellow tick = key, empty = not tracked. Left-drag
+             makes frames valid, right-drag (or Ctrl+left) makes them invalid;
+             only frames that have a position change. Click a name to select
+             the point (Shift adds).
+
+Wheel zooms the frames, middle-drag pans, double-click on the ruler fits the
+camera range. Every drag is one undo step. Locked tracks ("track2d") are drawn
+hatched and refuse valid/invalid edits.
+"""
+from __future__ import annotations
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import QHBoxLayout, QScrollBar, QWidget
+
+from rexjaw.core.curves import keys as K
+from rexjaw.core.curves.channels import ChannelRef, commit, is_locked, read, track_channel
+from rexjaw.core.curves.ranges import has_solve_range, set_solve_range_cmd, solve_range
+from rexjaw.core.scene import Camera
+from rexjaw.ui import theme
+from rexjaw.ui.curves.curve_view import nice_step
+
+LABEL_W = 120
+RULER_H = 26
+ROW_H = 14
+GRAB_PX = 5
+VALID = QColor(87, 171, 90)
+INVALID = QColor(196, 64, 58)
+KEYED = QColor(255, 214, 102)
+SOLVE = QColor(83, 155, 245)
+
+
+class TimelineCanvas(QWidget):
+    def __init__(self, timeline: "Timeline"):
+        super().__init__(timeline)
+        self.tl = timeline
+        self.setMouseTracking(True)
+        self.setMinimumHeight(RULER_H + 3 * ROW_H)
+        self._drag: dict | None = None
+
+    # ------------------------------------------------------------- mapping
+
+    def sx(self, f) -> np.ndarray:
+        tl = self.tl
+        w = max(1, self.width() - LABEL_W)
+        return LABEL_W + (np.asarray(f, np.float64) - tl.x0) / (tl.x1 - tl.x0) * w
+
+    def fx(self, px: float) -> float:
+        tl = self.tl
+        w = max(1, self.width() - LABEL_W)
+        return tl.x0 + (px - LABEL_W) / w * (tl.x1 - tl.x0)
+
+    def frame_at(self, px: float) -> int:
+        return int(round(self.fx(px)))
+
+    def rows(self) -> list[tuple[str, object, float]]:
+        """(kind, payload, top y) of each row below the ruler."""
+        out = []
+        y = RULER_H
+        out.append(("solve", None, y))
+        y += ROW_H + 2
+        for cam in self.tl.witness_cameras():
+            out.append(("witness", cam, y))
+            y += ROW_H
+        y += 2
+        pts = self.tl.points()
+        first = self.tl.scroll.value()
+        for p in pts[first:]:
+            if y > self.height():
+                break
+            out.append(("point", p, y))
+            y += ROW_H
+        return out
+
+    # --------------------------------------------------------------- paint
+
+    def paintEvent(self, _e) -> None:
+        tl = self.tl
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.BASE))
+        p.setFont(QFont(self.font().family(), 8))
+        fm = p.fontMetrics()
+        w = self.width()
+        cam = tl.camera()
+        # shot range shading
+        if cam is not None:
+            a, b = self.sx(cam.first_frame - 0.5), self.sx(cam.last_frame + 0.5)
+            p.fillRect(QRectF(a, RULER_H, b - a, self.height()), QColor(36, 40, 44))
+        # ruler
+        p.fillRect(QRectF(0, 0, w, RULER_H), QColor(theme.PANEL))
+        pin, pout = tl.window.playback.first, tl.window.playback.last
+        a, b = self.sx(pin - 0.5), self.sx(pout + 0.5)
+        p.fillRect(QRectF(a, 0, b - a, RULER_H), QColor(232, 163, 61, 45))
+        p.setPen(QColor(theme.MUTED))
+        step = max(1.0, nice_step(tl.x1 - tl.x0, w - LABEL_W, 60))
+        f = np.ceil(tl.x0 / step) * step
+        while f <= tl.x1:
+            x = float(self.sx(f))
+            if x >= LABEL_W:
+                p.drawLine(QPointF(x, RULER_H - 6), QPointF(x, RULER_H))
+                p.drawText(QPointF(x + 2, 11), str(int(f)))
+            f += step
+        for fr, label in ((pin, "In"), (pout, "Out")):
+            x = float(self.sx(fr - 0.5 if label == "In" else fr + 0.5))
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            p.drawLine(QPointF(x, 0), QPointF(x, RULER_H))
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(QRectF(4, 0, LABEL_W - 8, RULER_H), Qt.AlignVCenter | Qt.AlignLeft,
+                   f"Frames  {pin}-{pout}")
+        # key ticks
+        p.setPen(QPen(KEYED, 1))
+        for kf in tl.key_ticks():
+            x = float(self.sx(kf))
+            if x >= LABEL_W:
+                p.drawLine(QPointF(x, RULER_H - 5), QPointF(x, RULER_H - 1))
+        # rows
+        for kind, payload, y in self.rows():
+            if kind == "solve":
+                self._row_solve(p, y, fm)
+            elif kind == "witness":
+                self._row_witness(p, payload, y, fm)
+            else:
+                self._row_point(p, payload, y, fm)
+        # current frame
+        x = float(self.sx(tl.window.playback.frame))
+        p.setPen(QPen(QColor(theme.ACCENT), 1))
+        p.drawLine(QPointF(x, 12), QPointF(x, self.height()))
+        p.fillRect(QRectF(x - 1.5, 12, 3, RULER_H - 12), QColor(theme.ACCENT))
+        # drag preview of a valid/invalid paint
+        d = self._drag
+        if d and d["kind"] == "paint":
+            a, b = sorted((d["f0"], d["f1"]))
+            xa, xb = self.sx(a - 0.5), self.sx(b + 0.5)
+            p.fillRect(QRectF(xa, d["y"], xb - xa, ROW_H - 2),
+                       QColor(VALID if d["valid"] else INVALID).lighter(130))
+        p.end()
+
+    def _label(self, p, y, text, color=None) -> None:
+        p.setPen(QColor(color or theme.TEXT))
+        p.drawText(QRectF(4, y, LABEL_W - 8, ROW_H), Qt.AlignVCenter | Qt.AlignLeft, text)
+
+    def _row_solve(self, p, y, fm) -> None:
+        tl = self.tl
+        a, b = tl.solve_range()
+        if self._drag and self._drag["kind"] == "solve":
+            a, b = self._drag["range"]
+        xa, xb = self.sx(a - 0.5), self.sx(b + 0.5)
+        col = QColor(SOLVE)
+        if not has_solve_range(tl.window.session.project) and not self._drag:
+            col.setAlpha(90)
+        p.fillRect(QRectF(xa, y + 2, xb - xa, ROW_H - 4), col)
+        self._label(p, y, f"Solve  {a}-{b}" if has_solve_range(tl.window.session.project) else "Solve  whole shot")
+
+    def _row_witness(self, p, cam: Camera, y, fm) -> None:
+        a, b = self.tl.witness_span(cam)
+        if self._drag and self._drag["kind"] == "witness" and self._drag["cam"] == cam.id:
+            sh = self._drag["shift"]
+            a, b = a + sh, b + sh
+        xa, xb = self.sx(a - 0.5), self.sx(b + 0.5)
+        p.fillRect(QRectF(xa, y + 2, xb - xa, ROW_H - 4), QColor(150, 120, 200, 170))
+        off = cam.frame_offset + (self._drag["shift"] if self._drag and self._drag.get("cam") == cam.id else 0)
+        self._label(p, y, f"{cam.name}  {off:+d}", "#c8b6ef")
+
+    def _row_point(self, p, pt, y, fm) -> None:
+        tl = self.tl
+        cam_id = tl.window.camera_id
+        trk = pt.tracks.get(cam_id)
+        sel = pt.id in tl.selected_ids
+        if sel:
+            p.fillRect(QRectF(0, y, self.width(), ROW_H), QColor(232, 163, 61, 28))
+        locked = is_locked(tl.window.session.project, ChannelRef(pt.id, track_channel("x", cam_id)))
+        self._label(p, y, pt.name, pt.color)
+        if trk is None or not len(trk.frames):
+            return
+        f = trk.frames
+        lo, hi = int(np.floor(tl.x0)) - 1, int(np.ceil(tl.x1)) + 1
+        m = (f >= lo) & (f <= hi)
+        f, valid, keyed = f[m], trk.valid[m], trk.keyed[m]
+        if len(f):
+            state = valid.astype(np.int8)
+            brk = np.nonzero((np.diff(f) != 1) | (np.diff(state) != 0))[0] + 1
+            for run in np.split(np.arange(len(f)), brk):
+                xa, xb = self.sx(f[run[0]] - 0.5), self.sx(f[run[-1]] + 0.5)
+                col = VALID if valid[run[0]] else INVALID
+                p.fillRect(QRectF(xa, y + 2, max(1.0, xb - xa), ROW_H - 4), col)
+            p.setPen(QPen(KEYED, 2))
+            for kf in f[keyed]:
+                x = float(self.sx(kf))
+                p.drawLine(QPointF(x, y + 1), QPointF(x, y + ROW_H - 1))
+        if locked:
+            p.fillRect(QRectF(LABEL_W, y + 2, self.width() - LABEL_W, ROW_H - 4),
+                       QBrush(QColor(0, 0, 0, 110), Qt.BDiagPattern))
+
+    # --------------------------------------------------------------- mouse
+
+    def wheelEvent(self, e) -> None:
+        steps = e.angleDelta().y() / 120.0
+        if not steps:
+            return
+        if e.position().x() < LABEL_W:
+            sb = self.tl.scroll
+            sb.setValue(sb.value() - int(steps * 3))
+            return
+        tl = self.tl
+        k = 0.85 ** steps
+        f = self.fx(e.position().x())
+        tl.x0, tl.x1 = f + (tl.x0 - f) * k, f + (tl.x1 - f) * k
+        self.update()
+
+    def _row_at(self, y: float):
+        if y < RULER_H:
+            return ("ruler", None, 0)
+        for kind, payload, top in self.rows():
+            if top <= y < top + ROW_H:
+                return (kind, payload, top)
+        return None
+
+    def mousePressEvent(self, e) -> None:
+        pos = e.position()
+        tl = self.tl
+        b = e.button()
+        mods = e.modifiers()
+        if b == Qt.MiddleButton:
+            self._drag = {"kind": "pan", "x": pos.x()}
+            return
+        row = self._row_at(pos.y())
+        if row is None:
+            return
+        kind, payload, top = row
+        fr = self.frame_at(pos.x())
+        if pos.x() < LABEL_W:
+            if kind == "point" and b == Qt.LeftButton:
+                tl.select_point(payload.id, add=bool(mods & Qt.ShiftModifier))
+            return
+        if kind == "ruler" and b == Qt.LeftButton:
+            pb = tl.window.playback
+            xin, xout = float(self.sx(pb.first - 0.5)), float(self.sx(pb.last + 0.5))
+            if mods & Qt.ShiftModifier:
+                self._drag = {"kind": "range", "edge": "new", "f0": fr}
+            elif abs(pos.x() - xin) <= GRAB_PX:
+                self._drag = {"kind": "range", "edge": "in"}
+            elif abs(pos.x() - xout) <= GRAB_PX:
+                self._drag = {"kind": "range", "edge": "out"}
+            else:
+                self._drag = {"kind": "scrub"}
+                tl.seek(fr)
+            return
+        if kind == "solve" and b == Qt.LeftButton:
+            a, bb = tl.solve_range()
+            xa, xb = float(self.sx(a - 0.5)), float(self.sx(bb + 0.5))
+            if mods & Qt.ControlModifier:
+                edge = "new"
+            elif abs(pos.x() - xa) <= GRAB_PX:
+                edge = "first"
+            elif abs(pos.x() - xb) <= GRAB_PX:
+                edge = "last"
+            elif xa < pos.x() < xb:
+                edge = "body"
+            else:
+                edge = "new"
+            self._drag = {"kind": "solve", "edge": edge, "f0": fr, "orig": (a, bb), "range": (a, bb)}
+            if edge == "new":
+                self._drag["range"] = (fr, fr)
+            self.update()
+            return
+        if kind == "witness" and b == Qt.LeftButton:
+            self._drag = {"kind": "witness", "cam": payload.id, "f0": fr, "shift": 0}
+            return
+        if kind == "point" and b in (Qt.LeftButton, Qt.RightButton):
+            valid = b == Qt.LeftButton and not (mods & Qt.ControlModifier)
+            self._drag = {"kind": "paint", "point": payload.id, "f0": fr, "f1": fr, "valid": valid, "y": top + 1}
+            self.update()
+
+    def mouseMoveEvent(self, e) -> None:
+        d = self._drag
+        if not d:
+            return
+        pos = e.position()
+        tl = self.tl
+        fr = self.frame_at(pos.x())
+        k = d["kind"]
+        if k == "pan":
+            df = self.fx(d["x"]) - self.fx(pos.x())
+            tl.x0 += df
+            tl.x1 += df
+            d["x"] = pos.x()
+        elif k == "scrub":
+            tl.seek(fr)
+        elif k == "range":
+            pb = tl.window.playback
+            if d["edge"] == "in":
+                pb.set_range(min(fr, pb.last), pb.last)
+            elif d["edge"] == "out":
+                pb.set_range(pb.first, max(fr, pb.first))
+            else:
+                a, b = sorted((d["f0"], fr))
+                pb.set_range(a, b)
+        elif k == "solve":
+            a, b = d["orig"]
+            delta = fr - d["f0"]
+            if d["edge"] == "first":
+                d["range"] = tuple(sorted((a + delta, b)))
+            elif d["edge"] == "last":
+                d["range"] = tuple(sorted((a, b + delta)))
+            elif d["edge"] == "body":
+                d["range"] = (a + delta, b + delta)
+            else:
+                d["range"] = tuple(sorted((d["f0"], fr)))
+        elif k == "witness":
+            d["shift"] = fr - d["f0"]
+        elif k == "paint":
+            d["f1"] = fr
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        d = self._drag
+        self._drag = None
+        if not d:
+            return
+        tl = self.tl
+        if d["kind"] == "solve":
+            if d["range"] != d["orig"] or not has_solve_range(tl.window.session.project):
+                tl.set_solve_range(*d["range"])
+        elif d["kind"] == "witness" and d["shift"]:
+            cam = tl.window.session.project.try_find(d["cam"])
+            if cam is not None:
+                tl.window.session.set_attr(cam.id, "frame_offset", int(cam.frame_offset + d["shift"]))
+        elif d["kind"] == "paint":
+            a, b = sorted((d["f0"], d["f1"]))
+            tl.set_valid(d["point"], range(a, b + 1), d["valid"])
+        self.update()
+
+    def mouseDoubleClickEvent(self, e) -> None:
+        row = self._row_at(e.position().y())
+        if row is None:
+            return
+        if row[0] == "ruler":
+            self.tl.fit()
+        elif row[0] == "solve":
+            self.tl.clear_solve_range()
+
+
+class Timeline(QWidget):
+    def __init__(self, window, graph=None, parent=None):
+        super().__init__(parent)
+        self.window = window
+        self.graph = graph
+        self.x0, self.x1 = 0.5, 100.5
+        self.selected_ids: set[str] = set()
+        self.canvas = TimelineCanvas(self)
+        self.scroll = QScrollBar(Qt.Vertical)
+        self.scroll.valueChanged.connect(lambda _v: self.canvas.update())
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.canvas, 1)
+        lay.addWidget(self.scroll)
+        self._fitted_cam = None
+        window.session.subscribe(self.refresh)
+        window.playback.frame_changed.connect(lambda _f: self.canvas.update())
+        window.playback.range_changed.connect(lambda _a, _b: self.canvas.update())
+        window.active_camera_changed.connect(lambda _c: self.refresh())
+        window.browser.selection_changed.connect(self._browser_selection)
+        if graph is not None:
+            graph.tree.channels_changed.connect(self.canvas.update)
+        self.refresh()
+
+    # ----------------------------------------------------------------- data
+
+    def camera(self) -> Camera | None:
+        return self.window.active_camera()
+
+    def points(self):
+        cam_id = self.window.camera_id
+        pts = [p for p in self.window.session.project.points() if cam_id in p.tracks]
+        pts.sort(key=lambda p: (p.id not in self.selected_ids,))
+        return pts
+
+    def witness_cameras(self) -> list[Camera]:
+        cam = self.camera()
+        return [c for c in self.window.session.project.cameras if cam is None or c.id != cam.id]
+
+    def witness_span(self, cam: Camera) -> tuple[int, int]:
+        """A camera's frames in the active camera's frame numbers."""
+        base = self.camera()
+        off = cam.frame_offset - (base.frame_offset if base is not None else 0)
+        return cam.first_frame + off, cam.last_frame + off
+
+    def solve_range(self) -> tuple[int, int]:
+        return solve_range(self.window.session.project, self.camera())
+
+    def key_ticks(self) -> set[int]:
+        """Key frames of the graph editor's channels and keyed frames of the selected points."""
+        out: set[int] = set()
+        p = self.window.session.project
+        if self.graph is not None:
+            for r in self.graph.view.refs:
+                d = self.graph.view.data.get(r)
+                if d is None:
+                    continue
+                out.update(int(f) for f in (d.frames[d.keyed] if d.is_track else d.frames))
+        cam_id = self.window.camera_id
+        for pid in self.selected_ids:
+            n = p.try_find(pid)
+            t = getattr(n, "tracks", {}).get(cam_id) if n is not None else None
+            if t is not None:
+                out.update(int(f) for f in t.frames[t.keyed])
+        return out
+
+    # -------------------------------------------------------------- refresh
+
+    def refresh(self) -> None:
+        cam = self.camera()
+        if cam is not None and self._fitted_cam != (cam.id, cam.first_frame, cam.last_frame):
+            self._fitted_cam = (cam.id, cam.first_frame, cam.last_frame)
+            self.fit()
+        n = len(self.points())
+        self.scroll.setRange(0, max(0, n - 1))
+        self.scroll.setPageStep(max(1, self.canvas.height() // ROW_H))
+        self.canvas.update()
+
+    def fit(self) -> None:
+        cam = self.camera()
+        a, b = (cam.first_frame, cam.last_frame) if cam is not None else (1, 100)
+        for c in self.witness_cameras():
+            wa, wb = self.witness_span(c)
+            a, b = min(a, wa), max(b, wb)
+        pad = max(1.0, (b - a) * 0.02)
+        self.x0, self.x1 = a - 0.5 - pad, b + 0.5 + pad
+        self.canvas.update()
+
+    def _browser_selection(self, ids) -> None:
+        self.selected_ids = set(ids)
+        self.refresh()
+
+    # -------------------------------------------------------------- actions
+
+    def seek(self, frame: int) -> None:
+        self.window.playback.seek(int(frame))
+
+    def select_point(self, pid: str, add: bool = False) -> None:
+        ids = (set(self.window.browser.selected_ids()) ^ {pid}) if add else {pid}
+        self.window.browser.select(list(ids))
+
+    def set_solve_range(self, first: int, last: int) -> None:
+        self.window.session.run(set_solve_range_cmd(first, last))
+
+    def clear_solve_range(self) -> None:
+        if has_solve_range(self.window.session.project):
+            self.window.session.run(set_solve_range_cmd(None))
+
+    def set_valid(self, point_id: str, frames, valid: bool):
+        """Mark a point's frames valid or invalid in the active camera (one undo step)."""
+        ref = ChannelRef(point_id, track_channel("x", self.window.camera_id))
+        d = read(self.window.session.project, ref)
+        if d is None:
+            return None
+        res = commit(self.window.session, {ref: K.set_valid(d, frames, valid)},
+                     "Set frames valid" if valid else "Set frames invalid")
+        if res.skipped:
+            self.window.statusBar().showMessage("Track is locked", 3000)
+        return res
