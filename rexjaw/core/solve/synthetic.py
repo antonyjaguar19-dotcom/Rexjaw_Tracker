@@ -106,7 +106,7 @@ def build(cameras: list[SynthCamera], groups: list[SynthGroup], noise: float = 0
                         continue
                     fr.append(int(f))
                     xy.append(uv + rng.normal(0, noise, 2))
-                if len(fr) >= min_track:
+                if len(fr) >= (1 if c.kind == "reference" else min_track):
                     tracks[node.id] = Track2D(fr, xy, np.ones(len(fr), bool))
             for cid, tr in tracks.items():
                 s.set_track(pt.id, cid, tr)

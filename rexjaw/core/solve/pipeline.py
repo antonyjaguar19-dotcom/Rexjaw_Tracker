@@ -138,14 +138,18 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
                 g.grow(all_rows)
             else:
                 g = init_rotation(p, st, primary, gobs, fCH, depth=p.scale, cancel=cancel)
-        elif anchored:
-            g = Grower(p, st, gobs, fCH, cancel=cancel, animated_focal=animated)
-            g.fG = fG_grow
-            g.reg[:] = known_rows
-            g.tri[:] = known_pts
-            g.triangulate()
-            g.grow(all_rows)
         else:
+            if anchored:
+                g = Grower(p, st.copy(), gobs, fCH, cancel=cancel, animated_focal=animated)
+                g.fG = fG_grow
+                g.reg[:] = known_rows
+                g.tri[:] = known_pts
+                g.triangulate()
+                g.grow(all_rows)
+                if not known_rows.any() and (g.reg.sum() < max(2, 0.5 * len(all_rows))):
+                    # too few known points in view: start from scratch and align
+                    g, anchored = None, False
+        if g is None and not rot:
             g = init_free(p, st, primary, gobs, fCH, animated_focal=animated, cancel=cancel,
                           depth_target=p.scale, fG=fG_grow)
             if g is None:
@@ -447,10 +451,19 @@ def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
     for oi, o in enumerate(p.objs):
         prog(oi / max(1, len(p.objs)), b.obj_groups[oi].name)
         rows = np.arange(o.row0, o.row0 + len(o.shot))
-        need = not (opts.refine and b.obj_known[rows].all()
-                    and b.pt_known[p.point_obj == oi].all())
+        mine = p.point_obj == oi
+        rows_known = bool(b.obj_known[rows].all())
+        pts_known = bool(b.pt_known[mine].all())
+        if opts.refine:
+            need = not (rows_known and pts_known)
+        else:
+            need = not (rows_known and b.pt_fixed[mine].all())
         if need:
-            ok = _init_object(b, out, oi, cancel)
+            ok = False
+            if pts_known and (b.pt_fixed[mine].all() or opts.refine):
+                ok = _init_object_pnp(b, out, oi)
+            if not ok:
+                ok = _init_object(b, out, oi, cancel)
             if not ok:
                 ok = _init_object_in_rest(b, out, oi)
             if not ok:
@@ -505,6 +518,49 @@ def _object_scale_prior(b: Build, out: Outcome, oi: int):
     d0 = float(np.linalg.norm(st.PX[i] - st.PX[j]))
     p.border[[i, j]] = True
     return [T.PointFunction([i, j], T.distance_fn(d0), 1e-2 * p.fpx / max(d0, 1e-9), 1e-6 * max(d0, 1e-9))]
+
+
+def _init_object_pnp(b: Build, out: Outcome, oi: int) -> bool:
+    """Object with known rest-space points: resect its pose frame by frame."""
+    p, st = b.problem, out.st
+    o = p.objs[oi]
+    locked_k = [k for k in range(6) if not b.final_fOCH[o.row0:o.row0 + len(o.shot), k].any()]
+    P0, P0i = o.P0, invert(o.P0)
+    prev = None
+    found = False
+    for k, s in enumerate(o.shot):
+        r = o.row0 + k
+        obs = np.nonzero((p.o_orow == r) & out.row_ok[p.o_prow] & b.pt_known[p.o_pt])[0]
+        obs = [q for q in obs if p.cams[p.o_cam[q]].master < 0]
+        if len(obs) < 6:
+            continue
+        cams = np.array([p.o_cam[q] for q in obs])
+        ci = np.bincount(cams).argmax()
+        sel = [q for q in obs if p.o_cam[q] == ci]
+        if len(sel) < 6:
+            continue
+        row = int(p.o_prow[sel[0]])
+        R, C = row_pose(p, st, row)
+        intr = row_intr(p, st, int(p.o_row[sel[0]]))
+        # the camera seen from rest space, starting from the current motion
+        T = np.eye(4)
+        T[:3, :] = p.object_transforms(st)[r]
+        Ti = invert(T)
+        guess = (Ti[:3, :3] @ R, Ti[:3, :3] @ C + Ti[:3, 3])
+        pose = geo.pnp(st.PX[p.o_pt[sel]], p.o_ideal[sel], intr, guess)
+        if pose is None:
+            continue
+        WR = compose(R, C) @ invert(compose(*pose))
+        M = P0i @ invert(o.parent[k]) @ WR @ P0
+        ch = channels_from_transform(M, o.order, near=st.OCH[r] if prev is None else prev)
+        ch[locked_k] = st.OCH[r][locked_k]
+        st.OCH[r] = ch
+        prev = ch
+        out.obj_ok[r] = True
+        found = True
+    if found:
+        out.pt_ok[p.point_obj == oi] = True
+    return found
 
 
 def _init_object_in_rest(b: Build, out: Outcome, oi: int) -> bool:
@@ -666,9 +722,6 @@ def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
             else:
                 lo = m1
         kk = float(np.exp((lo + hi) / 2))
-        import os
-        if os.environ.get("RJ_DEBUG"):
-            print("k grid", [(round(float(g_), 4), round(float(c_), 6)) for g_, c_ in zip(grid[::5], costs[::5])], "kk", kk, lock_cost(kk), "locked", locked_k)
     if kk is None:
         depth = np.median([np.linalg.norm(Xo - OC[s][1], axis=1).mean() for s in shots])
         kk = p.scale / max(depth, 1e-12) if depth > 0 else 1.0
