@@ -1,0 +1,741 @@
+"""The solve sequence: build, start values, world alignment, bundle
+adjustment (with rolling-shutter and lens outer loop), moving objects,
+passive points and mocap. Pure: reads the project, returns arrays."""
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from rexjaw.core.solve import geometry as geo
+from rexjaw.core.solve import terms as T
+from rexjaw.core.solve.build import OBJ_CH, Build, build_problem, undistort_observations
+from rexjaw.core.solve.bundle import Bundle
+from rexjaw.core.solve.initialize import (Grower, init_free, init_rotation, radial_prior, row_intr,
+                                          row_pose, set_row_pose)
+from rexjaw.core.solve.problem import CamSpec, Problem, State
+from rexjaw.core.solve.transforms import (channels_from_transform, compose, euler_to_matrix, invert,
+                                          matrix_to_euler, rotvec_to_matrix, transform_from_channels)
+
+ROT_MODES = ("nodal", "fixed_position")
+
+
+class Outcome:
+    def __init__(self, b: Build, st: State):
+        self.b, self.st = b, st
+        self.row_ok = np.zeros(len(st.CH), bool)
+        self.pt_ok = np.zeros(len(st.PX), bool)
+        self.obj_ok = np.zeros(len(st.OCH), bool)
+        self.passive: list = []        # (point, group, X or None, {cam: (frames, err)})
+        self.mocap: list = []          # (point, frames, X (n,3), {cam: (frames, err)})
+
+
+def _prog(progress, a, b, text):
+    def f(frac, t=""):
+        if progress is not None:
+            progress(a + (b - a) * frac, text if not t else f"{text}: {t}")
+    return f
+
+
+def run(project, opts, progress=None, cancel=None) -> Outcome:
+    b = build_problem(project, opts)
+    p, st = b.problem, b.state
+    if p.n_obs == 0:
+        raise ValueError("nothing to solve: no tracked points in the selected cameras")
+    CH0 = st.CH.copy()
+    world = p.o_orow < 0
+    partner = np.array([p.cams[c].master >= 0 for c in p.o_cam], bool)
+    _prog(progress, 0, 0.05, "Preparing")(1)
+    focal_g = [L.g_focal for L in p.lenses if L.g_focal >= 0]
+    st, g = _solve_world(b, st, CH0, world, partner, opts, cancel, _prog(progress, 0.05, 0.6, "Cameras"))
+    if (focal_g and not opts.refine and getattr(opts, "focal_search", True) and g is not None
+            and _avg_err(p, st) > 1.0):
+        best = (_avg_err(p, st), st, g)
+        f0 = st.G[focal_g[0]]
+        for k in (0.5, 0.7, 1.4, 2.0):
+            b2 = copy.copy(b)
+            st2 = b.state.copy()
+            st2.G[focal_g] = b.state.G[focal_g] * k
+            st2.CH[:, 6] = CH0[:, 6] * k
+            try:
+                st2, g2 = _solve_world(b2, st2, CH0, world, partner, opts, cancel,
+                                       _prog(progress, 0.05, 0.6, f"Focal search {k:g}x"))
+            except Exception:
+                continue
+            if g2 is not None and _avg_err(p, st2) < best[0]:
+                best = (_avg_err(p, st2), st2, g2)
+        _, st, g = best
+        b.messages.append(f"focal search: started at {f0:.2f} mm, finished at {st.G[focal_g[0]]:.2f} mm")
+    out = Outcome(b, st)
+    if g is not None:
+        out.row_ok[:] = g.reg
+        out.pt_ok[:] = g.tri
+    else:
+        out.row_ok[:] = True
+        out.pt_ok[:] = True
+    out.row_ok |= b.held_row
+    _partner_rows(p, out)
+    if p.objs:
+        _solve_objects(b, out, opts, cancel, _prog(progress, 0.6, 0.9, "Objects"))
+    _prog(progress, 0.9, 1.0, "Passive points")(0)
+    _passive_and_mocap(project, b, out)
+    return out
+
+
+def _avg_err(p: Problem, st: State) -> float:
+    sel = np.nonzero(p.o_active)[0]
+    if not len(sel):
+        return 1e9
+    r, ok = p.residuals(st, sel)
+    e = np.sqrt((r * r).sum(1))
+    return float(e[ok].mean()) if ok.any() else 1e9
+
+
+def _partner_rows(p: Problem, out: Outcome):
+    for c in p.cams:
+        if c.master >= 0:
+            m = p.cams[c.master]
+            rows = np.arange(c.row0, c.row0 + len(c.frames))
+            for r, s in zip(rows, c.shot):
+                k = np.nonzero(np.abs(m.shot - s) < 1e-6)[0]
+                out.row_ok[r] = bool(len(k)) and out.row_ok[m.row0 + k[0]]
+
+
+# --------------------------------------------------------------------- world
+
+def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
+    p = b.problem
+    p.o_active = np.ones(p.n_obs, bool)
+    p.extra_terms = []
+    gobs = np.nonzero(world & ~partner)[0]
+    known_rows = b.held_row | (b.has_value & bool(opts.refine))
+    for c in p.cams:   # stereo partners take their pose from the master
+        if c.master >= 0:
+            known_rows[c.row0:c.row0 + len(c.frames)] = False
+    known_pts = b.pt_known & (p.point_obj < 0)
+    solve_cams = [i for i, c in enumerate(p.cams) if c.role == "solve" and c.master < 0]
+    counts = {i: int(np.sum(p.o_cam[gobs] == i)) for i in solve_cams}
+    primary = max(solve_cams, key=lambda i: counts[i]) if solve_cams else None
+    fCH = b.final_fCH.copy()
+    rot = primary is not None and p.cams[primary].pose_mode in ROT_MODES + ("nodal_offset",)
+    all_rows = np.unique(p.o_prow[gobs])
+    p.scale = _scale_guess(p, st, known_pts)
+    anchored = known_rows.any() or known_pts.sum() >= 6
+    g = None
+    need = (~known_rows[all_rows]).any() or (~known_pts[np.unique(p.o_pt[gobs])]).any()
+    animated = bool(opts.solve_focal and getattr(opts, "animated_focal", False))
+    fG_grow = b.final_fG & np.array([n.startswith("focal:") for n in p.gnames], bool)
+    prog(0.05, "start values")
+    if need:
+        if rot:
+            if anchored and known_rows.any():
+                g = Grower(p, st, gobs, fCH, rotation_only=True, cancel=cancel, depth=p.scale)
+                g.reg[:] = known_rows
+                g.tri[:] = known_pts
+                g.triangulate()
+                g.grow(all_rows)
+            else:
+                g = init_rotation(p, st, primary, gobs, fCH, depth=p.scale, cancel=cancel)
+        elif anchored:
+            g = Grower(p, st, gobs, fCH, cancel=cancel, animated_focal=animated)
+            g.fG = fG_grow
+            g.reg[:] = known_rows
+            g.tri[:] = known_pts
+            g.triangulate()
+            g.grow(all_rows)
+        else:
+            g = init_free(p, st, primary, gobs, fCH, animated_focal=animated, cancel=cancel,
+                          depth_target=p.scale, fG=fG_grow)
+            if g is None:
+                raise ValueError("could not find two frames with enough parallax to start the solve "
+                                 "(try nodal mode for a tripod shot)")
+            g.grow(all_rows)
+        if g is None:
+            raise ValueError("could not start the solve")
+        st = g.st
+        if not anchored:
+            st = _align(b, st, CH0, g)
+        g.st = st
+    # final bundle: everything that is registered
+    prog(0.4, "bundle adjustment")
+    if g is not None:
+        reg, tri = g.reg | b.held_row, g.tri | b.pt_fixed & (p.point_obj < 0)
+        g.tri[:] = tri
+        g.reg[:] = reg
+    else:
+        reg = np.ones(len(st.CH), bool)
+        tri = np.ones(len(st.PX), bool)
+    _restore_locked(b, st, CH0)
+    act = world & reg[p.o_prow] & tri[p.o_pt]
+    act &= _partner_ok(p, reg)
+    p.o_active = act
+    p.fCH = b.final_fCH & (reg[:, None])
+    p.fPX = ~b.pt_fixed & tri
+    p.fG = b.final_fG.copy()
+    p.fOCH = np.zeros_like(b.final_fOCH)
+    ref = g.ref if g is not None and g.ref[0] is not None else (_first_solve_row(p, b), None)
+    p.extra_terms = _terms(b, st, ref, rot, world_only=True)
+    st = _bundle_outer(b, st, opts, cancel, prog)
+    if g is not None:
+        # completion pass: frames and points the start could not place
+        missing_rows = (~g.reg[all_rows]).any()
+        missing_pts = (~g.tri[np.unique(p.o_pt[gobs])] & p.fPX[np.unique(p.o_pt[gobs])]).any()
+        if missing_rows or missing_pts:
+            g.st = st
+            g.bad[:] = False
+            terms_saved = g.extra
+            g.extra = p.extra_terms
+            n0 = int(g.reg.sum()) + int(g.tri.sum())
+            g.grow(all_rows)
+            g.extra = terms_saved
+            st = g.st
+            if int(g.reg.sum()) + int(g.tri.sum()) > n0:
+                reg, tri = g.reg | b.held_row, g.tri
+                p.o_active = world & reg[p.o_prow] & tri[p.o_pt]
+                p.fCH = b.final_fCH & (reg[:, None])
+                p.fPX = ~b.pt_fixed & tri
+                p.fG = b.final_fG.copy()
+                p.fOCH = np.zeros_like(b.final_fOCH)
+                p.extra_terms = _terms(b, st, ref, rot, world_only=True)
+                st = _bundle_outer(b, st, opts, cancel, prog)
+    return st, g
+
+
+def _first_solve_row(p, b):
+    rows = np.nonzero(~b.held_row)[0]
+    return int(rows[0]) if len(rows) else None
+
+
+def _partner_ok(p: Problem, reg):
+    """Partner observations need their master's row registered."""
+    return reg[p.o_prow]
+
+
+def _scale_guess(p: Problem, st: State, known_pts) -> float:
+    if known_pts.sum() >= 2:
+        X = st.PX[known_pts]
+        d = np.linalg.norm(X - X.mean(0), axis=1)
+        return float(max(np.median(d) * 3, 1e-6))
+    return 100.0
+
+
+def _restore_locked(b: Build, st: State, CH0):
+    p = b.problem
+    for i, c in enumerate(p.cams):
+        cam = b.cam_nodes[i]
+        r = slice(c.row0, c.row0 + len(c.frames))
+        for k, ch in enumerate(("tx", "ty", "tz", "rx", "ry", "rz", "focal")):
+            if ch in cam.locked:
+                st.CH[r, k] = CH0[r, k]
+        held = b.held_row[r]
+        st.CH[r][held] = CH0[r][held]
+        if c.pose_mode == "fixed_position":
+            st.CH[r, :3] = CH0[r, :3]
+
+
+def _bundle_outer(b: Build, st: State, opts, cancel, prog):
+    p = b.problem
+    rs = any(c.g_rs >= 0 or c.rs for c in p.cams)
+    lens_dyn = any(not L.identity for L in p.lenses)
+    n_outer = int(getattr(opts, "outer_iterations", 4)) if (rs or lens_dyn) else 1
+    prev = None
+    for k in range(n_outer):
+        if rs:
+            p.update_velocity(st)
+        if lens_dyn and k:
+            p.o_ideal = undistort_observations(p, b)
+        st, info = Bundle(p, int(opts.max_iterations), cancel,
+                          lambda f, t: prog(0.4 + 0.6 * (k + f) / n_outer, t)).run(st)
+        if prev is not None and abs(prev - info.cost) <= 1e-7 * max(prev, 1e-300):
+            break
+        prev = info.cost
+    return st
+
+
+# ----------------------------------------------------------------- alignment
+
+def _align(b: Build, st: State, CH0, g: Grower) -> State:
+    """Place an arbitrary-frame reconstruction in the world: survey points,
+    locked channels, distance constraints, else the default frame."""
+    p = b.problem
+    st = st.copy()
+    tri = g.tri & (p.point_obj < 0)
+    sv, tg, w = [], [], []
+    for i, pt in enumerate(b.point_nodes):
+        if p.point_obj[i] >= 0 or pt.survey == "free":
+            continue
+        if tri[i]:
+            sv.append(st.PX[i])
+            tg.append(pt.survey_pos)
+            w.append(1e3 if pt.survey == "exact" else max(pt.survey_weight, 1e-6))
+    regs = np.nonzero(g.reg & ~b.held_row)[0]
+    locked = []
+    for i, c in enumerate(p.cams):
+        cam = b.cam_nodes[i]
+        for k, ch in enumerate(OBJ_CH):
+            if ch in cam.locked and c.role == "solve":
+                rr = regs[(regs >= c.row0) & (regs < c.row0 + len(c.frames))]
+                if c.pose_mode in ("nodal", "nodal_offset") and k < 3:
+                    continue
+                locked += [(r, k) for r in rr]
+    S = None
+    if len(sv) >= 3:
+        S = geo.umeyama(np.array(sv), np.array(tg), True, np.array(w))
+    elif locked:
+        S = _fit_locks(p, st, CH0, locked)
+    if S is not None:
+        _apply_similarity(p, st, g, *S)
+    if len(sv) < 3:
+        for con in b.point_terms:
+            if con[0] == "distance":
+                i, j = con[1]
+                d = np.linalg.norm(st.PX[i] - st.PX[j])
+                if d > 0 and tri[i] and tri[j]:
+                    s = con[2].value / d
+                    # scale about the reference camera
+                    C0 = row_pose(p, st, g.ref[0])[1] if g.ref[0] is not None else np.zeros(3)
+                    _apply_similarity(p, st, g, s, np.eye(3), C0 * (1 - s))
+                    p.scale *= s
+                break
+    return st
+
+
+def _apply_similarity(p: Problem, st: State, g: Grower, s, R, t):
+    for r in np.nonzero(g.reg)[0]:
+        Rr, C = row_pose(p, st, r)
+        set_row_pose(p, st, r, R @ Rr, s * R @ C + t)
+    m = g.tri & (p.point_obj < 0) & p.fPX
+    st.PX[m] = s * st.PX[m] @ R.T + t
+    for c in p.cams:
+        if c.g_piv >= 0:
+            st.G[c.g_piv:c.g_piv + 3] = s * R @ st.G[c.g_piv:c.g_piv + 3] + t
+
+
+def _fit_locks(p: Problem, st: State, CH0, locked):
+    rows = sorted({r for r, _ in locked})
+    poses = {r: row_pose(p, st, r) for r in rows}
+    order = {r: p.cams[_row_cam(p, r)].order for r in rows}
+    sc = max(p.scale, 1e-9)
+
+    def res(x):
+        R = rotvec_to_matrix(x[:3])
+        s = np.exp(x[6])
+        out = []
+        for r, k in locked:
+            Rr, C = poses[r]
+            if k < 3:
+                out.append(((s * R @ C + x[3:6])[k] - CH0[r, k]) / sc)
+            else:
+                e = matrix_to_euler(R @ Rr, order[r], near=CH0[r, 3:6])
+                out.append(np.radians(e[k - 3] - CH0[r, k]))
+        return np.array(out)
+
+    best = None
+    for start in _start_rotations():
+        x0 = np.r_[start, np.zeros(3), 0.0]
+        try:
+            sol = least_squares(res, x0, method="lm" if len(locked) >= 7 else "trf", max_nfev=400)
+        except Exception:
+            continue
+        if best is None or sol.cost < best.cost:
+            best = sol
+    if best is None:
+        return None
+    return float(np.exp(best.x[6])), rotvec_to_matrix(best.x[:3]), best.x[3:6]
+
+
+def _start_rotations():
+    out = [np.zeros(3)]
+    for ax in range(3):
+        for ang in (np.pi / 2, np.pi, -np.pi / 2):
+            v = np.zeros(3)
+            v[ax] = ang
+            out.append(v)
+    return out
+
+
+def _row_cam(p, r):
+    for i, c in enumerate(p.cams):
+        if c.row0 <= r < c.row0 + len(c.frames):
+            return i
+    raise IndexError(r)
+
+
+# --------------------------------------------------------------------- terms
+
+def _terms(b: Build, st: State, ref, rot, world_only=False):
+    p = b.problem
+    sc = max(p.scale, 1e-9)
+    fpx = p.fpx
+    k_pos = fpx / sc
+    k_ang = fpx * np.pi / 180
+    out = []
+    ra, rb = ref
+    if ra is not None:
+        s = sc
+        w = [1.0 / s] * 3 + [np.pi / 180] * 3
+        out.append(T.ChannelValue([ra] * 6, range(6), st.CH[ra, :6].copy(), w))
+        if rb is not None:
+            d0 = float(np.linalg.norm(st.CH[ra, :3] - st.CH[rb, :3]))
+            if d0 > 0:
+                out.append(T.CentreDistance(ra, rb, d0, 1.0 / s))
+    for term in b.point_terms:
+        if term[0] == "approx":
+            _, i, X, w = term
+            if world_only and p.point_obj[i] >= 0:
+                continue
+            out.append(T.PointPrior([i], [X], w * k_pos))
+        else:
+            kind, idx, con = term
+            if world_only and p.point_obj[idx[0]] >= 0:
+                continue
+            w = con.weight * 10 * k_pos
+            if kind == "distance":
+                fn = T.distance_fn(con.value)
+            elif kind == "plane":
+                ex = con.extra or {}
+                fn = T.plane_fn(ex.get("normal"), ex.get("offset", con.value) if "normal" in ex else None)
+            else:
+                fn = T.line_fn()
+            out.append(T.PointFunction(idx, fn, w, 1e-6 * sc))
+    for con in b.channel_terms:
+        cams = [i for i, c in enumerate(p.cams) if c.role == "solve"
+                and (not con.camera_id or c.id == con.camera_id)]
+        for i in cams:
+            c = p.cams[i]
+            rows = np.arange(c.row0, c.row0 + len(c.frames))
+            if con.kind == "camera_height":
+                out.append(T.ChannelValue(rows, 1, con.value, con.weight * 10 * k_pos))
+            elif con.kind == "camera_axis":
+                ch = str((con.extra or {}).get("channel", "ty"))
+                if ch in OBJ_CH:
+                    k = OBJ_CH.index(ch)
+                    out.append(T.ChannelValue(rows, k, con.value, con.weight * 10 * (k_pos if k < 3 else k_ang)))
+            elif con.kind == "camera_plane":
+                ex = con.extra or {}
+                out.append(T.CameraPlane(rows, ex.get("normal", (0, 1, 0)), ex.get("offset", con.value),
+                                         con.weight * 10 * k_pos))
+            elif con.kind == "smooth":
+                out.append(T.SecondDifference(rows, range(6), [con.weight * k_pos] * 3 + [con.weight * k_ang] * 3))
+    if b.opts.solve_focal and getattr(b.opts, "animated_focal", False):
+        for i, c in enumerate(p.cams):
+            if c.role == "solve" and len(c.frames) >= 3:
+                rows = np.arange(c.row0, c.row0 + len(c.frames))
+                f = float(np.median(st.CH[rows, 6]))
+                w = float(getattr(b.opts, "focal_smoothness", 1.0)) * fpx / max(f, 1e-9)
+                if w > 0:
+                    out.append(T.SecondDifference(rows, [6], [w]))
+    if rot:
+        wp = np.nonzero(p.fPX & (p.point_obj < 0))[0]
+        prim = [i for i, c in enumerate(p.cams) if c.pose_mode in ROT_MODES + ("nodal_offset",)]
+        if len(wp) and prim:
+            w = (1e-2 if p.cams[prim[0]].pose_mode in ROT_MODES else 1e-4) * k_pos
+            out.append(radial_prior(p, st, wp, prim[0], w))
+    return out
+
+
+# ------------------------------------------------------------------- objects
+
+def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
+    p, st = b.problem, out.st
+    for oi, o in enumerate(p.objs):
+        prog(oi / max(1, len(p.objs)), b.obj_groups[oi].name)
+        rows = np.arange(o.row0, o.row0 + len(o.shot))
+        need = not (opts.refine and b.obj_known[rows].all()
+                    and b.pt_known[p.point_obj == oi].all())
+        if need:
+            ok = _init_object(b, out, oi, cancel)
+            if not ok:
+                b.messages.append(f"{b.obj_groups[oi].name}: could not start the object solve")
+                continue
+        else:
+            out.obj_ok[rows] = True
+            out.pt_ok[p.point_obj == oi] = True
+    # joint bundle of everything that is known
+    reg, tri, ook = out.row_ok, out.pt_ok, out.obj_ok
+    act = reg[p.o_prow] & tri[p.o_pt] & np.where(p.o_orow >= 0, ook[np.maximum(p.o_orow, 0)], True)
+    p.o_active = act
+    p.fCH = b.final_fCH & reg[:, None]
+    p.fOCH = b.final_fOCH & ook[:, None]
+    p.fPX = ~b.pt_fixed & tri
+    p.fG = b.final_fG.copy()
+    for oi, o in enumerate(p.objs):
+        gauge = b.obj_gauge_fixed.get(oi)
+        if gauge is not None:
+            p.fOCH[gauge] = False
+    rot = any(c.pose_mode in ROT_MODES + ("nodal_offset",) for c in p.cams if c.role == "solve")
+    ref = (_first_solve_row(p, b), None)
+    terms = _terms(b, out.st, ref, rot)
+    for oi, o in enumerate(p.objs):
+        terms += _object_scale_prior(b, out, oi)
+    p.extra_terms = terms
+    out.st = _bundle_outer(b, out.st, opts, cancel, lambda f, t: prog(0.5 + 0.5 * f, t))
+
+
+def _object_has_scale(b: Build, oi: int) -> bool:
+    p = b.problem
+    n_s = sum(1 for i, pt in enumerate(b.point_nodes) if p.point_obj[i] == oi and pt.survey != "free")
+    if n_s >= 2:
+        return True
+    for term in b.point_terms:
+        if term[0] == "distance" and p.point_obj[term[1][0]] == oi:
+            return True
+    return False
+
+
+def _object_scale_prior(b: Build, out: Outcome, oi: int):
+    p, st = b.problem, out.st
+    if _object_has_scale(b, oi):
+        return []
+    idx = np.nonzero((p.point_obj == oi) & out.pt_ok & p.fPX)[0]
+    if len(idx) < 2:
+        return []
+    X = st.PX[idx]
+    c = X.mean(0)
+    i = idx[np.argmax(np.linalg.norm(X - c, axis=1))]
+    j = idx[np.argmax(np.linalg.norm(X - st.PX[i], axis=1))]
+    d0 = float(np.linalg.norm(st.PX[i] - st.PX[j]))
+    p.border[[i, j]] = True
+    return [T.PointFunction([i, j], T.distance_fn(d0), 1e-2 * p.fpx / max(d0, 1e-9), 1e-6 * max(d0, 1e-9))]
+
+
+def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
+    p, st = b.problem, out.st
+    o = p.objs[oi]
+    g = b.obj_groups[oi]
+    obs = np.nonzero((p.o_orow >= o.row0) & (p.o_orow < o.row0 + len(o.shot))
+                     & out.row_ok[p.o_prow])[0]
+    obs = obs[[p.cams[p.o_cam[k]].master < 0 for k in obs]] if len(obs) else obs
+    if len(obs) < 12:
+        return False
+    cams, counts = np.unique(p.o_cam[obs], return_counts=True)
+    ci = int(cams[np.argmax(counts)])
+    c = p.cams[ci]
+    sub = obs[p.o_cam[obs] == ci]
+    pts = np.unique(p.o_pt[sub])
+    # scratch problem: this camera's rows, the object's points as static points
+    rows = np.unique(p.o_row[sub])
+    q = Problem()
+    q.cams = [replace(c, row0=0, frames=c.frames[rows - c.row0], shot=c.shot[rows - c.row0],
+                      pose_mode="free", master=-1, g_rs=-1, rs=0.0, g_piv=-1, g_off=-1)]
+    q.lenses = p.lenses
+    q.gnames, q.gcams = list(p.gnames), [set() for _ in p.gnames]
+    rmap = {int(r): k for k, r in enumerate(rows)}
+    pmap = {int(i): k for k, i in enumerate(pts)}
+    q.o_cam = np.zeros(len(sub), np.int64)
+    q.o_row = np.array([rmap[int(r)] for r in p.o_row[sub]], np.int64)
+    q.o_prow = q.o_row.copy()
+    q.o_orow = np.full(len(sub), -1, np.int64)
+    q.o_pt = np.array([pmap[int(i)] for i in p.o_pt[sub]], np.int64)
+    q.o_raw, q.o_ideal = p.o_raw[sub], p.o_ideal[sub]
+    q.o_w, q.o_rowfac = p.o_w[sub], p.o_rowfac[sub]
+    q.o_dist = np.zeros(len(sub), bool)
+    q.o_active = np.ones(len(sub), bool)
+    q.point_obj = np.full(len(pts), -1, np.int64)
+    q.point_ids = [p.point_ids[i] for i in pts]
+    fixed = b.pt_fixed[pts]
+    q.fPX = np.ones(len(pts), bool)
+    q.fCH = np.zeros((len(rows), 7), bool)
+    q.fCH[:, :6] = True
+    q.fOCH = np.zeros((0, 6), bool)
+    q.fG = np.zeros(len(p.gnames), bool)
+    q.border = np.zeros(len(pts), bool)
+    q.VEL = np.zeros((len(rows), 6))
+    q.fpx = p.fpx
+    q.robust, q.robust_px = p.robust, p.robust_px
+    qs = State(st.CH[rows].copy(), np.zeros((0, 6)), np.zeros((len(pts), 3)), st.G.copy())
+    gr = init_free(q, qs, 0, np.arange(len(sub)), q.fCH, cancel=cancel, depth_target=p.scale)
+    if gr is None or gr.reg.sum() < 2:
+        return False
+    qs = gr.st
+    # camera-in-object poses -> world-from-object per shot frame
+    WC, OC = {}, {}
+    for k, r in enumerate(rows):
+        if not gr.reg[k]:
+            continue
+        s = int(round(q.cams[0].shot[k]))
+        R, C = row_pose(p, st, int(r))
+        WC[s] = compose(R, C)
+        Rq, Cq = row_pose(q, qs, k)
+        OC[s] = (Rq, Cq)
+    shots = sorted(WC)
+    Xo = qs.PX[gr.tri]
+    pts_ok = pts[gr.tri]
+    locked_k = [k for k, ch in enumerate(OBJ_CH) if not b.final_fOCH[o.row0:o.row0 + len(o.shot), k].any()]
+    srow = {int(s): o.row0 + k for k, s in enumerate(o.shot)}
+    held = {s: st.OCH[srow[s]].copy() for s in shots}
+    s0 = shots[0]
+    P0, P0i = o.P0, invert(o.P0)
+
+    def solution(kk):
+        Ns = {}
+        for s in shots:
+            Rq, Cq = OC[s]
+            WO = WC[s] @ invert(compose(Rq, kk * Cq))
+            Ns[s] = P0i @ invert(o.parent[srow[s] - o.row0]) @ WO
+        M0 = transform_from_channels(held[s0], o.order)
+        Gm = invert(M0) @ Ns[s0]
+        ch, prev = {}, held[s0]
+        for s in shots:
+            M = Ns[s] @ invert(Gm)
+            prev = channels_from_transform(M, o.order, near=prev)
+            ch[s] = prev
+        return Ns, Gm, ch
+
+    def lock_cost(kk):
+        _, _, ch = solution(kk)
+        e = 0.0
+        for s in shots:
+            for k in locked_k:
+                d = ch[s][k] - held[s][k]
+                e += (d / p.scale) ** 2 if k < 3 else np.radians(d) ** 2
+        return e
+
+    # scale: survey, distance constraint, locked channels, else typical depth
+    survey = [(k, b.point_nodes[i].survey_pos) for k, i in enumerate(pts_ok)
+              if b.point_nodes[i].survey != "free"]
+    kk = None
+    if len(survey) >= 3:
+        s_, R_, t_ = geo.umeyama(Xo[[k for k, _ in survey]], np.array([x for _, x in survey]))
+        kk = s_
+    else:
+        for term in b.point_terms:
+            if term[0] == "distance" and p.point_obj[term[1][0]] == oi:
+                i, j = term[1]
+                if i in pts_ok and j in pts_ok:
+                    a, c2 = list(pts_ok).index(i), list(pts_ok).index(j)
+                    kk = term[2].value / max(np.linalg.norm(Xo[a] - Xo[c2]), 1e-12)
+                break
+    if kk is None and locked_k:
+        grid = np.exp(np.linspace(np.log(1e-3), np.log(1e3), 61))
+        costs = [lock_cost(k) for k in grid]
+        k0 = int(np.argmin(costs))
+        lo, hi = np.log(grid[max(k0 - 1, 0)]), np.log(grid[min(k0 + 1, len(grid) - 1)])
+        for _ in range(40):
+            m1, m2 = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+            if lock_cost(np.exp(m1)) < lock_cost(np.exp(m2)):
+                hi = m2
+            else:
+                lo = m1
+        kk = float(np.exp((lo + hi) / 2))
+    if kk is None:
+        depth = np.median([np.linalg.norm(Xo - OC[s][1], axis=1).mean() for s in shots])
+        kk = p.scale / max(depth, 1e-12) if depth > 0 else 1.0
+    Ns, Gm, ch = solution(kk)
+    for s in shots:
+        v = ch[s].copy()
+        v[locked_k] = held[s][locked_k]
+        st.OCH[srow[s]] = v
+        out.obj_ok[srow[s]] = True
+    Xr = (P0 @ Gm @ np.c_[kk * Xo, np.ones(len(Xo))].T).T[:, :3]
+    for k, i in enumerate(pts_ok):
+        if not b.pt_fixed[i]:
+            st.PX[i] = Xr[k]
+        out.pt_ok[i] = True
+    for i in pts[fixed]:
+        out.pt_ok[i] = True
+    if len(survey) < 3:
+        b.obj_gauge_fixed[oi] = srow[s0]
+    return True
+
+
+# ------------------------------------------------------- passive and mocap
+
+def _views(p: Problem, st: State, out: Outcome):
+    """Per camera: row lookup frame -> (R, C, intr) for registered rows."""
+    res = {}
+    for ci, c in enumerate(p.cams):
+        d = {}
+        for k, f in enumerate(c.frames):
+            r = c.row0 + k
+            if not out.row_ok[r]:
+                continue
+            if c.master >= 0:
+                d[int(f)] = _partner_pose(p, st, ci, r)
+            else:
+                R, C = row_pose(p, st, r)
+                d[int(f)] = (R, C, row_intr(p, st, r))
+        res[c.id] = d
+    return res
+
+
+def _partner_pose(p, st, ci, r):
+    c = p.cams[ci]
+    m = p.cams[c.master]
+    s = c.shot[r - c.row0]
+    k = int(np.nonzero(np.abs(m.shot - s) < 1e-6)[0][0])
+    R, C = row_pose(p, st, m.row0 + k)
+    io = st.G[m.g_io] if m.g_io >= 0 else m.io
+    conv = st.G[m.g_conv] if m.g_conv >= 0 else m.conv
+    from rexjaw.core.solve.transforms import axis_matrix
+    return R @ axis_matrix(1, np.radians(conv)), C + R[:, 0] * io, row_intr(p, st, r)
+
+
+def _ideal(b: Build, ci, frames, xy):
+    from rexjaw.core import lens as lensmod
+    p = b.problem
+    c = p.cams[ci]
+    L = p.lenses[c.lens]
+    if L.identity:
+        return xy
+    return lensmod.undistort(b.cam_nodes[ci], L.node, float(frames[0]), xy, c.W, c.H)
+
+
+def _passive_and_mocap(project, b: Build, out: Outcome):
+    p, st = b.problem, out.st
+    views = _views(p, st, out)
+    cidx = {c.id: i for i, c in enumerate(p.cams)}
+    for pt, g in b.passive:
+        if g.kind != "camera":
+            out.passive.append((pt, g, None, {}))
+            continue
+        poses, intrs, uvs = [], [], []
+        for cid, tr in pt.tracks.items():
+            if cid not in views:
+                continue
+            for f, xy, v in zip(tr.frames, tr.xy, tr.valid):
+                if v and int(f) in views[cid]:
+                    R, C, intr = views[cid][int(f)]
+                    poses.append((R, C))
+                    intrs.append(intr)
+                    uvs.append(_ideal(b, cidx[cid], [f], xy[None])[0])
+        X = None
+        if len(poses) >= 2:
+            X = geo.triangulate(poses, intrs, uvs)
+            if X is not None:
+                X = geo.refine_point(X, poses, intrs, uvs, 6)
+        out.passive.append((pt, g, X, {}))
+    for g in b.mocap:
+        for pt in g.points:
+            by_shot: dict[int, list] = {}
+            for cid, tr in pt.tracks.items():
+                if cid not in views:
+                    continue
+                cam = b.cam_nodes[cidx[cid]]
+                for f, xy, v in zip(tr.frames, tr.xy, tr.valid):
+                    if not v or int(f) not in views[cid]:
+                        continue
+                    s = float(f) * float(getattr(cam, "sync_rate", 1.0)) + cam.frame_offset
+                    if abs(s - round(s)) > 1e-6:
+                        continue
+                    R, C, intr = views[cid][int(f)]
+                    by_shot.setdefault(int(round(s)), []).append(
+                        ((R, C), intr, _ideal(b, cidx[cid], [f], xy[None])[0]))
+            frames, Xs = [], []
+            for s in sorted(by_shot):
+                v = by_shot[s]
+                if len(v) < 2:
+                    continue
+                poses, intrs, uvs = zip(*v)
+                X = geo.triangulate(list(poses), list(intrs), list(uvs))
+                if X is None:
+                    continue
+                X = geo.refine_point(X, list(poses), list(intrs), list(uvs), 6)
+                frames.append(s)
+                Xs.append(X)
+            out.mocap.append((pt, g, np.array(frames, np.int64), np.array(Xs).reshape(-1, 3)))
+
+
+_ = (euler_to_matrix, CamSpec)

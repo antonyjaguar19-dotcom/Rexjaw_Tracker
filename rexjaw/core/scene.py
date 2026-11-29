@@ -227,6 +227,8 @@ class Camera(Node):
         AttrSpec("lens_id", "Lens", "ref", group="Camera", ref_kind="lens"),
         AttrSpec("rotation_order", "Rotation order", "enum", group="Camera", choices=ROTATION_ORDERS),
         AttrSpec("stereo_partner_id", "Stereo partner", "ref", group="Camera", ref_kind="camera"),
+        AttrSpec("interocular", "Interocular", "float", group="Stereo", minimum=-1e6, maximum=1e6, decimals=4),
+        AttrSpec("convergence", "Convergence", "float", "deg", "Stereo", minimum=-90, maximum=90, decimals=4),
         AttrSpec("footage", "Footage", "str", group="Footage"),
         AttrSpec("input_colorspace", "Colour space", "colorspace", group="Footage"),
         AttrSpec("layer", "EXR layer", "layer", group="Footage"),
@@ -234,6 +236,8 @@ class Camera(Node):
         AttrSpec("last_frame", "Last frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
         AttrSpec("fps", "Frame rate", "float", "fps", "Footage", minimum=0.1, maximum=1000),
         AttrSpec("frame_offset", "Sync offset", "int", "frames", "Footage", minimum=-1e6, maximum=1e6),
+        AttrSpec("sync_rate", "Sync rate", "float", "shot frames/frame", "Footage", minimum=1e-3, maximum=1e3,
+                 decimals=4),
         AttrSpec("filmback", "Filmback", "vec2", "mm", "Sensor", decimals=3),
         AttrSpec("pixel_aspect", "Pixel aspect", "float", "", "Sensor", minimum=0.1, maximum=4.0),
         AttrSpec("rolling_shutter", "Rolling shutter", "bool", group="Sensor"),
@@ -259,6 +263,9 @@ class Camera(Node):
     last_frame: int = 100
     fps: float = 24.0
     frame_offset: int = 0
+    sync_rate: float = 1.0       # shot frame = camera frame * sync_rate + frame_offset
+    interocular: float = 6.5     # stereo rig: partner centre offset along this camera's +X
+    convergence: float = 0.0     # stereo rig: partner toe-in about +Y (degrees)
     filmback: tuple[float, float] = (36.0, 24.0)
     pixel_aspect: float = 1.0
     rolling_shutter: bool = False
