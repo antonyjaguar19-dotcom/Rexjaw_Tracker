@@ -50,13 +50,16 @@ def lens_to_dict(lens: Lens, camera=None) -> dict[str, Any]:
     return d
 
 
-def save_lens_file(lens: Lens, path: str | os.PathLike, camera=None) -> Path:
+def save_lens_file(lens: Lens, path: str | os.PathLike, camera=None, name: str | None = None) -> Path:
     path = Path(path)
     if path.suffix.lower() != SUFFIX:
         path = path.with_name(path.name + SUFFIX)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(lens_to_dict(lens, camera), indent=2), encoding="utf-8")
+    data = lens_to_dict(lens, camera)
+    if name:
+        data["name"] = name
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
 

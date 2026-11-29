@@ -30,6 +30,10 @@ def _line_distances(ideal: np.ndarray, plate: np.ndarray) -> np.ndarray:
     d = ideal - c
     _, _, vt = np.linalg.svd(d, full_matrices=False)
     normal = vt[-1]
+    # fixed sign, so finite-difference Jacobians see a continuous residual
+    chord = ideal[-1] - ideal[0]
+    if normal[0] * chord[1] - normal[1] * chord[0] < 0:
+        normal = -normal
     dist = d @ normal
     li = np.linalg.norm(np.diff(ideal, axis=0), axis=1).sum()
     lp = np.linalg.norm(np.diff(plate, axis=0), axis=1).sum()

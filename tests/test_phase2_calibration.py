@@ -9,7 +9,7 @@ import json
 import numpy as np
 import pytest
 
-from rexjaw.api import Session
+from rexjaw.api import Session, SetCurve
 from rexjaw.core.lens import LensContext, get_model, lens_params
 from rexjaw.core.lens.calib_grid import calibrate_grid, chart_homography, detect_grid, render_chart
 from rexjaw.core.lens.calib_lines import line_residuals, solve_lines
@@ -113,8 +113,7 @@ def test_metadata_csv_and_json_to_curves():
     s = Session()
     lens = s.add_lens()
     curves = metadata_curves(meta, frame_offset=100)
-    s.batch("Import lens metadata", [__import__("rexjaw.api", fromlist=["SetCurve"]).SetCurve(lens.id, ch, c)
-                                     for ch, c in curves.items()])
+    s.batch("Import lens metadata", [SetCurve(lens.id, ch, c) for ch, c in curves.items()])
     assert lens.value("focal_mm", 102) == 25 and lens.curves["iris"].evaluate(103) == 4
     s.undo()
     assert not lens.curves
