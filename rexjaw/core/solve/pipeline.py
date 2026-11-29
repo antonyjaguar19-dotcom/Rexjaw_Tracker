@@ -793,6 +793,9 @@ def _passive_and_mocap(project, b: Build, out: Outcome):
         if g.kind != "camera":
             out.passive.append((pt, g, None, {}))
             continue
+        if pt.survey == "exact":
+            out.passive.append((pt, g, np.asarray(pt.survey_pos, np.float64), {}))
+            continue
         poses, intrs, uvs = [], [], []
         for cid, tr in pt.tracks.items():
             if cid not in views:
