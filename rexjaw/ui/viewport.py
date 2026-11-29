@@ -40,6 +40,8 @@ uniform float saturation;
 uniform float sharpen;
 uniform int channel;   // 0 rgb, 1 red, 2 green, 3 blue, 4 alpha, 5 luma
 uniform int invert;
+uniform sampler2D warp;   // optional: plate texture coords per view texel
+uniform int use_warp;
 
 vec3 shape(vec3 c) {
     vec3 s;
@@ -59,12 +61,20 @@ vec3 to_display(vec3 c) {
 }
 
 void main() {
-    vec4 p = texture(plate, uv);
+    vec2 suv = uv;
+    if (use_warp == 1) {
+        suv = texture(warp, uv).rg;
+        if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) {
+            color = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
+    }
+    vec4 p = texture(plate, suv);
     if (sharpen > 0.0) {
-        vec3 n = texture(plate, uv + vec2(texel.x, 0.0)).rgb
-               + texture(plate, uv - vec2(texel.x, 0.0)).rgb
-               + texture(plate, uv + vec2(0.0, texel.y)).rgb
-               + texture(plate, uv - vec2(0.0, texel.y)).rgb;
+        vec3 n = texture(plate, suv + vec2(texel.x, 0.0)).rgb
+               + texture(plate, suv - vec2(texel.x, 0.0)).rgb
+               + texture(plate, suv + vec2(0.0, texel.y)).rgb
+               + texture(plate, suv - vec2(0.0, texel.y)).rgb;
         p.rgb += sharpen * (4.0 * p.rgb - n);
     }
     vec3 c;
@@ -138,6 +148,42 @@ class Viewport2D(QOpenGLWidget):
         # handled the event; navigation (wheel, middle/alt drags) always wins.
         self.overlays: list = []
         self.tool = None
+        # Optional warp (the lens extension's undistorted view). When set, the
+        # view shows a different image space: overlays and tools that work in
+        # plate pixels map their points with plate_to_view / view_to_plate.
+        self.warp = None            # float32 (h, w, 2) plate texture coords, or None
+        self.warp_rect = (0.0, 0.0, 0.0, 0.0)
+        self._warp_fwd = None
+        self._warp_inv = None
+        self._warp_tex = 0
+        self._dirty_warp = False
+
+    def set_warp(self, warp, rect=None, plate_to_view=None, view_to_plate=None) -> None:
+        """Show the plate through a warp map, or the plain plate with None.
+
+        warp: float32 (h, w, 2) array of plate texture coordinates (x / W,
+        y / H, top-down) at the texel centres of a texture covering `rect`
+        (x0, y0, x1, y1 in view pixels). Texels outside 0..1 draw black.
+        plate_to_view / view_to_plate: fn(xy (N, 2)) -> (N, 2) point mappings.
+        """
+        if warp is None:
+            self.warp = None
+            self._warp_fwd = self._warp_inv = None
+        else:
+            self.warp = np.ascontiguousarray(warp, np.float32)
+            self.warp_rect = tuple(float(v) for v in (rect or (0, 0, self.xf.img_w, self.xf.img_h)))
+            self._warp_fwd, self._warp_inv = plate_to_view, view_to_plate
+        self._dirty_warp = self.warp is not None
+        self.update()
+
+    def plate_to_view(self, xy) -> np.ndarray:
+        """Plate pixels -> pixels of the image being shown (identity unless warped)."""
+        xy = np.asarray(xy, np.float64)
+        return xy if self.warp is None or self._warp_fwd is None else np.asarray(self._warp_fwd(xy))
+
+    def view_to_plate(self, xy) -> np.ndarray:
+        xy = np.asarray(xy, np.float64)
+        return xy if self.warp is None or self._warp_inv is None else np.asarray(self._warp_inv(xy))
 
     def set_tool(self, tool) -> None:
         self.tool = tool
@@ -193,6 +239,10 @@ class Viewport2D(QOpenGLWidget):
         img = self._image
         if img is None:
             return None
+        if self.warp is not None:
+            x, y = self.view_to_plate([[x, y]])[0]
+            if not (np.isfinite(x) and np.isfinite(y)):
+                return None
         px, py = int(x // self._proxy), int(y // self._proxy)
         if 0 <= py < img.shape[0] and 0 <= px < img.shape[1]:
             return tuple(float(v) for v in img[py, px])
@@ -230,7 +280,7 @@ class Viewport2D(QOpenGLWidget):
         GL.glDeleteShader(fs)
         self._prog = prog
         for name in ("plate", "lut", "lut_size", "shaper_log", "shaper_range", "texel", "exposure",
-                     "gamma", "contrast", "saturation", "sharpen", "channel", "invert"):
+                     "gamma", "contrast", "saturation", "sharpen", "channel", "invert", "warp", "use_warp"):
             self._uniforms[name] = GL.glGetUniformLocation(prog, name)
 
         self._vao = GL.glGenVertexArrays(1)
@@ -246,6 +296,8 @@ class Viewport2D(QOpenGLWidget):
 
         self._tex = GL.glGenTextures(1)
         self._lut_tex = GL.glGenTextures(1)
+        self._warp_tex = GL.glGenTextures(1)
+        self._dirty_warp = self.warp is not None
         self._dirty_tex = self._image is not None
         self._dirty_lut = True
 
@@ -275,6 +327,17 @@ class Viewport2D(QOpenGLWidget):
         GL.glTexParameteri(GL.GL_TEXTURE_3D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_3D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         self._dirty_lut = False
+
+    def _upload_warp(self) -> None:
+        m = self.warp
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._warp_tex)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RG32F, m.shape[1], m.shape[0], 0, GL.GL_RG, GL.GL_FLOAT, m)
+        for prm in (GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T):
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, prm, GL.GL_CLAMP_TO_EDGE)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        self._dirty_warp = False
 
     def resizeGL(self, w: int, h: int) -> None:
         self.xf.resize(self.width(), self.height())
@@ -308,7 +371,17 @@ class Viewport2D(QOpenGLWidget):
             self._upload_plate()
         if self._dirty_lut:
             self._upload_lut()
-        l, t, r, b = self.xf.image_rect_ndc()
+        warped = self.warp is not None
+        if warped and self._dirty_warp:
+            self._upload_warp()
+        if warped:
+            x0, y0, x1, y1 = self.warp_rect
+            ax, ay = self.xf.image_to_widget(x0, y0)
+            bx, by = self.xf.image_to_widget(x1, y1)
+            l, r = 2 * ax / self.xf.ww - 1, 2 * bx / self.xf.ww - 1
+            t, b = 1 - 2 * ay / self.xf.wh, 1 - 2 * by / self.xf.wh
+        else:
+            l, t, r, b = self.xf.image_rect_ndc()
         quad = np.array([l, t, 0, 0, r, t, 1, 0, l, b, 0, 1, r, b, 1, 1], np.float32)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._vbo)
         GL.glBufferSubData(GL.GL_ARRAY_BUFFER, 0, quad.nbytes, quad)
@@ -344,6 +417,10 @@ class Viewport2D(QOpenGLWidget):
         GL.glUniform1f(u["sharpen"], float(c["ic_sharpen"]))
         GL.glUniform1i(u["channel"], CHANNEL_INDEX.get(c["ic_channel"], 0))
         GL.glUniform1i(u["invert"], int(bool(c["ic_invert"])))
+        GL.glActiveTexture(GL.GL_TEXTURE2)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._warp_tex)
+        GL.glUniform1i(u["warp"], 2)
+        GL.glUniform1i(u["use_warp"], int(warped))
         GL.glBindVertexArray(self._vao)
         GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
         GL.glBindVertexArray(0)

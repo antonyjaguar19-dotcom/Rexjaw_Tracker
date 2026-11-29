@@ -17,11 +17,18 @@ import numpy as np
 
 @dataclass(frozen=True)
 class ParamSpec:
+    """One distortion parameter. ``name`` is the key in Lens.distortion and in
+    "dist:<name>" curves; it follows the industry (LDPK) parameter names so
+    values can be typed over from other packages unchanged. minimum/maximum is
+    the range the Lens Editor offers."""
+
     name: str
     label: str
     default: float = 0.0
     minimum: float = -10.0
     maximum: float = 10.0
+    unit: str = ""
+    decimals: int = 6
 
 
 @dataclass(frozen=True)
@@ -81,26 +88,53 @@ def get_model(name: str) -> LensModel:
     return MODELS.get(name or "none", MODELS["none"])
 
 
+def focal_at(camera, lens, frame: float) -> float:
+    """Focal length in mm at a frame: the camera's "focal" curve wins, then the
+    lens focal_mm curve, then the static lens value (docs/CONVENTIONS.md)."""
+    c = camera.curves.get("focal") if camera is not None else None
+    if c is not None and len(c):
+        return float(c.evaluate(frame))
+    if lens is None:
+        return 35.0
+    return float(lens.value("focal_mm", frame))
+
+
 def lens_context(camera, lens, frame: float, width_px: int, height_px: int) -> LensContext:
     """Context for a camera/lens pair at a frame (animated values evaluated)."""
     if lens is None:
-        return LensContext(width_px, height_px, tuple(camera.filmback), camera.pixel_aspect)
+        return LensContext(width_px, height_px, tuple(camera.filmback), camera.pixel_aspect,
+                           focal_mm=focal_at(camera, None, frame))
     return LensContext(
         width_px, height_px, tuple(camera.filmback), camera.pixel_aspect,
-        focal_mm=lens.value("focal_mm", frame),
+        focal_mm=focal_at(camera, lens, frame),
         focus_m=lens.value("focus_m", frame),
         center_offset_mm=tuple(lens.center_offset),
         squeeze=lens.squeeze,
     )
 
 
-def lens_params(lens, frame: float) -> dict[str, float]:
-    """Distortion parameters at a frame: static values overridden by curves
-    named "dist:<param>". Dynamic (focal/focus dependent) lookup is added by the
-    lens package when present."""
+def lens_params(lens, frame: float, camera=None) -> dict[str, float]:
+    """Distortion parameters at a frame.
+
+    Order of precedence per parameter: a "dist:<param>" curve (animated) wins,
+    then a dynamic lookup table in Lens.dynamic (a function of focal and/or
+    focus distance at this frame), then the static value in Lens.distortion,
+    then the model default."""
     if lens is None:
         return {}
-    p = dict(lens.distortion)
+    model = MODELS.get(lens.model) or get_model(lens.model)
+    p = model.defaults()
+    p.update(lens.distortion)
+    if lens.dynamic:
+        from rexjaw.core.lens.dynamic import evaluate_table
+
+        focal = focal_at(camera, lens, frame)
+        focus = float(lens.value("focus_m", frame))
+        for name, table in lens.dynamic.items():
+            try:
+                p[name] = evaluate_table(table, focal, focus)
+            except (KeyError, ValueError, TypeError):
+                pass  # malformed table: keep the static value
     for ch, c in lens.curves.items():
         if ch.startswith("dist:") and len(c):
             p[ch[5:]] = c.evaluate(frame)
@@ -109,11 +143,11 @@ def lens_params(lens, frame: float) -> dict[str, float]:
 
 def distort(camera, lens, frame: float, xy: np.ndarray, width_px: int, height_px: int) -> np.ndarray:
     model = get_model(lens.model if lens is not None else "none")
-    return model.distort(np.asarray(xy, np.float64), lens_params(lens, frame),
+    return model.distort(np.asarray(xy, np.float64), lens_params(lens, frame, camera),
                          lens_context(camera, lens, frame, width_px, height_px))
 
 
 def undistort(camera, lens, frame: float, xy: np.ndarray, width_px: int, height_px: int) -> np.ndarray:
     model = get_model(lens.model if lens is not None else "none")
-    return model.undistort(np.asarray(xy, np.float64), lens_params(lens, frame),
+    return model.undistort(np.asarray(xy, np.float64), lens_params(lens, frame, camera),
                            lens_context(camera, lens, frame, width_px, height_px))
