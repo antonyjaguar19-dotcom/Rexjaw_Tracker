@@ -142,6 +142,9 @@ class View3DWidget(QOpenGLWidget):
                 log.exception("3D view draw failed")
                 self.message = f"3D drawing failed: {exc}"
                 self._gl_ok = False
+        from rexjaw.ui.viewport import restore_qt_gl_state
+
+        restore_qt_gl_state()
         GL.glBindVertexArray(int(qt_vao))
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, int(qt_buf))
         painter.endNativePainting()

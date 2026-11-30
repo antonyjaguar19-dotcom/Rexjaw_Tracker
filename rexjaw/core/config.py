@@ -124,11 +124,18 @@ class Hotkeys:
     def reset(self) -> None:
         self.user.clear()
 
-    def conflicts(self, action_ids: list[str]) -> dict[str, list[str]]:
-        """Shortcut -> action ids, for shortcuts bound to more than one action."""
+    def conflicts(self, action_ids: list[str], reserved: dict[str, str] | None = None) -> dict[str, list[str]]:
+        """Shortcut -> action ids, for shortcuts bound to more than one action.
+
+        `reserved` maps shortcuts the application already uses (menu-bar
+        mnemonics such as "alt+f") to a label; an action bound to one of them
+        never fires, so it is reported as a conflict with "menu:<label>"."""
         by_key: dict[str, list[str]] = {}
+        for k, label in (reserved or {}).items():
+            by_key.setdefault(k.lower(), []).append(f"menu:{label}")
         for a in action_ids:
             k = self.get(a)
             if k:
                 by_key.setdefault(k.lower(), []).append(a)
-        return {k: v for k, v in by_key.items() if len(v) > 1}
+        return {k: v for k, v in by_key.items()
+                if sum(1 for x in v if not x.startswith("menu:")) >= 1 and len(v) > 1}

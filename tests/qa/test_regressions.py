@@ -11,7 +11,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.xfail(strict=True, reason="B1 open")
 def test_B1_frame_cache_clear_with_pending_loads_does_not_deadlock():
     """B1: FrameCache.cancel_pending() cancels futures while holding its lock;
     Future.cancel() runs done-callbacks synchronously, and the main window's

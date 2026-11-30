@@ -133,7 +133,7 @@ class HotkeyEditor(QDialog):
         self._check()
 
     def _check(self) -> None:
-        clashes = self.work.conflicts(self.ids)
+        clashes = self.work.conflicts(self.ids, getattr(self.registry, "reserved", None))
         if clashes:
             parts = [f"{k}: {', '.join(self.registry.label(a) for a in v)}" for k, v in clashes.items()]
             self.status.setText("Shortcut used twice - " + "; ".join(parts))
