@@ -1,0 +1,250 @@
+"""Scene transforms for the 3D views, lineup and orientation tools. No Qt.
+
+Built on the solver's ``rexjaw.core.solve.transforms`` (the single source of
+truth for Euler orders, camera-to-world and the pivot hierarchy) so what the
+3D views draw is exactly what the solver solved. This module only adds what
+graphics needs on top: a projecting camera (``CameraView``), mesh placement
+and a few small matrix helpers.
+
+Projection (docs/CONVENTIONS.md and HANDOFF_solve.md):
+``x_cam = R^T (X - C)``, looking down -Z, ``u = cx + fx x/(-z)``,
+``v = cy - fy y/(-z)``, ``fx = focal * W / filmback_w``, ``fy = fx * pixel_aspect``,
+``cx = W/2 + centre_x_mm * W / filmback_w``,
+``cy = H/2 - centre_y_mm * W * pixel_aspect / filmback_w``; distortion through
+``rexjaw.core.lens.distort`` / ``undistort``.
+
+Meshes have no rotation-order attribute: their ``rotate`` uses ZXY like every
+other node default. A mesh attached to a group (``group_id``) lives in that
+group's rest space, so it moves with the group.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+
+import numpy as np
+
+from rexjaw.core.solve import transforms as T
+
+CAM_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz")
+DEFAULT_PLATE = (1920, 1080)
+
+euler_to_matrix = T.euler_to_matrix          # (angles_deg (...,3), order) -> (...,3,3)
+matrix_to_euler = T.matrix_to_euler          # (R, order, near=None) -> (3,) degrees
+camera_to_world = T.camera_to_world
+
+
+def trs(translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), order: str = "ZXY") -> np.ndarray:
+    m = np.eye(4)
+    m[:3, :3] = T.euler_to_matrix(rotate, order) @ np.diag(np.asarray(scale, np.float64))
+    m[:3, 3] = translate
+    return m
+
+
+def rigid(r: np.ndarray, t) -> np.ndarray:
+    return T.compose(r, t)
+
+
+def apply(m: np.ndarray, pts) -> np.ndarray:
+    p = np.asarray(pts, np.float64).reshape(-1, 3)
+    return p @ m[:3, :3].T + m[:3, 3]
+
+
+def has_motion(node) -> bool:
+    return any(len(node.curves.get(ch, ())) for ch in CAM_CHANNELS)
+
+
+def frames_of(nodes: Iterable, chans: Iterable[str] = CAM_CHANNELS) -> np.ndarray:
+    """Sorted union of the key frames of the given channels on the given nodes."""
+    fr: set[int] = set()
+    for n in nodes:
+        for ch in chans:
+            c = n.curves.get(ch)
+            if c is not None:
+                fr.update(int(f) for f in c.frames)
+    return np.array(sorted(fr), np.int64)
+
+
+# ------------------------------------------------------------------------- camera
+
+
+def lens_of(project, camera):
+    if camera is None or not camera.lens_id:
+        return None
+    n = project.try_find(camera.lens_id)
+    return n if n is not None and n.KIND == "lens" else None
+
+
+def focal_mm(camera, lens, frame: float) -> float:
+    c = camera.curves.get("focal")
+    if c is not None and len(c):
+        return float(c.evaluate(frame))
+    if lens is not None:
+        return float(lens.value("focal_mm", frame))
+    return 35.0
+
+
+def plate_size(project, camera) -> tuple[int, int]:
+    """Plate size the solver uses for this camera (camera width/height, footage...)."""
+    if camera is None:
+        return DEFAULT_PLATE
+    try:
+        from rexjaw.core.solve.build import plate_size as _ps
+
+        (w, h), _known = _ps(project, camera)
+        return int(w), int(h)
+    except Exception:
+        w, h = getattr(camera, "width", 0), getattr(camera, "height", 0)
+        return (int(w), int(h)) if w and h else DEFAULT_PLATE
+
+
+@dataclass
+class CameraView:
+    """A camera at one frame: pose, pinhole intrinsics and lens, for projecting."""
+
+    cam2world: np.ndarray
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    width: int
+    height: int
+    camera: object = None
+    lens: object = None
+    frame: float = 0.0
+
+    @property
+    def world2cam(self) -> np.ndarray:
+        return T.invert(self.cam2world)
+
+    @property
+    def center(self) -> np.ndarray:
+        return self.cam2world[:3, 3].copy()
+
+    @property
+    def distorting(self) -> bool:
+        return self.lens is not None and getattr(self.lens, "model", "none") not in ("", "none")
+
+    def project_ideal(self, pts) -> tuple[np.ndarray, np.ndarray]:
+        """Undistorted plate pixels and a mask of points in front of the camera."""
+        pc = apply(self.world2cam, pts)
+        depth = -pc[:, 2]
+        front = depth > 1e-9
+        d = np.where(front, depth, 1.0)
+        uv = np.stack([self.cx + self.fx * pc[:, 0] / d, self.cy - self.fy * pc[:, 1] / d], 1)
+        uv[~front] = np.nan
+        return uv, front
+
+    def distort(self, uv: np.ndarray) -> np.ndarray:
+        out = np.array(uv, np.float64).reshape(-1, 2)
+        if not self.distorting:
+            return out
+        from rexjaw.core import lens as lensmod
+
+        ok = np.all(np.isfinite(out), 1)
+        if ok.any():
+            out[ok] = lensmod.distort(self.camera, self.lens, self.frame, out[ok], self.width, self.height)
+        return out
+
+    def undistort(self, xy: np.ndarray) -> np.ndarray:
+        xy = np.array(xy, np.float64).reshape(-1, 2)
+        if not self.distorting:
+            return xy
+        from rexjaw.core import lens as lensmod
+
+        return np.asarray(lensmod.undistort(self.camera, self.lens, self.frame, xy, self.width, self.height))
+
+    def project(self, pts) -> tuple[np.ndarray, np.ndarray]:
+        """Distorted plate pixels (where the plate shows the point) and the in-front mask."""
+        uv, front = self.project_ideal(pts)
+        return self.distort(uv), front
+
+    def ray(self, xy, distorted: bool = True) -> tuple[np.ndarray, np.ndarray]:
+        """World ray origins and unit directions through plate pixels."""
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        if distorted:
+            xy = self.undistort(xy)
+        d = np.stack([(xy[:, 0] - self.cx) / self.fx, -(xy[:, 1] - self.cy) / self.fy,
+                      -np.ones(len(xy))], 1)
+        d = d @ self.cam2world[:3, :3].T
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        return np.broadcast_to(self.center, d.shape).copy(), d
+
+    def gl_projection(self, near: float, far: float) -> np.ndarray:
+        """OpenGL projection matching this pinhole over the full plate (ideal pixels):
+        NDC x = 2u/W - 1, NDC y = 1 - 2v/H."""
+        w, h = self.width, self.height
+        m = np.zeros((4, 4))
+        m[0, 0] = 2 * self.fx / w
+        m[0, 2] = 1 - 2 * self.cx / w
+        m[1, 1] = 2 * self.fy / h
+        m[1, 2] = 2 * self.cy / h - 1
+        m[2, 2] = -(far + near) / (far - near)
+        m[2, 3] = -2 * far * near / (far - near)
+        m[3, 2] = -1
+        return m
+
+
+def camera_view(project, camera, frame: float, width: int | None = None,
+                height: int | None = None) -> CameraView:
+    if width is None or height is None:
+        width, height = plate_size(project, camera)
+    w, h = int(width), int(height)
+    lens = lens_of(project, camera)
+    fbw = float(camera.filmback[0]) or 36.0
+    fx = focal_mm(camera, lens, frame) / fbw * w
+    pa = float(camera.pixel_aspect or 1.0)
+    fy = fx * pa
+    ox, oy = (lens.center_offset if lens is not None else (0.0, 0.0))
+    cx = w / 2.0 + ox * w / fbw
+    cy = h / 2.0 - oy * w * pa / fbw
+    return CameraView(T.camera_to_world(camera, frame), fx, fy, cx, cy, w, h, camera, lens, float(frame))
+
+
+# ------------------------------------------------------------------------- groups
+
+
+def group_to_world(project, group, frame: float) -> np.ndarray:
+    if group is None:
+        return np.eye(4)
+    try:
+        return T.group_to_world(project, group, frame)
+    except ValueError:  # pivot-parent loop: draw at rest
+        return np.eye(4)
+
+
+def pivot_world(project, group, frame: float) -> np.ndarray:
+    """World pose of a group's pivot at a frame (for motion trails)."""
+    return group_to_world(project, group, frame) @ T.pivot_frame(group)
+
+
+def point_world(project, point, frame: float, group=None) -> np.ndarray:
+    g = group if group is not None else project.group_of(point.id)
+    return apply(group_to_world(project, g, frame), point.pos)[0]
+
+
+def solved_points_world(project, frame: float, only_solved: bool = True):
+    """(points, Nx3 world positions) of every (solved) point at a frame."""
+    pts, chunks = [], []
+    for g in project.groups:
+        sel = [p for p in g.points if p.solved or not only_solved]
+        if sel:
+            pts.extend(sel)
+            chunks.append(apply(group_to_world(project, g, frame), [p.pos for p in sel]))
+    return pts, (np.concatenate(chunks) if chunks else np.zeros((0, 3)))
+
+
+# ------------------------------------------------------------------------- meshes
+
+
+def mesh_local_matrix(mesh) -> np.ndarray:
+    return trs(mesh.translate, mesh.rotate, mesh.scale, "ZXY")
+
+
+def mesh_to_world(project, mesh, frame: float) -> np.ndarray:
+    m = mesh_local_matrix(mesh)
+    if mesh.group_id:
+        g = project.try_find(mesh.group_id)
+        if g is not None and g.KIND == "group":
+            return group_to_world(project, g, frame) @ m
+    return m
