@@ -85,10 +85,17 @@ class FrameCache:
     def cancel_pending(self, keep: set[Hashable] | None = None) -> None:
         """Drop queued (not yet started) loads, e.g. after a jump on the timeline."""
         keep = keep or set()
+        # Future.cancel() runs done-callbacks synchronously, and those callbacks
+        # (the main window's frame-ready hook) read the cache, which takes this
+        # lock. Collect under the lock, cancel after releasing it (QA B1).
         with self._lock:
-            for k, f in list(self._pending.items()):
-                if k not in keep and f.cancel():
-                    del self._pending[k]
+            candidates = [(k, f) for k, f in self._pending.items() if k not in keep]
+        cancelled = [k for k, f in candidates if f.cancel()]
+        if cancelled:
+            with self._lock:
+                for k in cancelled:
+                    if self._pending.get(k) is not None and self._pending[k].cancelled():
+                        del self._pending[k]
 
     # -------------------------------------------------------------- internals
 

@@ -132,15 +132,32 @@ class HotkeyEditor(QDialog):
         self.work.set(aid, seq.toString())
         self._check()
 
+    def _label(self, aid: str) -> str:
+        if aid.startswith("menu:"):
+            return f"the {aid[5:]} menu (Alt+letter opens it)"
+        return self.registry.label(aid)
+
+    def _clashes(self) -> dict[str, list[str]]:
+        return self.work.conflicts(self.ids, getattr(self.registry, "reserved", None))
+
     def _check(self) -> None:
-        clashes = self.work.conflicts(self.ids)
+        clashes = self._clashes()
         if clashes:
-            parts = [f"{k}: {', '.join(self.registry.label(a) for a in v)}" for k, v in clashes.items()]
-            self.status.setText("Shortcut used twice - " + "; ".join(parts))
+            parts = [f"{k}: {', '.join(self._label(a) for a in v)}" for k, v in clashes.items()]
+            self.status.setText("Shortcut used twice, so it will not work - " + "; ".join(parts))
             self.status.setStyleSheet("color: #e5534b;")
         else:
             self.status.setText("No conflicts.")
             self.status.setStyleSheet("color: #8b9197;")
+
+    def accept(self) -> None:
+        if self._clashes():
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.warning(self, "Hotkeys", "Some shortcuts are used twice (see the red line). "
+                                "Change or clear them before pressing OK.")
+            return
+        super().accept()
 
     def _filter(self, text: str) -> None:
         t = text.lower()
@@ -162,8 +179,16 @@ class HotkeyEditor(QDialog):
     def _import(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import hotkeys", "", "Hotkeys (*.json)")
         if path:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict):
+                    raise ValueError("expected an object of action id to shortcut")
+            except (OSError, ValueError) as exc:
+                from PySide6.QtWidgets import QMessageBox
+
+                QMessageBox.warning(self, "Import hotkeys", f"Could not read {path}:\n{exc}")
+                return
             self.work = Hotkeys({str(k): str(v) for k, v in data.items() if k in self.edits})
             self._reload()
 

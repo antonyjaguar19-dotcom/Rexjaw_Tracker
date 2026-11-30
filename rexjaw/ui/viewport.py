@@ -103,6 +103,27 @@ DEFAULT_CONTROLS = {
 }
 
 
+def restore_qt_gl_state(units: int = 4) -> None:
+    """Put GL state back the way QPainter's GL engine expects it.
+
+    Our drawing binds plate/LUT/warp textures on several units and sets the
+    unpack alignment to 1. Qt's glyph cache uploads text images assuming the
+    default alignment (4) and its own texture bindings, so leaving ours in
+    place garbles every overlay label (QA M8). Call before endNativePainting().
+    """
+    try:
+        for unit in range(units):
+            GL.glActiveTexture(GL.GL_TEXTURE0 + unit)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            GL.glBindTexture(GL.GL_TEXTURE_3D, 0)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 4)
+        GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 4)
+        GL.glUseProgram(0)
+    except Exception:  # no current context (offscreen tests)
+        pass
+
+
 def set_default_gl_format() -> None:
     """Call before creating the QApplication."""
     fmt = QSurfaceFormat()
@@ -360,6 +381,7 @@ class Viewport2D(QOpenGLWidget):
             except Exception as exc:
                 log.error("Viewport draw failed: %s", exc)
                 self._gl_ok = False
+        restore_qt_gl_state()
         GL.glBindVertexArray(int(qt_vao))
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, int(qt_buf))
         painter.endNativePainting()

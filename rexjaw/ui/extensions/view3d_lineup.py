@@ -266,6 +266,9 @@ class PlateOverlay:
                 GL.glDisable(GL.GL_SCISSOR_TEST)
                 if r is not None:
                     r.end()
+                from rexjaw.ui.viewport import restore_qt_gl_state
+
+                restore_qt_gl_state()  # QA M8: keep Qt's text rendering intact
             except Exception:
                 pass
             p.endNativePainting()

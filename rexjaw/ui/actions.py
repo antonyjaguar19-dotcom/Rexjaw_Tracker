@@ -14,6 +14,11 @@ class ActionRegistry:
         self.parent = parent
         self.hotkeys = hotkeys
         self.actions: dict[str, QAction] = {}
+        # shortcuts taken by the application itself (menu-bar mnemonics), set by the main window
+        self.reserved: dict[str, str] = {}
+
+    def conflicts(self) -> dict[str, list[str]]:
+        return self.hotkeys.conflicts(list(self.actions), self.reserved)
 
     def add(self, action_id: str, text: str, slot: Callable[[], None], tip: str = "",
             default: str = "") -> QAction:

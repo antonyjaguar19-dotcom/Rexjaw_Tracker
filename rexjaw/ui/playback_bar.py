@@ -137,6 +137,12 @@ class PlaybackBar(QWidget):
             w.blockSignals(True)
             w.setValue(v)
             w.blockSignals(False)
+        # The frame box only accepts frames in the range (QA m13: 999999 stayed
+        # in the box while the last frame was shown).
+        self.frame_box.blockSignals(True)
+        self.frame_box.setRange(first, last)
+        self.frame_box.setValue(min(max(self.ctrl.frame, first), last))
+        self.frame_box.blockSignals(False)
         self.slider.blockSignals(True)
         self.slider.setRange(first, last)
         self.slider.blockSignals(False)
