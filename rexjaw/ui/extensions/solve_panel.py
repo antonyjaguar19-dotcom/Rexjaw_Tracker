@@ -1,5 +1,9 @@
 """Solver panel, outlier finder, solve overlay and the Solve menu.
 
+The panel's frame range is the project's solve range (``Project.extra
+["solve_range"]``, the band on the timeline), kept in sync both ways; "Whole
+shot" means no solve range.
+
 The solve runs in a worker thread on a deep copy of the project, so the UI
 stays live; its commands are applied as ONE undo step ("Solve") when it ends.
 Hotkeys: F5 solve, Shift+F5 refine, Ctrl+F5 solve the current frame only,
@@ -93,7 +97,10 @@ class SolverPanel(QWidget):
             sb.setEnabled(False)
         self.first.setValue(1)
         self.last.setValue(100)
-        self.whole.toggled.connect(lambda on: (self.first.setEnabled(not on), self.last.setEnabled(not on)))
+        self.whole.setToolTip("Unticked: solve only the frame range (the timeline's solve range)")
+        self.whole.toggled.connect(self._range_toggled)
+        for sb in (self.first, self.last):
+            sb.editingFinished.connect(self._range_edited)
         rng.addWidget(self.whole)
         rng.addWidget(self.first)
         rng.addWidget(QLabel("to"))
@@ -156,8 +163,56 @@ class SolverPanel(QWidget):
         self.report = QPlainTextEdit()
         self.report.setReadOnly(True)
         lay.addWidget(self.report, 1)
+        # The frame range IS the project's solve range (Project.extra["solve_range"],
+        # drawn on the timeline): edits here write it, edits there show up here.
+        window.session.subscribe(self.sync_range)
+        window.active_camera_changed.connect(lambda _c: self.sync_range())
+        self.sync_range()
+
+    # ------------------------------------------------------------ solve range
+    def sync_range(self) -> None:
+        """Show the project's solve range (whole shot = the active camera's frames)."""
+        from rexjaw.core.curves.ranges import has_solve_range, solve_range
+        p = self.win.session.project
+        whole = not has_solve_range(p)
+        a, b = solve_range(p, self.win.active_camera())
+        for w in (self.whole, self.first, self.last):
+            w.blockSignals(True)
+        try:
+            self.whole.setChecked(whole)
+            self.first.setValue(a)
+            self.last.setValue(b)
+            self.first.setEnabled(not whole)
+            self.last.setEnabled(not whole)
+        finally:
+            for w in (self.whole, self.first, self.last):
+                w.blockSignals(False)
+
+    def _write_range(self, first, last=None) -> None:
+        from rexjaw.core.curves.ranges import KEY, set_solve_range_cmd
+        p = self.win.session.project
+        cur = p.extra.get(KEY)
+        new = None if first is None else sorted((int(first), int(last)))
+        if (cur is None and new is None) or (cur is not None and new is not None and list(cur) == new):
+            return self.sync_range()
+        self.win.session.run(set_solve_range_cmd(first, last))
+
+    def _range_toggled(self, whole: bool) -> None:
+        self.first.setEnabled(not whole)
+        self.last.setEnabled(not whole)
+        self._write_range(None) if whole else self._write_range(self.first.value(), self.last.value())
+
+    def _range_edited(self) -> None:
+        if not self.whole.isChecked():
+            self._write_range(self.first.value(), self.last.value())
 
     # ---------------------------------------------------------------- options
+    def frame_range(self):
+        """The project's solve range, or None for the whole shot."""
+        from rexjaw.core.curves.ranges import has_solve_range, solve_range
+        p = self.win.session.project
+        return solve_range(p) if has_solve_range(p) else None
+
     def options(self, refine: bool = False, frames=None) -> SolveOptions:
         w = self.win
         cams = []
@@ -178,7 +233,7 @@ class SolverPanel(QWidget):
         only = frames if frames is not None else (parse_frames(self.only.text()) or None)
         return SolveOptions(
             cameras=cams, groups=groups,
-            frame_range=None if self.whole.isChecked() else (self.first.value(), self.last.value()),
+            frame_range=self.frame_range(),
             frames=only, mode=self.mode.currentData(), solve_focal=self.c_focal.isChecked(),
             animated_focal=self.c_zoom.isChecked(), solve_lens_center=self.c_center.isChecked(),
             solve_rolling_shutter=self.c_rs.isChecked(), solve_stereo=self.c_stereo.isChecked(),
