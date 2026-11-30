@@ -86,7 +86,7 @@ class ChannelTree(QWidget):
             b.clicked.connect(slot)
             return b
 
-        self.b_isolate = tbtn("Isolate", "List only the selected channels (Alt+L toggles)", self.toggle_isolate)
+        self.b_isolate = tbtn("Isolate", "List only the selected channels (Ctrl+Shift+I toggles)", self.toggle_isolate)
         self.b_isolate.setCheckable(True)
         self.b_all = tbtn("Show all", "Clear the search and isolation", self.show_all)
         self.b_lock = tbtn("Lock", "Lock the selected channels (Ctrl+L)", lambda: self.lock_selected(True))

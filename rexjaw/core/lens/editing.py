@@ -147,8 +147,13 @@ def set_model_commands(lens: Lens, model_name: str) -> list[Command]:
 
 
 def reset_commands(lens: Lens) -> list[Command]:
-    """Every parameter back to the model default, static."""
-    cmds: list[Command] = [SetData(lens.id, "distortion", {}), SetData(lens.id, "dynamic", {})]
+    """Every parameter back to the model default, static. Nothing when the lens
+    is already there (no empty undo step)."""
+    cmds: list[Command] = []
+    if lens.distortion:
+        cmds.append(SetData(lens.id, "distortion", {}))
+    if lens.dynamic:
+        cmds.append(SetData(lens.id, "dynamic", {}))
     cmds += [SetCurve(lens.id, ch, None) for ch in lens.curves if ch.startswith("dist:")]
     return cmds
 

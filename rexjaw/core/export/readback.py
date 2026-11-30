@@ -67,6 +67,7 @@ def read_maya(path: str | Path) -> HostScene:
     cur = None
     units = ""
     res = {}
+    planes: dict[str, str] = {}     # camera shape -> its image plane shape
     text = Path(path).read_text(encoding="utf-8")
     for raw in text.split(";\n"):
         line = raw.strip()
@@ -111,6 +112,8 @@ def read_maya(path: str | Path) -> HostScene:
             src, dst = tok[1], tok[2]
             if src.endswith(".o"):
                 conns[dst] = src[:-2]
+            elif src.endswith(".msg") and re.search(r"\.ip(\[\d*\])?$", dst):
+                planes.setdefault(dst.split(".", 1)[0], src[:-4])
     for k, v in nodes.get("defaultResolution", {}).get("attrs", {}).items():
         try:
             res[k] = float(v[0])
@@ -157,13 +160,21 @@ def read_maya(path: str | Path) -> HostScene:
             fl = chan(name, "fl", frames, 35.0)
             hfo = float(a.get("hfo", ["0"])[0]) * MM_PER_INCH
             vfo = float(a.get("vfo", ["0"])[0]) * MM_PER_INCH
-            fx = fl / hfa * w
+            # Plate pixels of THIS camera: its image plane's coverage (the plate
+            # size). defaultResolution is the scene's one render size, which a
+            # witness camera with a smaller plate does not share; with
+            # horizontal film fit the view is the same, only the pixel scale differs.
+            cw, ch_ = w, h
+            cov = nodes.get(planes.get(name, ""), {}).get("attrs", {}).get("cov")
+            if cov and len(cov) >= 2:
+                cw, ch_ = int(float(cov[0])), int(float(cov[1]))
+            fx = fl / hfa * cw
             fy = fx * pa
-            K = np.stack([fx, fy, np.full_like(fx, w / 2 + hfo * w / hfa),
-                          np.full_like(fx, h / 2 - vfo * w * pa / hfa)], 1)
+            K = np.stack([fx, fy, np.full_like(fx, cw / 2 + hfo * cw / hfa),
+                          np.full_like(fx, ch_ / 2 - vfo * cw * pa / hfa)], 1)
             ro = _MA_ORDER[int(float(nodes[tn]["attrs"].get("ro", ["0"])[0]))]
             ch = np.stack([chan(tn, a_, frames) for a_ in ("tx", "ty", "tz", "rx", "ry", "rz")], 1)
-            scene.cameras[tn] = HostCamera(frames, world(tn), ch, fl, K, w, h, ro)
+            scene.cameras[tn] = HostCamera(frames, world(tn), ch, fl, K, cw, ch_, ro)
         elif n["type"] == "locator":
             tn = n["parent"]
             scene.points[tn] = world(tn)[:, :3, 3]
@@ -258,18 +269,42 @@ def read_nuke(path: str | Path) -> HostScene:
             m = world(parent) @ m
         return m
 
+    def upstream_format(node):
+        """Format of the first node up the input tree (input 0 first) that sets one."""
+        todo, seen = [node], set()
+        while todo:
+            x = todo.pop(0)
+            if x is None or id(x) in seen:
+                continue
+            seen.add(id(x))
+            if "format" in x["knobs"]:
+                return shlex.split(x["knobs"]["format"])[0].split()
+            todo += x.get("inputs", [])
+        return None
+
+    # A camera renders at the format of its ScanlineRender's background (its
+    # own plate), not the root format: a witness plate may be smaller.
+    cam_fmt = {}
+    for n in nodes:
+        if n["class"] == "ScanlineRender" and len(n["inputs"]) > 2 and n["inputs"][2] is not None:
+            f_ = upstream_format(n["inputs"][0])
+            if f_:
+                cam_fmt[id(n["inputs"][2])] = f_
+
     scene = HostScene()
     for n in nodes:
         if n["class"].startswith("Camera"):
             focal = _nk_eval(_nk_value(n["knobs"].get("focal", "50")), frames)
             hap = float(n["knobs"]["haperture"])
             win = vec(n, "win_translate", (0, 0))
-            fx = focal / hap * w
-            fy = fx * pa
-            K = np.stack([fx, fy, w / 2 + win[:, 0] * w / 2, h / 2 - win[:, 1] * w / 2], 1)
+            cf = cam_fmt.get(id(n))
+            cw, ch_, cpa = (int(cf[0]), int(cf[1]), float(cf[6])) if cf else (w, h, pa)
+            fx = focal / hap * cw
+            fy = fx * cpa
+            K = np.stack([fx, fy, cw / 2 + win[:, 0] * cw / 2, ch_ / 2 - win[:, 1] * cw / 2], 1)
             order = n["knobs"].get("rot_order", "ZXY")
             ch = np.concatenate([vec(n, "translate", (0, 0, 0)), vec(n, "rotate", (0, 0, 0))], 1)
-            scene.cameras[n["knobs"]["name"]] = HostCamera(frames, world(n), ch, focal, K, w, h, order)
+            scene.cameras[n["knobs"]["name"]] = HostCamera(frames, world(n), ch, focal, K, cw, ch_, order)
         elif n["class"].startswith("Axis") and "label" in n["knobs"]:
             scene.points[ast.literal_eval(n["knobs"]["label"])] = world(n)[:, :3, 3]
     return scene
@@ -512,7 +547,20 @@ def verify(project, fmt: str, path: str | Path, options=None) -> dict:
             pc = (Xh - mw[:3, 3]) @ mw[:3, :3]
             z = -pc[:, 2]
             uv = np.stack([cx + fx * pc[:, 0] / z, cy - fy * pc[:, 1] / z], 1)
-            ok = np.isfinite(ours[:, 0]) & (z > 0)
+            if (hc.width, hc.height) != (cam.width, cam.height):
+                # The file gives this camera no plate size of its own (Maya
+                # without an image plane: one scene resolution for every
+                # camera). Horizontal film fit: the same view, scaled to the
+                # camera's plate width about the image centre.
+                sc = cam.width / hc.width
+                uv = (uv - [hc.width / 2, hc.height / 2]) * sc + [cam.width / 2, cam.height / 2]
+            # Only points that show on the plate (with a half-plate margin for
+            # overscan) count: a point beside or behind the camera plane
+            # projects to 1e4-1e5 px, where any rounding of the file's numbers
+            # (FBX keys are 32-bit floats) turns into pixels nobody sees.
+            ok = (np.isfinite(ours[:, 0]) & (z > 0)
+                  & (ours[:, 0] > -0.5 * cam.width) & (ours[:, 0] < 1.5 * cam.width)
+                  & (ours[:, 1] > -0.5 * cam.height) & (ours[:, 1] < 1.5 * cam.height))
             if ok.any():
                 proj_err = max(proj_err, float(np.abs(uv[ok] - ours[ok]).max()))
     return {"channel_error": ch_err, "focal_error": foc_err, "projection_error_px": proj_err,

@@ -70,7 +70,7 @@ Speed (this machine, C++ kernels, through the display LUT): 0.5 ms per point-fra
 * **Keys** (frames the artist placed or confirmed) are never overwritten. A run reaching a key restarts there with a
   fresh reference pattern. Tracked (non-keyed) frames in the run's way are overwritten.
 * **Stop rules**: quality below "Stop below"; the pattern box leaves the frame; hidden longer than "Max hidden
-  frames"; the artist presses Stop (Alt+T or the Stop button). Stopping keeps what was tracked so far.
+  frames"; the artist presses Stop (Ctrl+. or the Stop button). Stopping keeps what was tracked so far.
 * **Masks**: a point whose predicted centre is inside an active mask is not matched; the frame is written invalid at
   the predicted position and tracking resumes when the point comes out.
 * **Locked points** are skipped. A run is **one undo step** (`Track N points forwards`), including quality and
@@ -85,7 +85,7 @@ Speed (this machine, C++ kernels, through the display LUT): 0.5 ms per point-fra
 | Track Forwards | T |
 | Track Backwards | Shift+T |
 | Track Both Ways (Blend) | Ctrl+T |
-| Stop Tracking | Alt+T |
+| Stop Tracking | Ctrl+. |
 | Point Tool | Ctrl+Shift+T |
 | Occlusion Mask Tool (toggle) | M |
 | Manual Keyframe Mode (toggle) | Shift+K |

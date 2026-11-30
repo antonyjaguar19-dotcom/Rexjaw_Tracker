@@ -84,8 +84,8 @@ is marked with an orange dot. The playback bar stays below.
 | W | Scene manipulator: move -> rotate -> scale -> off |
 | Shift+W | Geometry over plate: off, wireframe, shaded, transparent, projected |
 | Ctrl+Shift+V | Compare: off, wipe, flicker, difference |
-| Alt+F | Flicker on/off |
-| Alt+P | Project the plate onto geometry in 3D panes |
+| Shift+F | Flicker on/off |
+| Shift+P | Project the plate onto geometry in 3D panes |
 | Alt+M | Lineup mode on/off |
 
 ## Orientation tools (Scene menu, 3D pane menu)

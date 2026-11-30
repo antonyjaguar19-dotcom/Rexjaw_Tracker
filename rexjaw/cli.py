@@ -124,6 +124,18 @@ def cmd_info(a) -> int:
     return EXIT_OK
 
 
+def distortion_names(values) -> list[str]:
+    """--distortion values -> parameter names. Names contain spaces
+    ("Quartic Distortion - Degree 4"), so several in one value are separated
+    by commas or semicolons; the option can also be repeated."""
+    import re
+
+    out: list[str] = []
+    for v in values or []:
+        out += [" ".join(n.split()) for n in re.split(r"[,;]", v) if n.strip()]
+    return list(dict.fromkeys(out))
+
+
 def cmd_solve(a) -> int:
     try:
         from rexjaw.core.solve import SolveCancelled, SolveOptions, solve
@@ -132,7 +144,11 @@ def cmd_solve(a) -> int:
     s = _open(a.project)
     first, last = _frames(a.frames)
     opts = SolveOptions(mode=a.mode, solve_focal=a.solve_focal, refine=a.refine,
-                        frame_range=(first, last) if first is not None else None)
+                        frame_range=(first, last) if first is not None else None,
+                        animated_focal=a.animated_focal, solve_rolling_shutter=a.rolling_shutter,
+                        solve_lens_center=a.lens_center, solve_stereo=a.stereo, solve_points=not a.no_points,
+                        solve_distortion=distortion_names(a.distortion), robust_loss=a.loss,
+                        max_iterations=a.max_iterations, focal_smoothness=a.zoom_smoothness)
     try:
         res = solve(s.project, opts, progress=_progress(a.quiet))
     except SolveCancelled:
@@ -277,7 +293,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("project")
     sp.add_argument("--out", help="save to this file instead of in place")
     sp.add_argument("--mode", default="free", choices=("free", "nodal", "fixed_position", "nodal_offset"))
-    sp.add_argument("--solve-focal", action="store_true")
+    sp.add_argument("--solve-focal", action="store_true", help="solve the focal length")
+    sp.add_argument("--animated-focal", action="store_true", help="zoom: solve the focal per frame "
+                    "(with --solve-focal)")
+    sp.add_argument("--zoom-smoothness", type=float, default=1.0, help="animated focal smoothness weight")
+    sp.add_argument("--rolling-shutter", action="store_true", help="solve the rolling shutter readout")
+    sp.add_argument("--lens-center", action="store_true", help="solve the lens centre")
+    sp.add_argument("--stereo", action="store_true", help="solve stereo interocular / convergence")
+    sp.add_argument("--distortion", action="append", metavar="NAMES",
+                    help='lens parameters to solve, e.g. "Distortion, Quartic Distortion" (repeatable)')
+    sp.add_argument("--loss", default="huber", choices=("huber", "cauchy", "none"), help="robust loss")
+    sp.add_argument("--max-iterations", type=int, default=50)
+    sp.add_argument("--no-points", action="store_true", help="keep the 3D points as they are")
     sp.add_argument("--refine", action="store_true", help="start from the current solve")
     sp.add_argument("--frames", help="FIRST-LAST shot frames")
     sp.add_argument("--max-error", type=float, help="exit 5 when the average error is above this (px)")

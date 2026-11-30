@@ -74,7 +74,7 @@ def test_hotkeys_from_the_pool_without_conflicts(app):
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     reg = win.reg
     mine = {a: reg.hotkeys.get(a) for a in reg.actions if a.startswith("track.") and reg.hotkeys.get(a)}
-    pool = {"T", "Shift+T", "Ctrl+T", "Alt+T", "K", "Shift+K", "E", "Shift+E", "M", "Ctrl+M", "Ctrl+D", "[", "]",
+    pool = {"T", "Shift+T", "Ctrl+T", "Ctrl+.", "K", "Shift+K", "E", "Shift+E", "M", "Ctrl+M", "Ctrl+D", "[", "]",  # M12: Stop moved from Alt+T (menu mnemonic)
             "Ctrl+Shift+T"}
     assert set(mine.values()) <= pool and len(mine) == len(set(mine.values()))
     assert reg.hotkeys.conflicts(list(reg.actions)) == {}
