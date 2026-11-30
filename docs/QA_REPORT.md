@@ -474,3 +474,67 @@ that M5 makes the object solve work. Needs a check in real Blender (`integration
 
 With B1 fixed, the M3 warning reworded and N1 fixed or confirmed in Blender, I expect to approve the
 artist beta.
+
+## Re-test after fix round 2
+
+`main` at `d780cd8` merged into team/qa, core rebuilt, same synthetic shots
+(`build/qa/shots`), same harness. Every claim in `HANDOFF_fix2.md` was checked
+here. Raw output: `build/qa/full_suite_r2.txt`, `build/qa/gates_r2/`,
+`build/qa/e2e/` (round 1 kept in `build/qa/e2e_r1/`), `build/qa/n1_r2/`,
+`build/qa/b1_r2_iso*.txt`, `build/qa/b1_stress_*.txt`.
+
+### Suites and gates
+
+| Check | Result |
+| --- | --- |
+| `pytest -q` (product + tests/qa) | **473 passed, 5 skipped (DCC), 3 xfailed** (534 s). The 3 xfails are the harness-state checks only; the B1 and m6 marks are gone and their checks pass. `tests/test_fix_round2.py` 14/14. After this run QA added `test_B1c_finished_load_is_not_left_pending` (strict xfail, see B1): `tests/qa/test_regressions.py` 4 passed, 1 xfailed |
+| UI sweep (Import Footage and Browse... now run for real) | 177 tests, **1,677 interactions: 1,583 pass, 82 warn, 3 fail, 9 skip**. Fails: the attribute-editor harness artefact (3, as before). File > Import Footage, Footage Browse... (both passes) and the window size check pass; offscreen minimum window 1775x791 |
+| B1 sweep checks in isolation (`-k "footage or window_fits or B1"`, 5 tests) | **8 / 8 runs pass** |
+| B1 stress (`tools/qa_b1_stress.py`, 60 footage changes per run, menu and Browse..., loads queued) | **4 of 9 runs crash: Windows fatal exception: stack overflow** (see B1) |
+| Lens / track / solve gate reports | **identical to fix round 1** (line-by-line diff of the outputs, timings aside): lens round trip 2.4e-10 px, chart 0.069 px RMS / 20.0008 mm, STMap 0.0003 px; track 0.0503 / 0.0442 / 0.340 / 0.0634 px; solve free 0.235 px (0.040 %), nodal 0.229, zoom 0.240 px (focal mean 0.015 %, max 0.048 %), RS readout 0.6045, hinge 0.0351 deg, 3 cameras 0.239-0.242 px, mocap 0.0311 cm |
+| Euler maths (`transforms.py`), QA fuzz | 20,000 random rotations plus 14,000 rotations at 0 to 0.1 deg from gimbal lock with 1e-16 noise, all 6 orders, with and without `near`: rebuild error max **3.5e-11**; `unwrap_euler` through lock and from a locked first frame: rebuild 1e-15, no step larger than the input's own |
+| Phase 7 order repro (`tools/qa_repro_phase7_order.py`) | PHASE7_RESULT |
+| End-to-end, all 9 shots (`tools/qa_e2e.py`, then `zoom+focal two_camera+meta`) | **0 errors, 0 defects flagged.** Solves equal to fix round 1 on every shot (same average / worst px, focal, camera, object numbers); orientation equal to 0.005 cm. Export verify, every shot: Maya / Nuke <= 8.0e-8 px, Blender <= 3.9e-6 px, FBX <= 4.2e-3 px, channels <= 3.0e-5 deg. CLI: every exit code as documented on all 9 (all 4 `export --verify` exit 0) |
+| Desktop screenshots (`docs/qa_screens/`, real GPU, `windows` platform) | all 3 layouts and 20 panels retaken; no truncated tab; overlay text readable. `tools/qa_gui_check.py` now keeps its window on top (a window in front of the app was captured otherwise). Real-font minimum window size: Tracking **1176x859**, Solving 1029x499, Lineup 978x478 |
+
+### Per defect
+
+| Defect | Status | Evidence |
+| --- | --- | --- |
+| **B1** footage change while loading | **NOT FIXED (third form, still a crash)** | The second form is gone (`test_B1b` passes, the sweep's import checks pass 8/8). A third path remains in `FrameCache.cancel_pending()`: it pops every pending future under the lock, calls `cancel()` outside it, and puts back the futures that cannot be cancelled with `setdefault`. A load that finishes between the pop and `cancel()` (its decode ends at that moment) is put back **already done**, and stays in `_pending` for good: `cancel()` of a done future always fails, so every later `cancel_pending()` puts it back again, and `_load` has already removed its own entry. Once that frame is no longer in `_items` (the next footage change clears it, an undo of Import Footage brings the same plate back, or the LRU budget evicts it on a long plate), `request()` hands out the done future, `add_done_callback()` runs the main window's callback at once, `_on_frame_ready()` -> `_show_frame()` -> `request()` gets the same future again: **stack overflow** (faulthandler: `main_window.py:621 <lambda>` -> `_base.py add_done_callback` -> `_show_frame` -> `_on_frame_ready:626`, repeated). `tools/qa_b1_stress.py` crashed 4 of 9 runs; `test_B1c_...` reproduces it deterministically (201 callback calls). Fix: in `request()` hand back a pending future only if `not f.done()` (otherwise submit a new load), and in `cancel_pending()` put back only futures that are not done; making the `_frame_ready` signal a queued connection would also stop any re-entry of `_show_frame`. Owner shared core. Blocker |
+| M3 zoom focal | **ACCEPTED for the beta (documented limit)** | Solver panel report on QA's zoom shot: "WARNING: this solve is suspect / ! zoom focal is poorly determined and cannot be trusted: two halves of the points put the focal curve 9.0 % apart, and the real error can be tens of percent, with the camera position off to match. Do not deliver this camera. Solve with lens metadata (set the focal curve and lock it), add survey points or constraints, or track more points spread across the frame and in depth". Plain, and says what to do. `docs/BETA_NOTES.md` lists "Zoom shots without lens data" under "Not supported in this beta". The solve itself is unchanged (focal 37-38 % low, camera 6.3 m / 9 deg off), which is what the warning now says. Both of my conditions are met |
+| **N1** Blender object group | **FIXED** | `tools/qa_e2e.py moving_object`: Blender verify 2.9e-7 px (was 11,300); CLI `export --format blender --verify` exit 0, "projection 2.92e-07 px (48 frames, 42 points)". **Real Blender 4.2.0** (background, `--factory-startup`): the exported script was run and every object's world matrix read on every frame, then compared with the scene independently of the readback code: object-group empties (6 points) max **1.3e-6 m** over 48 frames (4.7e-7 m at frame 1001), camera-group empties 4.6e-7 m, camera position 2.4e-7 m, rotation entries 6.9e-8 (Blender stores keys as 32-bit floats). Dialog and CLI files give identical results. Control: round 1's export of the same shot puts the object points **10.97 m** off at frame 1001, so the comparison does see the old defect. The hand-off's 2.0e-7 m is for its own solve; 1.3e-6 m here is equally negligible |
+| N1 side effects (shared Euler maths) | none found | gates identical, 9 shots identical, Maya / Nuke / FBX verify unchanged, M6 regression passes, zoom exports channel error 5e-10 deg, fuzz above |
+| M9 tracker on hidden point | ACCEPTED (unchanged) | zoom 47 frames tracked after the face turns away, max 2.19 px; moving_object 11 frames, max 4.5 px; listed in `docs/BETA_NOTES.md` |
+| m6 narrow panels | **PARTLY (acceptable for the beta)** | Real fonts: Points panel minimum width 303 px; at 320 px and at the default 380 px the panel has **no** scroll bar and no clipped button or label (all set and "Selected points" actions on 3-column grids, `r2_points_320.png`, `r2_points_default.png`). Window minimum fits 1920 in every layout (above). Left: the points **table** still scrolls sideways at both widths, because its 8 columns keep Qt's default 100 px; at 320 px only Name / Group / Frames show, at 380 px Error is cut to "Er" (`layout_tracking.png`). The comment in `main_window._arrange_builtin` ("380 px shows it without a horizontal scroll bar") is not true. Sizing the columns to their contents (Name, Group and Frames need about 70 / 100 / 50 px) would show Error at 380 px. Owner track. Minor |
+| m7 multi-selection results | **FIXED** | 3 points selected: title "3 points selected (edits apply to all)", only editable shared fields (colour, weight, passive, survey); no solved position or error shown (`r2_attributes_3_points.png`). One point selected: name, position, solved flag and error (0.216 px) shown again. Weight 2.0 typed with 3 points of weights 1.0 / 0.5 / 1.0 selected sets all three; one undo restores 1.0 / 0.5 / 1.0, redo re-applies. (With mixed values an editable box shows the first point's value, as in Maya; not a defect) |
+| m9 RS on constant pan | ACCEPTED (unchanged) | listed in `docs/BETA_NOTES.md` |
+
+### New defect
+
+**N2. CLI `solve` does not print the solve's warnings** (pipeline: `rexjaw/cli.py::cmd_solve`; minor)
+Steps: `python -m rexjaw.cli solve build/qa/e2e/zoom/shot.rjt --animated-focal --out x.rjt`. Output: "solved:
+average 0.155 px, worst 4.758 px, 48 frames, 12.05 s - 1 warning(s), see the report", then only the notes
+(`report.messages`); the warning text ("cannot be trusted ... Do not deliver this camera") is never printed and
+there is no report to see, and the exit code is 0. The Solver panel shows it. A batch user does not get the zoom
+warning that `docs/BETA_NOTES.md` relies on. Fix: print `report.warnings` (for example as "WARNING: ...") before the
+notes.
+
+### Verdict after fix round 2
+
+**NOT APPROVED**
+
+Of the 30 defects (28 from the first pass, N1 from re-test 1, N2 from this one), 24 are fixed (the 22
+from round 1 plus N1 and m7), 3 are accepted as documented beta limits (M3, M9, m9), and 3 are open
+(1 blocker, 2 minors). All gates and the 9 synthetic shots are green and unchanged, N1 is confirmed in real
+Blender and the M3 warning is what I asked for, but the footage-change crash is still there in another form:
+
+| Open | Severity | Owner |
+| --- | --- | --- |
+| B1 footage change while frames load: a load finishing during `cancel_pending()` is left in `_pending` done; showing that frame later recurses to a stack overflow (4 of 9 stress runs) | blocker | shared core (`frame_cache.request` / `cancel_pending`, `main_window._show_frame`) |
+| m6 Points table columns at the default 100 px: Error column off-screen at 320 px, cut at 380 px | minor (partly fixed, acceptable for the beta) | track |
+| N2 CLI `solve` does not print warnings, so batch users miss the zoom warning | minor (new) | pipeline |
+
+Only B1 blocks the beta. With B1 fixed (`test_B1c` passing, its strict xfail removed, and
+`tools/qa_b1_stress.py` surviving 10 of 10 runs), I expect to approve the artist beta; m6 and N2 can
+go into the beta as known minors.
