@@ -16,6 +16,16 @@ from rexjaw.core.track.image import FrameView, ImageRecipe
 
 TRACKED, OCCLUDED, KEYED = "tracked", "occluded", "keyed"
 
+# Jump stop rule: a match that lands much further from the predicted position
+# than the run's recent matches did has usually slipped to a look-alike
+# feature (a neighbouring dot of a regular texture, a feature turning away).
+# The motion of a real feature changes smoothly, so its prediction residual
+# stays near its recent values even on fast or shaky moves.
+JUMP_FACTOR = 5.0       # stop when the residual exceeds this x the recent median ...
+JUMP_MIN_PX = 3.0       # ... and this many pixels
+JUMP_HISTORY = 8        # recent residuals kept
+JUMP_MIN_STEPS = 3      # residuals needed before the rule applies
+
 
 @dataclass
 class Step:
@@ -77,6 +87,7 @@ class PointTracker:
         self.ref_contrast = 1.0
         self.sign = 1.0
         self.hidden_for = 0
+        self.resid: list[float] = []   # recent |match - prediction| (jump rule)
 
     # ------------------------------------------------------------ geometry
 
@@ -147,6 +158,7 @@ class PointTracker:
         covered = self.masks is not None and self.masks.covered(frame, pred[0] + 0.5, pred[1] + 0.5)
         if view is None or covered:
             self.hidden_for += 1
+            self.resid.clear()     # the prediction is blind across a gap
             if self.hidden_for > s.max_occlusion:
                 self.stopped = "hidden too long" if covered else "missing frames"
                 return None
@@ -170,6 +182,15 @@ class PointTracker:
         if not self._inside(c):
             self.stopped = "left the frame"
             return None
+        r = float(math.hypot(*(np.asarray(c) - pred)))
+        if len(self.resid) >= JUMP_MIN_STEPS:
+            limit = max(JUMP_MIN_PX, JUMP_FACTOR * float(np.median(self.resid)))
+            if r > limit:
+                self.stopped = f"jumped {r:.1f} px from the predicted position (limit {limit:.1f} px)"
+                return None
+        self.resid.append(r)
+        if len(self.resid) > JUMP_HISTORY:
+            self.resid.pop(0)
         self.hidden_for = 0
         self.c = c
         self._push(c)
