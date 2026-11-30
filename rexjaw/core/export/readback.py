@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rexjaw.core.export.transforms import Z_TO_Y_UP, compose, euler_to_matrix, matrix_to_euler
+from rexjaw.core.export.transforms import Z_TO_Y_UP, compose, euler_to_matrix
 
 MM_PER_INCH = 25.4
 
@@ -452,6 +452,13 @@ def read(fmt: str, path: str | Path) -> HostScene:
     return {"maya": read_maya, "nuke": read_nuke, "fbx": read_fbx, "blender": read_blender}[fmt](path)
 
 
+def rotation_angle_deg(a, b) -> np.ndarray:
+    """Angle in degrees of the rotation between rotation matrices a and b
+    (..., 3, 3), accurate for small angles: |a - b|_F = 2 sqrt(2) sin(angle / 2)."""
+    d = np.linalg.norm(np.asarray(a, np.float64) - np.asarray(b, np.float64), axis=(-2, -1))
+    return np.degrees(2.0 * np.arcsin(np.clip(d / (2.0 * np.sqrt(2.0)), 0.0, 1.0)))
+
+
 def _norm(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").lower()
 
@@ -459,7 +466,9 @@ def _norm(name: str) -> str:
 def verify(project, fmt: str, path: str | Path, options=None) -> dict:
     """Re-read an exported file and compare it with the scene.
 
-    Returns {"channel_error": max abs difference of tx..rz (scene units / deg),
+    Returns {"channel_error": max of the tx ty tz differences (scene units) and
+    of the rotation angle between the file's and the scene's camera rotations
+    (deg; compared as matrices, so equivalent Euler triples agree),
     "focal_error": mm, "projection_error_px": max over points and frames,
     "frames": n, "points": n}.
     """
@@ -481,11 +490,12 @@ def verify(project, fmt: str, path: str | Path, options=None) -> dict:
         m = hc.matrices[idx].copy()
         m[:, :3, 3] *= k
         t = m[:, :3, 3]
-        r = matrix_to_euler(m[:, :3, :3], cam.node.rotation_order)
         ref = cam.channels.copy()
         ref[:, :3] *= k
-        r = ref[:, 3:] + ((r - ref[:, 3:] + 180.0) % 360.0 - 180.0)
-        ch_err = max(ch_err, float(np.abs(np.concatenate([t, r], 1) - ref).max()))
+        # Rotations are compared as matrices: (rx, ry, rz) and (180-rx, ry+180,
+        # rz+180) (ZXY) are the same orientation, and a host may write either.
+        ch_err = max(ch_err, float(np.abs(t - ref[:, :3]).max()),
+                     float(rotation_angle_deg(m[:, :3, :3], euler_to_matrix(ref[:, 3:], cam.node.rotation_order)).max()))
         foc_err = max(foc_err, float(np.abs(hc.focal[idx] - cam.focal).max()))
         pts = {_norm(n): x for n, x in host.points.items()}   # hosts may sanitise names
         scene_pts = [(g, i, _norm(p.name)) for g in snap.groups for i, p in enumerate(g.points)

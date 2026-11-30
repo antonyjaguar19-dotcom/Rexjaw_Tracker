@@ -42,7 +42,6 @@ print("clear returned")
     assert ok, "FrameCache.clear() deadlocked: a done-callback re-entered the cache lock"
 
 
-@pytest.mark.xfail(strict=True, reason="M1 open")
 def test_M1_solver_panel_accepts_distortion_names_with_spaces(qapp):
     """M1: the Solver panel splits the distortion field on spaces."""
     from rexjaw.core.config import Hotkeys, Prefs
@@ -59,7 +58,6 @@ def test_M1_solver_panel_accepts_distortion_names_with_spaces(qapp):
         win.close()
 
 
-@pytest.mark.xfail(strict=True, reason="M6 open")
 def test_M6_verify_accepts_equivalent_euler_angles(tmp_path):
     """M6: a camera whose ZXY middle angle is past 90 deg exports correctly but
     verify reports a 180 deg channel error."""

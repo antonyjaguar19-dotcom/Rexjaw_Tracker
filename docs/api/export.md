@@ -84,7 +84,9 @@ Write `project` in format `fmt` to `path`.  Returns the files written.
 
 Re-read an exported file and compare it with the scene.
 
-Returns {"channel_error": max abs difference of tx..rz (scene units / deg),
+Returns {"channel_error": max of the tx ty tz differences (scene units) and
+of the rotation angle between the file's and the scene's camera rotations
+(deg; compared as matrices, so equivalent Euler triples agree),
 "focal_error": mm, "projection_error_px": max over points and frames,
 "frames": n, "points": n}.
 

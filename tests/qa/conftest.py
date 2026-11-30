@@ -243,7 +243,6 @@ KNOWN_DEFECTS = {
     "test_action[file.import_footage]": "B1 deadlock when footage changes while plate loads are queued",
     "test_dock_controls[dock.footage]": "B1 (Browse... hangs the app)",
     "test_hotkeys_reach_their_action": "M12 Alt+L/R/T/F/P clash with menu mnemonics",
-    "test_dock_controls[dock.solve]": "m10 'Solve only' with text raises in the Solve slot",
     "test_dock_controls[dock.track_settings]": "m14 undo leaves empty tracking containers in Project.extra",
     "test_dock_controls[dock.track_points]": "m14 undo leaves empty tracking containers in Project.extra",
     "test_open_malformed_project_is_reported[[]": "m11 malformed project raises instead of reporting",
