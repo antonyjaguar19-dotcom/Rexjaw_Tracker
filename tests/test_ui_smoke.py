@@ -74,6 +74,7 @@ def test_footage_panel_sets_camera_and_shows_frames(app, tmp_path):
     win.set_active_camera(cam.id)
     win.footage._set_footage(str(tmp_path / "sh.0012.exr"))
     assert (cam.first_frame, cam.last_frame) == (11, 14)
+    assert (cam.width, cam.height) == (16, 8)
     assert cam.footage.endswith("sh.####.exr")
     assert cam.input_colorspace == "Linear Rec.709 (sRGB)"
     assert (win.playback.first, win.playback.last) == (11, 14)

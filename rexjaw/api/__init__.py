@@ -201,6 +201,13 @@ class Session:
         ]
         if colorspace:
             edits.append((camera_id, "input_colorspace", colorspace))
+        try:
+            from rexjaw.core import image_io
+
+            info = image_io.probe(seq.path(seq.first))
+            edits += [(camera_id, "width", info.width), (camera_id, "height", info.height)]
+        except OSError:
+            pass  # unreadable first frame: size stays as it was
         self.set_attrs(edits, label="Set footage")
         return seq
 
