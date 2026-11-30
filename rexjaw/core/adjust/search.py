@@ -1,0 +1,484 @@
+"""Parameter adjustment: search camera / lens values for the lowest solve error.
+
+Every trial sets the parameter values on a copy of the project, runs a full
+solve (``rexjaw.core.solve.solve`` with ``refine`` on by default) and records
+``report.average_px``. Trials run in a process pool on all CPU cores, can be
+cancelled at any time and never touch the caller's project.
+
+Modes
+-----
+``brute``    every combination of each parameter's ``steps`` values between
+             min and max.
+``adaptive`` the same grid first (keep it coarse), then ``rounds`` grids of
+             FINE_STEPS values per parameter centred on the best value, each
+             spanning +- one step of the previous grid.
+``straight`` one solve from the start values with the solver itself solving
+             the ticked parameters (focal, distortion, lens centre, rolling
+             shutter; a filmback cannot be solved and stays at its start).
+
+After brute / adaptive, ``polish`` runs a shrinking stencil search around the
+best trial (spacing halved every iteration), so the answer is not limited to
+the grid spacing.
+
+Applying a trial = ``commands(project, trial)``: the parameter values plus that
+trial's solve commands, for one ``session.batch`` (one undo step).
+"""
+from __future__ import annotations
+
+import itertools
+import math
+import os
+import pickle
+import time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import numpy as np
+
+from rexjaw.core.adjust import params as P
+from rexjaw.core.commands import Command, Macro
+
+MODES = ("brute", "adaptive", "straight")
+FINE_STEPS = 5          # adaptive: values per parameter in each fine round
+MODE_LABELS = {"brute": "Brute force (grid)", "adaptive": "Adaptive (coarse, then fine)",
+               "straight": "Straight solve from start values"}
+
+
+@dataclass
+class ParamRange:
+    key: str
+    start: float
+    minimum: float
+    maximum: float
+    steps: int = 11
+    enabled: bool = True
+
+    def grid(self) -> np.ndarray:
+        if self.steps <= 1 or self.maximum <= self.minimum:
+            return np.array([float(self.start)])
+        return np.linspace(self.minimum, self.maximum, int(self.steps))
+
+
+@dataclass
+class AdjustSettings:
+    params: list[ParamRange]
+    mode: str = "brute"
+    rounds: int = 2                   # adaptive: fine grids after the first
+    polish: bool = True
+    polish_iterations: int = 12      # local-search iterations after the grid (stops early)
+    workers: int = 0                  # 0 = all cores, 1 = in this process
+    refine: bool = True               # each trial refines the current solve
+    solve: dict = field(default_factory=dict)   # other SolveOptions fields (cameras, frame_range, ...)
+    keep_commands_mb: float = 256.0   # beyond this, the worst trials' commands are re-solved on demand
+    max_trials: int = 20000
+
+    def active(self) -> list[ParamRange]:
+        return [p for p in self.params if p.enabled]
+
+
+@dataclass
+class Trial:
+    index: int
+    values: dict[str, float]
+    stage: str = "grid"
+    error: float = math.inf
+    ok: bool = False
+    message: str = ""
+    seconds: float = 0.0
+    solved_values: dict[str, float] = field(default_factory=dict)  # after the solve (straight mode)
+    commands_blob: bytes | None = None
+
+    @property
+    def shown_values(self) -> dict[str, float]:
+        return self.solved_values or self.values
+
+
+@dataclass
+class AdjustResult:
+    settings: AdjustSettings
+    trials: list[Trial] = field(default_factory=list)
+    cancelled: bool = False
+    seconds: float = 0.0
+    messages: list[str] = field(default_factory=list)
+
+    @property
+    def keys(self) -> list[str]:
+        return [p.key for p in self.settings.active()]
+
+    @property
+    def best(self) -> Trial | None:
+        ok = [t for t in self.trials if t.ok]
+        return min(ok, key=lambda t: t.error) if ok else None
+
+    def ranked(self) -> list[Trial]:
+        return sorted(self.trials, key=lambda t: (not t.ok, t.error))
+
+    def uncertainty(self, key: str, tolerance: float = 0.05) -> tuple[float, float]:
+        """Range of a parameter's values over the trials within `tolerance`
+        (5 %) of the best error."""
+        b = self.best
+        if b is None:
+            return (math.nan, math.nan)
+        lim = b.error * (1.0 + tolerance) + 1e-12
+        v = [t.shown_values[key] for t in self.trials if t.ok and t.error <= lim and key in t.shown_values]
+        return (min(v), max(v))
+
+    def series(self, key: str) -> tuple[np.ndarray, np.ndarray]:
+        """(values, lowest error at each value) of one parameter, sorted by value."""
+        best: dict[float, float] = {}
+        for t in self.trials:
+            if t.ok and key in t.shown_values:
+                v = round(float(t.shown_values[key]), 9)
+                best[v] = min(best.get(v, math.inf), t.error)
+        xs = np.array(sorted(best))
+        return xs, np.array([best[x] for x in xs])
+
+    def commands(self, project, trial: Trial) -> list[Command]:
+        """Parameter values + the trial's solve commands, for one undo step."""
+        cmds = P.value_commands(project, trial.values)
+        if trial.commands_blob is None:  # dropped to save memory: solve it again
+            again = run_trial(_copy(project), trial.index, trial.values, trial.stage,
+                              _trial_options(self.settings, trial.stage), True)
+            if not again["ok"]:
+                raise RuntimeError(f"re-solving trial {trial.index} failed: {again['message']}")
+            trial.commands_blob = again["commands"]
+        return cmds + pickle.loads(trial.commands_blob)
+
+
+def _copy(project):
+    return pickle.loads(pickle.dumps(project, protocol=pickle.HIGHEST_PROTOCOL))
+
+
+# --------------------------------------------------------------------- trial
+
+def _adjusted_flags(settings: AdjustSettings) -> dict[str, Any]:
+    keys = [p.key for p in settings.active()]
+    fields = [P.split_key(k)[1] for k in keys]
+    return {
+        "focal": any(f == "focal_mm" for f in fields),
+        "dist": [f[5:] for f in fields if f.startswith("dist:")],
+        "center": any(f in ("center_x", "center_y") for f in fields),
+        "rs": any(f == "rs_readout" for f in fields),
+    }
+
+
+def _trial_options(settings: AdjustSettings, stage: str) -> dict[str, Any]:
+    """SolveOptions keyword arguments of one trial."""
+    o = dict(settings.solve)
+    o["refine"] = bool(settings.refine)
+    a = _adjusted_flags(settings)
+    dist = list(o.get("solve_distortion", []))
+    if stage == "straight":
+        o["solve_focal"] = o.get("solve_focal", False) or a["focal"]
+        o["solve_distortion"] = list(dict.fromkeys(dist + a["dist"]))
+        o["solve_lens_center"] = o.get("solve_lens_center", False) or a["center"]
+        o["solve_rolling_shutter"] = o.get("solve_rolling_shutter", False) or a["rs"]
+    else:  # a searched value must stay where the search put it
+        if a["focal"]:
+            o["solve_focal"] = False
+            o["animated_focal"] = False
+        o["solve_distortion"] = [d for d in dist if d not in a["dist"]]
+        if a["center"]:
+            o["solve_lens_center"] = False
+        if a["rs"]:
+            o["solve_rolling_shutter"] = False
+    return o
+
+
+def run_trial(project, index: int, values: dict[str, float], stage: str, options: dict[str, Any],
+              keep_commands: bool = True, cancel: Callable[[], bool] | None = None) -> dict:
+    """One trial on `project` (a throw-away copy): set values, solve, measure."""
+    from rexjaw.core.adjust.backend import load_solver, make_options
+
+    t0 = time.perf_counter()
+    out = {"index": index, "values": dict(values), "stage": stage, "error": math.inf, "ok": False,
+           "message": "", "seconds": 0.0, "solved": {}, "commands": None}
+    try:
+        mod = load_solver()
+        P.apply_values(project, values)
+        res = mod.solve(project, make_options(mod, **options), cancel=cancel)
+        err = float(res.report.average_px)
+        cmds = res.commands()
+        if keep_commands:
+            out["commands"] = pickle.dumps(cmds, protocol=pickle.HIGHEST_PROTOCOL)
+        try:
+            Macro("trial", cmds).do(project)
+            out["solved"] = {k: P.get_value(project, k) for k in values}
+        except Exception:
+            out["solved"] = dict(values)
+        out["error"] = err if math.isfinite(err) else math.inf
+        out["ok"] = math.isfinite(err)
+        if not out["ok"]:
+            out["message"] = "; ".join(res.report.messages) or "no error measured"
+    except Exception as exc:
+        out["message"] = f"{type(exc).__name__}: {exc}"
+    out["seconds"] = time.perf_counter() - t0
+    return out
+
+
+# -------------------------------------------------------------------- search
+
+class _Runner:
+    def __init__(self, project, settings: AdjustSettings, progress, cancel):
+        self.settings = settings
+        self.progress = progress
+        self.cancel = cancel or (lambda: False)
+        self.result = AdjustResult(settings)
+        self.blob = pickle.dumps(project, protocol=pickle.HIGHEST_PROTOCOL)
+        self.project = project
+        self.total = 0
+        self.kept_bytes = 0
+        self.pool: ProcessPoolExecutor | None = None
+        self.event = None
+
+    # ---------------------------------------------------------------- pool
+    def _workers(self, n_jobs: int) -> int:
+        w = self.settings.workers or (os.cpu_count() or 1)
+        return max(1, min(int(w), max(1, n_jobs)))
+
+    def _start_pool(self, n_jobs: int) -> None:
+        if self._workers(n_jobs) <= 1 or self.pool is not None:
+            return
+        import multiprocessing as mp
+
+        ctx = mp.get_context("spawn")
+        self.event = ctx.Event()
+        from rexjaw.core.adjust import _worker
+
+        self.pool = ProcessPoolExecutor(self._workers(n_jobs), mp_context=ctx, initializer=_worker.init,
+                                        initargs=(self.blob, self.event))
+
+    def close(self) -> None:
+        if self.pool is not None:
+            if self.result.cancelled and self.event is not None:
+                self.event.set()
+            self.pool.shutdown(wait=not self.result.cancelled, cancel_futures=True)
+            self.pool = None
+
+    # ---------------------------------------------------------------- jobs
+    def run_jobs(self, value_sets: list[dict[str, float]], stage: str) -> list[Trial]:
+        if self.result.cancelled or not value_sets:
+            return []
+        opts = _trial_options(self.settings, stage)
+        base = len(self.result.trials)
+        jobs = [(base + i, v, stage, opts, True) for i, v in enumerate(value_sets)]
+        self.total = max(self.total, base + len(jobs))
+        self._start_pool(len(jobs))
+        done: list[Trial] = []
+        if self.pool is None:
+            for job in jobs:
+                if self.cancel():
+                    self.result.cancelled = True
+                    break
+                done.append(self._record(run_trial(_copy(self.project), *job, cancel=self.cancel)))
+            return done
+        from rexjaw.core.adjust import _worker
+
+        pending = {self.pool.submit(_worker.run, j) for j in jobs}
+        while pending:
+            finished, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+            for f in finished:
+                try:
+                    done.append(self._record(f.result()))
+                except Exception as exc:  # a crashed worker process
+                    self.result.messages.append(f"trial lost: {exc}")
+            if self.cancel():
+                self.result.cancelled = True
+                self.event.set()
+                for f in pending:
+                    f.cancel()
+                break
+        return done
+
+    def _record(self, d: dict) -> Trial:
+        t = Trial(d["index"], d["values"], d["stage"], d["error"], d["ok"], d["message"], d["seconds"],
+                  d["solved"], d["commands"])
+        if t.stage != "straight":
+            t.solved_values = {}
+        self.result.trials.append(t)
+        if t.commands_blob is not None:
+            self.kept_bytes += len(t.commands_blob)
+            self._trim()
+        if self.progress is not None:
+            self.progress(len(self.result.trials), self.total, t, self.result.best)
+        return t
+
+    def _trim(self) -> None:
+        budget = self.settings.keep_commands_mb * 1e6
+        if self.kept_bytes <= budget:
+            return
+        best = self.result.best
+        for t in sorted(self.result.trials, key=lambda t: -t.error if t.ok else -math.inf):
+            if self.kept_bytes <= budget * 0.8:
+                break
+            if t is best or t.commands_blob is None:
+                continue
+            self.kept_bytes -= len(t.commands_blob)
+            t.commands_blob = None
+
+    # -------------------------------------------------------------- stages
+    def run(self) -> AdjustResult:
+        t0 = time.perf_counter()
+        s = self.settings
+        act = s.active()
+        try:
+            if s.mode not in MODES:
+                raise ValueError(f"mode must be one of {MODES}")
+            if not act:
+                raise ValueError("tick at least one parameter")
+            if s.mode == "straight":
+                if any(P.split_key(p.key)[1].startswith("filmback") for p in act):
+                    self.result.messages.append("a filmback cannot be solved; it stays at its start value")
+                self.run_jobs([{p.key: p.start for p in act}], "straight")
+            else:
+                ranges = [(p.minimum, p.maximum, max(1, int(p.steps))) for p in act]
+                n = int(np.prod([r[2] for r in ranges]))
+                rounds = 1 + (max(0, s.rounds) if s.mode == "adaptive" else 0)
+                n_fine = FINE_STEPS ** len(act) * (rounds - 1)
+                if n + n_fine > s.max_trials:
+                    raise ValueError(f"{n + n_fine} trials is more than the limit of {s.max_trials}")
+                self.total = n + n_fine + (s.polish_iterations * (1 + 2 * len(act))
+                                           if s.polish else 0)
+                steps = {}
+                for r in range(rounds):
+                    grids = [np.linspace(lo, hi, k) if k > 1 and hi > lo else np.array([p.start])
+                             for (lo, hi, k), p in zip(ranges, act)]
+                    steps = {p.key: (g[1] - g[0]) if len(g) > 1 else 0.0 for p, g in zip(act, grids)}
+                    sets = [dict(zip([p.key for p in act], map(float, combo)))
+                            for combo in itertools.product(*grids)]
+                    self.run_jobs(_unseen(sets, self.result.trials), "grid" if r == 0 else f"fine {r}")
+                    best = self.result.best
+                    if best is None or self.result.cancelled:
+                        break
+                    ranges = [(max(p.minimum, best.values[p.key] - steps[p.key]),
+                               min(p.maximum, best.values[p.key] + steps[p.key]), FINE_STEPS)
+                              if steps[p.key] > 0 else (lo, hi, k)
+                              for p, (lo, hi, k) in zip(act, ranges)]
+                if s.polish:
+                    self._polish(act, steps)
+        except Exception as exc:
+            self.result.messages.append(str(exc))
+            if isinstance(exc, ValueError):
+                raise
+        finally:
+            self.close()
+            self.result.seconds = time.perf_counter() - t0
+        return self.result
+
+    def _polish(self, act: list[ParamRange], steps: dict[str, float]) -> None:
+        """Local search around the best trial after the grid.
+
+        Every iteration fits a quadratic to error^2 over the trials nearest
+        the best (in grid steps) and tries, in parallel, its minimum plus two
+        points along each principal axis of the fit, spaced where error^2
+        should rise by 5 %. A narrow diagonal valley (focal against
+        distortion) is then searched along its floor instead of across its
+        walls. Without a usable fit it falls back to a +- h stencil on each
+        axis with h halved each time nothing better turns up."""
+        keys = [p.key for p in act if steps.get(p.key, 0) > 0]
+        if not keys:
+            return
+        lim = {p.key: (p.minimum, p.maximum) for p in act}
+        sc = np.array([steps[k] for k in keys])
+        d = len(keys)
+        h = 0.5
+        stalled = 0
+        for _ in range(max(0, self.settings.polish_iterations)):
+            best = self.result.best
+            if best is None or self.result.cancelled:
+                return
+            b0 = np.array([best.values[k] for k in keys])
+            fit = local_quadratic([t for t in self.result.trials if t.ok], keys, best, sc)
+            pts = []
+            if fit is not None:
+                xmin, lam, vec = fit
+                pts.append(xmin)
+                rise = 0.05 * best.error ** 2
+                for li, v in zip(lam, vec.T):
+                    r = float(np.clip(np.sqrt(2 * rise / li), 1e-5, 2.0))
+                    pts += [r * v, -r * v]
+            else:
+                for i in range(d):
+                    for sgn in (-1.0, 1.0):
+                        e = np.zeros(d)
+                        e[i] = sgn * h
+                        pts.append(e)
+            sets = []
+            for x in pts:
+                v = dict(best.values)
+                for k, val in zip(keys, b0 + np.asarray(x) * sc):
+                    v[k] = float(np.clip(val, *lim[k]))
+                sets.append(v)
+            sets = _unseen(sets, self.result.trials, tol=1e-7, steps=dict(zip(keys, sc)))
+            if not sets:
+                return
+            before = best.error
+            self.run_jobs(sets, "refined")
+            after = self.result.best
+            if after is None or after.error >= before * (1 - 1e-5):
+                h /= 2.0
+            if after is not None and after.error >= before * (1 - 1e-4):
+                stalled += 1
+                if stalled >= 2:
+                    return
+            else:
+                stalled = 0
+
+
+def _unseen(sets, trials, tol: float = 1e-9, steps: dict | None = None):
+    """The value sets no trial has run yet (within tol, in grid steps when given)."""
+    def scale(k, x):
+        return steps[k] if steps and steps.get(k) else max(1.0, abs(x))
+
+    return [v for v in sets
+            if not any(all(k in t.values and abs(t.values[k] - x) <= tol * scale(k, x) for k, x in v.items())
+                       for t in trials)]
+
+
+def local_quadratic(trials: list[Trial], keys: list[str], best: Trial, scale: np.ndarray):
+    """Quadratic fit of error^2 over the trials nearest the best, in units of
+    `scale`. Returns (offset of the fitted minimum from the best (clamped to 2
+    units), Hessian eigenvalues, eigenvectors) or None when the fit is not a
+    bowl."""
+    d = len(keys)
+    pairs = [(i, j) for i in range(d) for j in range(i, d)]
+    ncoef = 1 + d + len(pairs)
+    b0 = np.array([best.values[k] for k in keys])
+    X = np.array([[t.values[k] for k in keys] for t in trials], float)
+    X = (X - b0) / scale
+    y = np.array([t.error ** 2 for t in trials])
+    dist = np.abs(X).max(1)
+    near = np.argsort(dist)[:max(2 * ncoef, 3 ** min(d, 3))]
+    near = near[dist[near] <= 2.01]
+    if len(near) < ncoef + 1:
+        return None
+    X, y = X[near], y[near]
+    A = np.column_stack([np.ones(len(X))] + [X[:, i] for i in range(d)] +
+                        [X[:, i] * X[:, j] for i, j in pairs])
+    c, *_ = np.linalg.lstsq(A, y, rcond=None)
+    g = c[1:1 + d]
+    H = np.zeros((d, d))
+    for (i, j), v in zip(pairs, c[1 + d:]):
+        if i == j:
+            H[i, i] = 2 * v
+        else:
+            H[i, j] = H[j, i] = v
+    lam, vec = np.linalg.eigh(H)
+    if not np.all(lam > 1e-15):
+        return None
+    xmin = np.clip(np.linalg.solve(H, -g), -2.0, 2.0)
+    return xmin, lam, vec
+
+
+def run_adjustment(project, settings: AdjustSettings, progress: Callable | None = None,
+                   cancel: Callable[[], bool] | None = None) -> AdjustResult:
+    """Run a search. `progress(done, total, trial, best)` is called from the
+    calling thread after every trial. The project is only read."""
+    return _Runner(project, settings, progress, cancel).run()
+
+
+def default_ranges(project, camera_ids=None) -> list[ParamRange]:
+    """A ParamRange (off) for every adjustable parameter, at its current value."""
+    return [ParamRange(d.key, d.current, d.default_min, d.default_max, 11, False)
+            for d in P.list_parameters(project, camera_ids)]

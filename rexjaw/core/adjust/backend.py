@@ -1,9 +1,10 @@
 """Finds the solver at run time.
 
-The real solver lives in ``rexjaw.core.solve`` (solver team). Until it is
-present, the UI shows a friendly message instead of failing. Tests point the
-backend at the test double with ``set_solver_module``. The environment variable
-``REXJAW_SOLVER_MODULE`` does the same for manual testing.
+The solver lives in ``rexjaw.core.solve`` (solver team). If it cannot be
+imported (a broken build), the UI shows a friendly message instead of failing.
+``set_solver_module`` / ``$REXJAW_SOLVER_MODULE`` select another module with
+the same API (only for experiments; worker processes see the environment
+variable, not ``set_solver_module``).
 """
 from __future__ import annotations
 

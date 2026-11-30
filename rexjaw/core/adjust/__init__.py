@@ -8,9 +8,7 @@ Owned by the rigging and solve-tools engineer.
                   full solve on a copy of the project, run in a process pool.
 - ``backend``   : finds the solver (``rexjaw.core.solve``) at run time.
 - ``rotations`` : Euler angles and orientation-from-points for the pivot editor.
-- ``_fake_solver`` / ``_synthetic`` : test double and synthetic shots, used by
-                  the tests until the real solver lands. Never used by the app
-                  unless ``REXJAW_SOLVER_MODULE`` points at it.
+- ``_worker``    : the process-pool side (one maths thread per process).
 
 Nothing here imports Qt. Importing this package stays light (no NumPy), so
 worker processes can limit maths threads before NumPy loads.

@@ -59,22 +59,30 @@ def split_key(key: str) -> tuple[str, str]:
     return node_id, fld
 
 
-def _dist_names(lens: Lens) -> list[tuple[str, str, float, float]]:
-    """(name, label, min, max) of the lens model's parameters, then any extra
-    values already stored on the lens (a model the build does not know yet)."""
-    out: list[tuple[str, str, float, float]] = []
+def _dist_names(lens: Lens) -> list[tuple[str, str, float, float, float]]:
+    """(name, label, default, min, max) of the lens model's parameters, then
+    any extra values already stored on the lens (a model the build does not
+    know)."""
+    out: list[tuple[str, str, float, float, float]] = []
     try:
         from rexjaw.core.lens import get_model
 
         for p in get_model(lens.model).params:
-            out.append((p.name, p.label, p.minimum, p.maximum))
+            out.append((p.name, p.label, p.default, p.minimum, p.maximum))
     except Exception:  # pragma: no cover - lens package broken
         pass
     known = {n for n, *_ in out}
     for name in lens.distortion:
         if name not in known:
-            out.append((name, name, -10.0, 10.0))
+            out.append((name, name, 0.0, -10.0, 10.0))
     return out
+
+
+def dist_default(lens: Lens, name: str) -> float:
+    for n, _label, default, _lo, _hi in _dist_names(lens):
+        if n == name:
+            return float(default)
+    return 0.0
 
 
 def list_parameters(project: Project, camera_ids: Iterable[str] | None = None) -> list[ParamDef]:
@@ -100,8 +108,8 @@ def list_parameters(project: Project, camera_ids: Iterable[str] | None = None) -
         out.append(ParamDef(f"{lens.id}:focal_mm", lens.id, "focal_mm", f"{lens.name} focal length", "mm",
                             f, max(0.1, round(f * 0.5, 3)), round(f * 1.5, 3), anim_focal,
                             "animated focal: adjust the curve instead" if anim_focal else ""))
-        for name, label, lo, hi in _dist_names(lens):
-            cur = float(lens.distortion.get(name, 0.0))
+        for name, label, default, lo, hi in _dist_names(lens):
+            cur = float(lens.distortion.get(name, default))
             anim = f"dist:{name}" in lens.curves and len(lens.curves[f"dist:{name}"]) > 0
             out.append(ParamDef(f"{lens.id}:dist:{name}", lens.id, f"dist:{name}", f"{lens.name} {label}", "",
                                 cur, max(lo, cur - 0.2), min(hi, cur + 0.2), anim,
@@ -129,7 +137,7 @@ def get_value(project: Project, key: str) -> float:
     if fld == "focal_mm":
         return float(node.focal_mm)
     if fld.startswith("dist:"):
-        return float(node.distortion.get(fld[5:], 0.0))
+        return float(node.distortion.get(fld[5:], dist_default(node, fld[5:])))
     if fld == "center_x":
         return float(node.center_offset[0])
     if fld == "center_y":
