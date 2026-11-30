@@ -97,9 +97,16 @@ def solve(project, options: SolveOptions | None = None, progress=None, cancel=No
 
     opts = options or SolveOptions()
     opts.validate()
+    notes = []
+    if opts.animated_focal and not opts.solve_focal:
+        # an animated focal is a solved focal: never ignore the zoom tick silently
+        opts = copy.copy(opts)
+        opts.solve_focal = True
+        notes.append("animated focal (zoom) implies solving the focal length; focal solved per frame")
     t0 = time.perf_counter()
     out = run(project, opts, progress, cancel)
     report, cmds = _results(project, out)
+    report.messages[:0] = notes
     report.seconds = time.perf_counter() - t0
     if progress is not None:
         progress(1.0, report.summary())

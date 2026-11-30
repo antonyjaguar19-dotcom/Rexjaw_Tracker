@@ -125,6 +125,9 @@ class SolverPanel(QWidget):
         for w in (self.c_focal, self.c_zoom, self.c_center, self.c_rs, self.c_stereo, self.c_points, self.dist):
             bl.addWidget(w)
         lay.addWidget(box)
+        # an animated focal is a solved focal (the solver implies it too)
+        self.c_zoom.toggled.connect(lambda on: on and self.c_focal.setChecked(True))
+        self.c_focal.toggled.connect(lambda on: on or self.c_zoom.setChecked(False))
 
         form2 = QFormLayout()
         self.loss = QComboBox()
