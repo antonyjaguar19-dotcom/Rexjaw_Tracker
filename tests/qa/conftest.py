@@ -174,6 +174,10 @@ class Env:
 @pytest.fixture(scope="module")
 def env(qapp, qa_data, tmp_path_factory, request):
     work = tmp_path_factory.mktemp("qa_work")
+    # The sweep saves hotkeys, layouts, prefs and recent files: keep them in a config
+    # folder of its own so later test modules see the defaults again.
+    old_cfg = os.environ.get("REXJAW_CONFIG_DIR")
+    os.environ["REXJAW_CONFIG_DIR"] = str(tmp_path_factory.mktemp("qa_config"))
     trap = H.ErrorTrap(H.OFFSCREEN_IGNORE).install()
     dialogs = H.Dialogs(work)
     d = qa_data
@@ -195,6 +199,19 @@ def env(qapp, qa_data, tmp_path_factory, request):
     e.reset()
     yield e
     e.wait_idle()
+    # Leave no keyboard modifier behind: the sweep's Ctrl/Shift/Alt drags and shortcuts
+    # set QGuiApplication.keyboardModifiers(), which item views use for later selections.
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    try:
+        for k in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt):
+            QTest.keyRelease(win, k)
+        QTest.mouseMove(win, QPoint(5, 5))
+        QTest.mouseClick(win.statusBar(), Qt.LeftButton, Qt.NoModifier, QPoint(2, 2))
+        H.settle()
+    except RuntimeError:
+        pass
     driver.report.write(REPORT_DIR / f"{request.module.__name__.split('.')[-1]}.json")
     print("\n" + driver.report.summary())
     try:
@@ -204,6 +221,10 @@ def env(qapp, qa_data, tmp_path_factory, request):
         pass
     dialogs.uninstall()
     trap.uninstall()
+    if old_cfg is None:
+        os.environ.pop("REXJAW_CONFIG_DIR", None)
+    else:
+        os.environ["REXJAW_CONFIG_DIR"] = old_cfg
 
 
 def driver_for_dialog(e: Env) -> H.Driver:
@@ -240,6 +261,11 @@ KNOWN_DEFECTS = {
 
 
 def pytest_collection_modifyitems(config, items):
+    # QA checks run after the product tests (they drive whole windows for minutes)
+    qa = [i for i in items if "tests/qa/" in i.nodeid.replace("\\", "/")]
+    if qa and len(qa) < len(items):
+        rest = [i for i in items if i not in qa]
+        items[:] = rest + qa
     for item in items:
         for key, reason in KNOWN_DEFECTS.items():
             if key in item.nodeid:

@@ -35,7 +35,8 @@ Counts: **1 blocker, 12 majors, 15 minors** (28 defects).
 
 | Check | Result |
 | --- | --- |
-| `pytest -q` (product tests, without tests/qa) | **241 passed, 5 skipped** (194 s). Skips: host-application checks (Maya / Nuke / Blender not installed) |
+| `pytest -q` on main merged, before adding QA tests | **241 passed, 5 skipped** (194 s). The 5 skips are `tests/test_phase10_dcc.py` (needs `REXJAW_DCC_TESTS=1` and Maya / Blender / Nuke) |
+| `pytest -q` with `tests/qa` (QA tests run last, in their own config folder) | **403 passed, 5 skipped, 19 xfailed** (399 s); the 19 xfails are the known-defect checks (16 sweep, 3 regression reproductions) |
 | `tools/lens_gate_report.py` | Gate 1 round trip max **2.4e-10 px** (all models, numpy and native); Gate 2 chart **0.069 px RMS**, 0.220 px max, focal **20.0008 mm** (truth 20), lens vs truth 0.140 px max; Gate 3 STMap max **0.0003 px**. PASS |
 | `tools/track_gate_report.py` | similarity max **0.0503 px**, rms 0.0181; affine boxes at 30 deg max 0.0442 px; translation only max 0.340 px; gate 2: 40 points x 200 frames max **0.0634 px**, 0.42 ms per point-frame. PASS |
 | `tools/solve_gates.py` | free move **0.235 px**, focal 40.016 mm (0.04 %); nodal 0.229 px, focal 30.000; zoom 0.241 px, focal mean 0.022 % / max 0.191 %; rolling shutter 0.236 px, readout **0.6045** (truth 0.6); hinge max **0.035 deg** (noise 0.1); 3 cameras Main 0.242 / W1 0.242 / W2 0.239 px; mocap mean 0.031 cm, max 0.088 cm. PASS |
