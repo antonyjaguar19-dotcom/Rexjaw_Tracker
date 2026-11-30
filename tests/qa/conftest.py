@@ -240,15 +240,9 @@ def driver_for_dialog(e: Env) -> H.Driver:
 # These checks fail on main because of open defects; they are xfail so `pytest -q`
 # stays usable for the other teams. Remove an entry when its defect is fixed.
 KNOWN_DEFECTS = {
-    "test_action[file.import_footage]": "B1 deadlock when footage changes while plate loads are queued",
-    "test_dock_controls[dock.footage]": "B1 (Browse... hangs the app)",
-    "test_open_malformed_project_is_reported[[]": "m11 malformed project raises instead of reporting",
-    "null project]": "m11 malformed project raises instead of reporting",
-    "wrong type]": "m11 malformed project raises instead of reporting",
-    "test_hotkey_editor_import_bad_file": "m12 hotkey import of a broken file raises",
-    "test_hotkey_editor_conflict_is_not_accepted_silently": "m12 hotkey editor accepts a clash",
-    "test_window_fits_1080p": "m6 minimum window width above 1920 px (offscreen metrics)",
-    "test_frame_box_shows_clamped_frame": "m13 frame box keeps an out-of-range value",
+    "test_action[file.import_footage]": "B1 (re-test): footage change while loads are queued crashes (stack overflow)",
+    "test_dock_controls[dock.footage]": "B1 (re-test): Browse... not run, crashes the app",
+    "test_window_fits_1080p": "m6: minimum window width 2045 px (offscreen metrics)",
     # harness: state-dependent inside the full module, pass alone (see QA_REPORT section 2)
     "test_attribute_editor_every_kind": "harness: pokes attribute widgets of the previous selection",
     "test_viewport_navigation": "harness: input ignored after earlier checks in the module; passes alone",

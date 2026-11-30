@@ -78,3 +78,36 @@ def test_M6_verify_accepts_equivalent_euler_angles(tmp_path):
     v = verify(s.project, "maya", res.files[0], ExportOptions())
     assert v["projection_error_px"] < 1e-3
     assert v["channel_error"] < 1e-4, v
+
+
+@pytest.mark.xfail(strict=True, reason="B1 still open after fix round 1: cancel now recurses (stack overflow)")
+def test_B1b_cancel_does_not_hand_back_the_cancelled_future():
+    """B1 (re-test): cancel_pending() now cancels outside the lock, but the cancelled
+    future stays in _pending until after Future.cancel() has run the callbacks. The
+    main window's callback re-requests the frame, gets the same (already done)
+    future, add_done_callback() runs at once, and so on: File > Import Footage
+    crashes with a stack overflow."""
+    code = """
+import threading
+from rexjaw.core.frame_cache import FrameCache
+gate = threading.Event()
+def slow_loader(key):
+    gate.wait(5)
+    return None
+cache = FrameCache(slow_loader, 1 << 20, workers=1)
+calls = [0]
+def cb(f, k):
+    calls[0] += 1
+    if calls[0] > 200:
+        return
+    if cache.get(k) is None:                       # what MainWindow._show_frame does
+        cache.request(k).add_done_callback(lambda f2, k=k: cb(f2, k))
+for k in range(4):
+    cache.request(k).add_done_callback(lambda f, k=k: cb(f, k))
+cache.clear()
+gate.set()
+print("calls", calls[0])
+"""
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
+    n = int(r.stdout.split()[-1]) if "calls" in r.stdout else 10 ** 6
+    assert n < 20, f"done-callbacks ran {n} times: a cancelled future is handed back by request()"

@@ -44,8 +44,8 @@ def _run_and_sweep_new_windows(env, before: set) -> list:
 # Controls that hang the application (they cannot be run without killing the
 # sweep); each is reported as a failure that names its defect.
 HANGS = {
-    "file.import_footage": "B1: changing footage while plate loads are queued deadlocks the UI thread "
-                           "(FrameCache.cancel_pending runs Future callbacks under its lock)",
+    "file.import_footage": "B1 (re-test): footage change while loads are queued crashes the app "
+                           "(stack overflow: request() hands back the cancelled future)",
 }
 HANG_BUTTONS = {"dock.footage": ("Browse...",)}
 
@@ -279,7 +279,7 @@ def test_dock_controls(env, dock_name):
     if shiboken6.isValid(root):
         n += H.sweep_widget_tree(env.driver, root, f"dock {dock_name} (pass 2)", skip=skip, limit=100)
     for label in hang:
-        env.driver.report.add(H.Check(f"dock {dock_name}", label, "fail", "not run, hangs the app: " + HANGS["file.import_footage"]))
+        env.driver.report.add(H.Check(f"dock {dock_name}", label, "fail", "not run, hangs the app"))
     env.wait_idle()
     if n == 0 and shiboken6.isValid(root):
         # custom-painted panels (timeline, pattern zoom, track strip): mouse gestures
@@ -607,10 +607,14 @@ def test_hotkey_editor_conflict_is_not_accepted_silently(env):
     env.reset()
     win = env.win
 
+    state = {}
+
     def handler(dlg):
         dlg.edits["view.fit"].setKeySequence(QKeySequence("Ctrl+Alt+8"))
         dlg.edits["view.one_to_one"].setKeySequence(QKeySequence("Ctrl+Alt+8"))
-        return 1
+        dlg.accept()                 # the dialog's own OK handling (may refuse)
+        state["accepted"] = dlg.result() == 1
+        return dlg.result()
 
     env.dialogs.dialog_handlers["HotkeyEditor"] = handler
     try:
@@ -628,6 +632,8 @@ def test_hotkey_editor_conflict_is_not_accepted_silently(env):
         win.reg.hotkeys.reset()
         win.reg.hotkeys.save()
         win.reg.apply_all()
+    if not state.get("accepted"):
+        return                       # refused on OK: fine
     assert not dead, "the hotkey editor accepted a clashing shortcut and now neither action fires"
 
 
