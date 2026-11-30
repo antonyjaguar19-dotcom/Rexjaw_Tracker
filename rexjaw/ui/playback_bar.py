@@ -75,6 +75,8 @@ class PlaybackBar(QWidget):
         for b in (self.in_box, self.out_box):
             b.setRange(-10_000_000, 10_000_000)
             b.setKeyboardTracking(False)
+            # the +-10,000,000 range alone asks for twice the width a frame needs (QA m6)
+            b.setMinimumWidth(72)
         self.in_box.valueChanged.connect(lambda v: ctrl.set_range(v, max(v, ctrl.last)))
         self.out_box.valueChanged.connect(lambda v: ctrl.set_range(min(v, ctrl.first), v))
 

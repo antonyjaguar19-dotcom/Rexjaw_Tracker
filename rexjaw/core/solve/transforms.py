@@ -58,22 +58,30 @@ def euler_to_matrix(angles_deg, order: str = "ZXY") -> np.ndarray:
     return R
 
 
-def _decompose(R: np.ndarray, order: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Angles (radians) a_first, a_mid, a_last with R = R_last R_mid R_first."""
+def _decompose(R: np.ndarray, order: str, first_hint=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Angles (radians) a_first, a_mid, a_last with R = R_last R_mid R_first.
+
+    The first and middle angles come from the last-applied axis's row of R;
+    the last angle is then read from what remains, R @ inv(R_mid R_first),
+    so the three always rebuild R exactly, also at or near gimbal lock where
+    the first angle is ill-determined (QA N1: a rest pose of exactly 90 deg
+    about X decomposed into angles 2 off in matrix terms). At gimbal lock the
+    first angle is free: it is taken from ``first_hint`` (radians) when given,
+    else 0, and the last axis carries the rest of the rotation.
+    """
     k, j, i = (_AX[c] for c in order)       # first, middle, last applied
     # parity of (i, j, k) as a permutation of (0, 1, 2)
     s = 1.0 if (i, j, k) in ((0, 1, 2), (1, 2, 0), (2, 0, 1)) else -1.0
-    sb = np.clip(s * R[..., i, k], -1.0, 1.0)
-    mid = np.arcsin(sb)
-    cb = np.cos(mid)
-    degenerate = np.abs(cb) < 1e-10
+    cb = np.hypot(R[..., i, i], R[..., i, j])
+    mid = np.arctan2(s * R[..., i, k], cb)
     first = np.arctan2(-s * R[..., i, j], R[..., i, i])
-    last = np.arctan2(-s * R[..., j, k], R[..., k, k])
+    degenerate = cb < 1e-9
     if np.any(degenerate):
-        # gimbal lock: put the whole remaining rotation on the last axis
-        first = np.where(degenerate, 0.0, first)
-        alt = np.arctan2(s * R[..., k, j], R[..., j, j])
-        last = np.where(degenerate, alt, last)
+        hint = 0.0 if first_hint is None else np.asarray(first_hint, np.float64)
+        first = np.where(degenerate, hint, first)
+    rest = R @ np.swapaxes(axis_matrix(j, mid) @ axis_matrix(k, first), -1, -2)
+    a, b = [(1, 2), (2, 0), (0, 1)][i]
+    last = np.arctan2(rest[..., b, a], rest[..., a, a])
     return first, mid, last
 
 
@@ -86,8 +94,9 @@ def matrix_to_euler(R, order: str = "ZXY", near=None) -> np.ndarray:
     that keeps animation curves free of 360-degree jumps and gimbal flips.
     """
     R = np.asarray(R, np.float64)
-    first, mid, last = _decompose(R, order)
     k, j, i = (_AX[c] for c in order)
+    hint = None if near is None else np.radians(np.asarray(near, np.float64)[..., k])
+    first, mid, last = _decompose(R, order, hint)
     sol1 = np.zeros(R.shape[:-2] + (3,))
     sol1[..., k], sol1[..., j], sol1[..., i] = first, mid, last
     sol1 = np.degrees(sol1)
@@ -116,10 +125,21 @@ def unwrap_euler(angles_deg, order: str = "ZXY", start=None) -> np.ndarray:
         return a
     R = euler_to_matrix(a, order)
     out = np.empty_like(a)
-    prev = a[0] if start is None else np.asarray(start, np.float64)
-    for n in range(len(a)):
+    n0 = 0
+    if start is None:
+        # Start from the first frame clear of gimbal lock (where the first
+        # axis angle is free) and walk back to the locked frames before it,
+        # so they continue its curve instead of jumping to an arbitrary split.
+        i = _AX[order[2]]
+        cb = np.hypot(R[:, i, _AX[order[2]]], R[:, i, _AX[order[1]]])
+        clear = np.nonzero(cb >= 1e-6)[0]
+        n0 = int(clear[0]) if len(clear) else 0
+    prev = a[n0] if start is None else np.asarray(start, np.float64)
+    for n in range(n0, len(a)):
         out[n] = matrix_to_euler(R[n], order, near=prev)
         prev = out[n]
+    for n in range(n0 - 1, -1, -1):
+        out[n] = matrix_to_euler(R[n], order, near=out[n + 1])
     return out
 
 

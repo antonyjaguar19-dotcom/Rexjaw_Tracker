@@ -176,9 +176,11 @@ def _zoom_level(b: Build, st: State, out: Outcome, opts, cancel) -> State:
     b.messages.append(f"zoom check: halves of the points give focal x{levels[0]:.4f} / x{levels[1]:.4f}")
     if spread > ZOOM_SPLIT_TOL:
         out.warnings.append(
-            f"zoom focal is poorly determined: two halves of the points put the focal curve "
-            f"{100 * 2 * spread:.1f} % apart (expect several % error). Check it against lens data, add "
-            f"survey or constraints, or track more points with depth variation")
+            f"zoom focal is poorly determined and cannot be trusted: two halves of the points put "
+            f"the focal curve {100 * 2 * spread:.1f} % apart, and the real error can be tens of "
+            f"percent, with the camera position off to match. Do not deliver this camera. Solve "
+            f"with lens metadata (set the focal curve and lock it), add survey points or "
+            f"constraints, or track more points spread across the frame and in depth")
     return st
 
 

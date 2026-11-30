@@ -46,6 +46,7 @@ class FootagePanel(QWidget):
 
         self.cam_label = QLabel("No camera")
         self.cam_label.setStyleSheet("font-weight: 600;")
+        self.cam_label.setWordWrap(True)
         self.path = QLineEdit()
         self.path.setPlaceholderText("Pick any frame, or type a pattern like plate.####.exr")
         self.path.editingFinished.connect(lambda: self._set_footage(self.path.text().strip()))
@@ -82,6 +83,11 @@ class FootagePanel(QWidget):
         self.display.activated.connect(self._display_picked)
         self.view.activated.connect(lambda _i: self.display_changed.emit(self.display.currentText(),
                                                                          self.view.currentText()))
+        # OCIO names can be long: let the combos shrink with the dock (QA m6);
+        # the drop-down list still shows the full names.
+        for c in (self.layer, self.space, self.display, self.view):
+            c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            c.setMinimumContentsLength(14)
         view_box = QGroupBox("Viewing (all cameras)")
         fv = QFormLayout(view_box)
         fv.addRow("Display", self.display)

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -352,6 +353,8 @@ class PointsPanel(QWidget):
         lay.addLayout(flt)
         flt2 = QHBoxLayout()
         for w in (self.f_err, self.f_frames, self.f_max):
+            # huge ranges plus prefixes would ask for ~260 px each (QA m6)
+            w.setMinimumWidth(64)
             flt2.addWidget(w)
         lay.addLayout(flt2)
         self.f_name.textChanged.connect(lambda _t: self.refresh())
@@ -373,80 +376,90 @@ class PointsPanel(QWidget):
         self.count = QLabel("")
         lay.addWidget(self.count)
 
+        # Rows are laid out in grids of at most three columns so the panel
+        # fits a narrow left dock without a horizontal scroll bar (QA m6).
         # named sets
-        srow = QHBoxLayout()
-        srow.addWidget(QLabel("Sets"))
+        sbox = QGroupBox("Sets")
+        sg = QGridLayout(sbox)
         self.set_combo = QComboBox()
         self.set_combo.setEditable(True)
         self.set_combo.setInsertPolicy(QComboBox.NoInsert)
-        srow.addWidget(self.set_combo, 1)
-        for text, fn in (("Save", self.set_save), ("Add", self.set_add), ("Remove", self.set_remove),
-                         ("Select", self.set_select), ("Delete", self.set_delete)):
+        sg.addWidget(self.set_combo, 0, 0, 1, 3)
+        for n, (text, fn) in enumerate((("Save", self.set_save), ("Add", self.set_add),
+                                        ("Remove", self.set_remove), ("Select", self.set_select),
+                                        ("Delete", self.set_delete))):
             b = QPushButton(text)
             b.clicked.connect(fn)
-            srow.addWidget(b)
-        lay.addLayout(srow)
+            sg.addWidget(b, 1 + n // 3, n % 3)
+        lay.addWidget(sbox)
 
         # batch actions
         box = QGroupBox("Selected points")
-        bl = QVBoxLayout(box)
-        r1 = QHBoxLayout()
-        for text, d in (("<  Track", "backward"), ("<>  Track", "both"), ("Track  >", "forward")):
+        g = QGridLayout(box)
+        row = 0
+        for n, (text, d) in enumerate((("<  Track", "backward"), ("<>  Track", "both"), ("Track  >", "forward"))):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, d=d: ctl.track(d))
-            r1.addWidget(b)
+            g.addWidget(b, row, n)
+        row += 1
         b = QPushButton("Interpolate keys")
         b.clicked.connect(lambda: ctl.interpolate())
-        r1.addWidget(b)
-        bl.addLayout(r1)
-        r2 = QHBoxLayout()
+        g.addWidget(b, row, 0, 1, 3)
+        row += 1
         self.d_first = QSpinBox()
         self.d_last = QSpinBox()
         for s in (self.d_first, self.d_last):
             s.setRange(-10_000_000, 10_000_000)
+        self.d_first.setPrefix("from ")
+        self.d_last.setPrefix("to ")
         self.d_keys = QCheckBox("keys too")
+        g.addWidget(self.d_first, row, 0)
+        g.addWidget(self.d_last, row, 1)
+        g.addWidget(self.d_keys, row, 2)
+        row += 1
         b = QPushButton("Delete frames")
         b.clicked.connect(self.delete_range)
-        r2.addWidget(QLabel("From"))
-        r2.addWidget(self.d_first)
-        r2.addWidget(QLabel("to"))
-        r2.addWidget(self.d_last)
-        r2.addWidget(self.d_keys)
-        r2.addWidget(b)
-        bl.addLayout(r2)
-        r3 = QHBoxLayout()
+        g.addWidget(b, row, 0, 1, 3)
+        row += 1
         self.weight = QDoubleSpinBox()
         self.weight.setRange(0, 100)
         self.weight.setValue(1.0)
+        self.weight.setPrefix("weight ")
         b = QPushButton("Set weight")
         b.clicked.connect(self.set_weight)
+        g.addWidget(self.weight, row, 0, 1, 2)
+        g.addWidget(b, row, 2)
+        row += 1
         self.fade_in = QSpinBox()
         self.fade_out = QSpinBox()
         for s in (self.fade_in, self.fade_out):
             s.setRange(0, 100000)
+        self.fade_in.setPrefix("fade in ")
+        self.fade_out.setPrefix("out ")
         bf = QPushButton("Set fades")
         bf.clicked.connect(self.set_fades)
-        r3.addWidget(self.weight)
-        r3.addWidget(b)
-        r3.addWidget(QLabel("fade in"))
-        r3.addWidget(self.fade_in)
-        r3.addWidget(QLabel("out"))
-        r3.addWidget(self.fade_out)
-        r3.addWidget(bf)
-        bl.addLayout(r3)
-        r4 = QHBoxLayout()
+        g.addWidget(self.fade_in, row, 0)
+        g.addWidget(self.fade_out, row, 1)
+        g.addWidget(bf, row, 2)
+        row += 1
         self.group_combo = QComboBox()
         b = QPushButton("Move to group")
         b.clicked.connect(self.move_to_group)
+        g.addWidget(self.group_combo, row, 0, 1, 2)
+        g.addWidget(b, row, 2)
+        row += 1
         bc = QPushButton("Colour...")
         bc.clicked.connect(self.pick_colour)
         bp = QPushButton("Passive on/off")
         bp.clicked.connect(self.toggle_passive)
-        r4.addWidget(self.group_combo, 1)
-        r4.addWidget(b)
-        r4.addWidget(bc)
-        r4.addWidget(bp)
-        bl.addLayout(r4)
+        g.addWidget(bc, row, 0)
+        g.addWidget(bp, row, 1, 1, 2)
+        for c in range(3):
+            g.setColumnStretch(c, 1)
+        # Value boxes may shrink below their text-based hint; the grid gives
+        # them their full width whenever the dock is wide enough (QA m6).
+        for wdg in (self.d_first, self.d_last, self.weight, self.fade_in, self.fade_out, self.group_combo):
+            wdg.setMinimumWidth(56)
         lay.addWidget(box)
 
         self._schedule = _debounced(self, self.refresh)

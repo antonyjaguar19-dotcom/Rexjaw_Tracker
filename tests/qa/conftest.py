@@ -240,9 +240,6 @@ def driver_for_dialog(e: Env) -> H.Driver:
 # These checks fail on main because of open defects; they are xfail so `pytest -q`
 # stays usable for the other teams. Remove an entry when its defect is fixed.
 KNOWN_DEFECTS = {
-    "test_action[file.import_footage]": "B1 (re-test): footage change while loads are queued crashes (stack overflow)",
-    "test_dock_controls[dock.footage]": "B1 (re-test): Browse... not run, crashes the app",
-    "test_window_fits_1080p": "m6: minimum window width 2045 px (offscreen metrics)",
     # harness: state-dependent inside the full module, pass alone (see QA_REPORT section 2)
     "test_attribute_editor_every_kind": "harness: pokes attribute widgets of the previous selection",
     "test_viewport_navigation": "harness: input ignored after earlier checks in the module; passes alone",

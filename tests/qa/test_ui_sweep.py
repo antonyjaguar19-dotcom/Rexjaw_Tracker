@@ -44,11 +44,9 @@ def _run_and_sweep_new_windows(env, before: set) -> list:
 
 # Controls that hang the application (they cannot be run without killing the
 # sweep); each is reported as a failure that names its defect.
-HANGS = {
-    "file.import_footage": "B1 (re-test): footage change while loads are queued crashes the app "
-                           "(stack overflow: request() hands back the cancelled future)",
-}
-HANG_BUTTONS = {"dock.footage": ("Browse...",)}
+# B1 fixed in f65d1af (fix round 2): none left.
+HANGS: dict = {}
+HANG_BUTTONS: dict = {}
 if os.environ.get("QA_RUN_HANGS"):      # run them anyway, to check a fix (may crash the run)
     HANGS, HANG_BUTTONS = {}, {}
 
