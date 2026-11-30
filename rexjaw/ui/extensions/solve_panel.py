@@ -319,7 +319,10 @@ class SolverPanel(QWidget):
 
 
 def format_report(rep, project) -> str:
-    lines = [f"Average error   {rep.average_px:.3f} px", f"Worst error     {rep.worst_px:.3f} px",
+    lines = []
+    if getattr(rep, "warnings", None):
+        lines += ["WARNING: this solve is suspect"] + [f"  ! {w}" for w in rep.warnings] + [""]
+    lines += [f"Average error   {rep.average_px:.3f} px", f"Worst error     {rep.worst_px:.3f} px",
              f"Frames solved   {rep.frames_solved}", f"Time            {rep.seconds:.2f} s", "", "Solved:"]
     lines += [f"  {p}" for p in rep.params_solved]
     for k, v in rep.focal_mm.items():

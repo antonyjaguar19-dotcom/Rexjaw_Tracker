@@ -64,3 +64,29 @@ def test_M2_panel_zoom_tick_implies_focal():
         assert not panel.c_zoom.isChecked()
     finally:
         win.close()
+
+
+# ------------------------------------------------------------------ M3
+
+@pytest.mark.parametrize("factor", [0.8, 1.2])
+def test_M3_zoom_from_wrong_start_focal(factor):
+    """QA zoom shot (30 -> 60 mm, 1.2 m truck), start focal 20 % low / high.
+    Before: 50.7 -> 108.7 mm, camera 160 deg off (0.8 start)."""
+    s, t, _ = Q.project("zoom", focal_factor=factor)
+    res = solve(s.project, SolveOptions(solve_focal=True, animated_focal=True))
+    Q.apply(s, res)
+    dp, dr, df = camera_vs_truth(s, t, "main")
+    assert dr.max() < 1.0, dr.max()
+    assert df.max() < 0.01, df.max()          # every frame within 1 %
+    # with 0.3 px noise per sample the zoom level is weakly observable on this shot
+    # (other noise draws land 5-11 % off): the report must say so
+    assert any("zoom focal is poorly determined" in w for w in res.report.warnings)
+
+
+def test_M3_zoom_low_noise_is_accurate_and_not_flagged():
+    s, t, _ = Q.project("zoom", focal_factor=0.8, noise=0.05)
+    res = solve(s.project, SolveOptions(solve_focal=True, animated_focal=True))
+    Q.apply(s, res)
+    _, dr, df = camera_vs_truth(s, t, "main")
+    assert dr.max() < 0.2 and df.max() < 0.01, (dr.max(), df.max())
+    assert not res.report.warnings

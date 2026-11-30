@@ -68,12 +68,14 @@ class SolveReport:
     per_point: dict = field(default_factory=dict)          # point id -> average px
     per_frame: dict = field(default_factory=dict)          # camera id -> {frame: average px}
     messages: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)      # the result is suspect: read before using it
     focal_mm: dict = field(default_factory=dict)           # lens/camera name -> solved static focal
     extra: dict = field(default_factory=dict)              # rs readout, rig, nodal offset, ...
 
     def summary(self) -> str:
         return (f"average {self.average_px:.3f} px, worst {self.worst_px:.3f} px, "
-                f"{self.frames_solved} frames, {self.seconds:.2f} s")
+                f"{self.frames_solved} frames, {self.seconds:.2f} s"
+                + (f" - {len(self.warnings)} warning(s), see the report" if self.warnings else ""))
 
 
 class SolveResult:
@@ -195,7 +197,7 @@ def _unwrap(v):
 def _results(project, out):
     b, st = out.b, out.st
     p = b.problem
-    rep = SolveReport(messages=list(b.messages))
+    rep = SolveReport(messages=list(b.messages), warnings=list(getattr(out, "warnings", [])))
     if b.unknown_size:
         rep.messages.append("plate size unknown, assumed 1920x1080: " + ", ".join(b.unknown_size))
     cmds: list[Command] = []
