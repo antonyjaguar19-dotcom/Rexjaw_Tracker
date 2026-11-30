@@ -127,3 +127,55 @@ def test_scene_draw_lists(app):
     win.session.remove([m.id])
     win.session.undo_stack.set_clean()
     win.close()
+
+
+def test_orientation_actions_and_manipulator(app):
+    from rexjaw.core.geometry import xform
+    from rexjaw.ui.view3d.manipulator import SceneManipulator
+
+    s, truth, cam, pts = solved_shot()
+    win = _win()
+    win.session.adopt(s.project, dirty=False)
+    win.set_active_camera(cam.id)
+    p = win.session.project
+    ids = [q.id for q in p.groups[0].points]
+    win.browser.select(ids[:1])
+    win.reg["view3d.set_origin"].trigger()
+    assert np.allclose(xform.point_world(p, p.find(ids[0]), win.playback.frame), 0, atol=1e-9)
+    win.browser.select(ids[:2])
+    win.reg["view3d.set_axis_x"].trigger()
+    d = np.subtract(*[xform.point_world(p, p.find(i), 1) for i in ids[1::-1]])
+    assert np.allclose(np.abs(d / np.linalg.norm(d)), (1, 0, 0), atol=1e-9)  # along X (selection order)
+    win.view3d_orient.scale(123.0)
+    assert np.linalg.norm(d) != pytest.approx(123.0)
+    d = np.subtract(*[xform.point_world(p, p.find(i), 1) for i in ids[1::-1]])
+    assert np.linalg.norm(d) == pytest.approx(123.0)
+    win.browser.select(ids[:5])
+    win.reg["view3d.ground"].trigger()
+    assert win.session.undo_stack.depth == 4
+    # manipulator: cycle, drag in a 3D pane, one undo step
+    win.reg["view3d.manipulator"].trigger()
+    assert isinstance(win.view3d.tool3d, SceneManipulator) and win.view3d.tool3d.mode == "move"
+    area = win.view_area
+    area.set_pane_type(0, "perspective")
+    v = area.content(0)
+    v.resize(600, 400)
+    v.sync_camera()
+    tool = win.view3d.tool3d
+    win.browser.select([])
+    tool.pivot = np.zeros(3)
+    a = v.vc.to_screen(np.array([[0, 0, 0], tool.handles(v)[0][1]]))[0]
+    mid = (a[0] + a[1]) / 2
+    assert tool.press(v, None, *mid)
+    before = np.array([xform.camera_to_world(cam, 3)[:3, 3]])
+    tool.move(v, None, mid[0] + 40, mid[1])
+    assert win.view3d.preview_xform is not None
+    tool.release(v, None, mid[0] + 40, mid[1])
+    assert win.session.undo_stack.depth == 5 and win.view3d.preview_xform is None
+    moved = xform.camera_to_world(cam, 3)[:3, 3] - before[0]
+    assert abs(moved[0]) > 1e-3 and np.allclose(moved[1:], 0, atol=1e-6)
+    for _ in range(3):
+        win.reg["view3d.manipulator"].trigger()
+    assert win.view3d.tool3d is None
+    win.session.undo_stack.set_clean()
+    win.close()

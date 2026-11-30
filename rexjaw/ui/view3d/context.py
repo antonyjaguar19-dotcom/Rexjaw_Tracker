@@ -99,6 +99,9 @@ class View3DContext(QObject):
         self.lineup_pick: dict | None = None            # pending lineup spot picked in 3D
         self._mesh_cache: dict = {}
         self.last_3d_pane = None
+        self.tool3d = None          # active 3D tool (scene manipulator, lineup picking)
+        self.menu_sections: list = []   # fn(menu, widget): 3D pane right-click menu sections
+        self.menu_builder = None
 
     # ---------------------------------------------------------------- access
 

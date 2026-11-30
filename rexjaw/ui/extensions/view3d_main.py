@@ -107,7 +107,6 @@ def install(window):
     views = Views(window)
     area.factory_3d = lambda kind: View3DWidget(ctx, kind)
     ctx.views = views
-    ctx.menu_sections = []      # fn(menu, widget) from other view3d extensions
 
     def menu_builder(widget):
         m = QMenu(widget)
