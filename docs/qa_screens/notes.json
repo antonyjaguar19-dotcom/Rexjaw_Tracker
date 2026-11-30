@@ -129,8 +129,8 @@
     },
     "dock.attributes": {
      "visible": true,
-     "w": 512,
-     "h": 157,
+     "w": 516,
+     "h": 154,
      "floating": false
     },
     "dock.footage": {
@@ -141,8 +141,8 @@
     },
     "dock.image_controls": {
      "visible": true,
-     "w": 512,
-     "h": 664,
+     "w": 516,
+     "h": 667,
      "floating": false
     },
     "dock.log": {
@@ -159,20 +159,20 @@
     },
     "dock.timeline": {
      "visible": true,
-     "w": 830,
+     "w": 827,
      "h": 152,
      "floating": false
     },
     "dock.lens_calibration": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.lens_editor": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.script_editor": {
@@ -225,8 +225,8 @@
     },
     "dock.track_zoom": {
      "visible": true,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.track_strip": {
@@ -237,8 +237,8 @@
     },
     "dock.view3d_geometry": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     }
    }
@@ -373,8 +373,8 @@
     },
     "dock.image_controls": {
      "visible": false,
-     "w": 512,
-     "h": 664,
+     "w": 516,
+     "h": 667,
      "floating": false
     },
     "dock.log": {
@@ -397,14 +397,14 @@
     },
     "dock.lens_calibration": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.lens_editor": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.script_editor": {
@@ -469,8 +469,8 @@
     },
     "dock.view3d_geometry": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     }
    }
@@ -574,14 +574,14 @@
     },
     "dock.lens_calibration": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.lens_editor": {
      "visible": false,
-     "w": 512,
-     "h": 129,
+     "w": 516,
+     "h": 126,
      "floating": false
     },
     "dock.script_editor": {
