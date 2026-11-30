@@ -55,6 +55,10 @@ def save_project(project: Project, path: str | os.PathLike) -> Path:
         for ch, c in n.curves.items():
             arrays[_ckey(n.id, ch, "f")] = c.frames
             arrays[_ckey(n.id, ch, "v")] = c.values
+            if c.tangents is not None:  # per-key tangent modes (graph editor), optional
+                arrays[_ckey(n.id, ch, "t")] = c.tangents
+            if c.slopes is not None:
+                arrays[_ckey(n.id, ch, "s")] = c.slopes
     for p in project.points():
         for cam_id, trk in p.tracks.items():
             arrays[_key(p.id, cam_id, "frames")] = trk.frames
@@ -95,7 +99,10 @@ def load_project(path: str | os.PathLike) -> Project:
     with np.load(side) as npz:
         for n in project.iter_nodes():
             for ch, c in list(n.curves.items()):
-                n.curves[ch] = Curve(npz[_ckey(n.id, ch, "f")], npz[_ckey(n.id, ch, "v")], c.interp)
+                tk, sk = _ckey(n.id, ch, "t"), _ckey(n.id, ch, "s")
+                n.curves[ch] = Curve(npz[_ckey(n.id, ch, "f")], npz[_ckey(n.id, ch, "v")], c.interp,
+                                     npz[tk] if tk in npz.files else None,
+                                     npz[sk] if sk in npz.files else None)
         for p in project.points():
             pd = pdocs.get(p.id, {})
             for cam_id in pd.get("tracks", []):

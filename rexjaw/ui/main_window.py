@@ -449,7 +449,12 @@ class MainWindow(QMainWindow):
             self.viewport.set_image(None, 0)
             return
         self.playback.fps = cam.fps
-        self.playback.set_range(cam.first_frame, cam.last_frame)
+        # Reset the playback range only when the camera or its footage range
+        # changes, so an In/Out set by the artist survives other edits.
+        rng = (cam.id, cam.first_frame, cam.last_frame)
+        if rng != getattr(self, "_synced_range", None):
+            self._synced_range = rng
+            self.playback.set_range(cam.first_frame, cam.last_frame)
         pi = self.plates.plate(cam.footage)
         if pi is not None:
             if refit:
