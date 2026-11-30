@@ -153,6 +153,10 @@ class MainWindow(QMainWindow):
         self.extensions: dict[str, object] = {}
         if load_extensions:
             self._load_extensions()
+        self.reg.reserved = self.menu_mnemonics()
+        for key, ids in self.reg.conflicts().items():
+            log.warning("Shortcut %s is used by %s; it will not fire. Change it in Window > Hotkeys.",
+                        key, ", ".join(i[5:] + " menu" if i.startswith("menu:") else i for i in ids))
 
         self.status_pixel = QLabel()
         self.status_path = QLabel()
@@ -415,6 +419,16 @@ class MainWindow(QMainWindow):
         self.resizeDocks([self.dock_browser, self.dock_attrs], [320, 420], Qt.Horizontal)
         self.resizeDocks([self.dock_log], [180], Qt.Vertical)
         QTimer.singleShot(0, self._unclip_dock_tabs)
+
+    def menu_mnemonics(self) -> dict[str, str]:
+        """Alt+<letter> shortcuts the menu bar uses ("alt+f" -> "File")."""
+        out: dict[str, str] = {}
+        for act in self.menuBar().actions():
+            text = act.text()
+            i = text.find("&")
+            if 0 <= i < len(text) - 1 and text[i + 1] != "&":
+                out[f"alt+{text[i + 1].lower()}"] = text.replace("&", "")
+        return out
 
     def _unclip_dock_tabs(self) -> None:
         """Show whole panel names on dock tabs, scrolling the tab strip when

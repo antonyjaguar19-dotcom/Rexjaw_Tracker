@@ -103,7 +103,10 @@ class AttributeEditor(QWidget):
         )
         boxes: dict[str, QFormLayout] = {}
         for spec in n0.ATTRS:
-            if spec.hidden or (len(nodes) > 1 and spec.name == "name"):
+            # With several nodes selected, per-node read-only results (solved
+            # position, error) have no single value; showing the first node's
+            # (or zeros) misleads (QA m7), so leave them out.
+            if spec.hidden or (len(nodes) > 1 and (spec.name == "name" or spec.readonly)):
                 continue
             form = boxes.get(spec.group)
             if form is None:

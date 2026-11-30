@@ -82,10 +82,24 @@ def save_project(project: Project, path: str | os.PathLike) -> Path:
 
 
 def load_project(path: str | os.PathLike) -> Project:
-    path = Path(path)
+    """Load a project. Any malformed file raises ValueError (or OSError /
+    FileNotFoundError for unreadable files), never an unrelated exception, so
+    File > Open can always report it (QA m11)."""
+    try:
+        return _load_project(Path(path))
+    except (OSError, ValueError):
+        raise
+    except (AttributeError, TypeError, KeyError, IndexError) as exc:
+        raise ValueError(f"{Path(path).name} is not a valid RexJaw Tracker project "
+                         f"({type(exc).__name__}: {exc})") from exc
+
+
+def _load_project(path: Path) -> Project:
     doc = json.loads(path.read_text(encoding="utf-8"))
-    if doc.get("format") != FORMAT:
+    if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise ValueError(f"{path.name} is not a RexJaw Tracker project")
+    if not isinstance(doc.get("project"), dict):
+        raise ValueError(f"{path.name} has no project data")
     project = Project.from_dict(doc["project"])
 
     needs = any(n.curves for n in project.iter_nodes())
