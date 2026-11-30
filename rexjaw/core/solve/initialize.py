@@ -237,11 +237,16 @@ class Grower:
         X = st.PX[p.o_pt[os_]]
         uv = self.uv(os_)
         guess = row_pose(p, st, nb) if nb is not None else None
-        if self.animated_focal and nb is not None:
+        g_static = self._first_static_focal(row)
+        if self.animated_focal and nb is not None and row_cam(p, nb) == row_cam(p, row):
             res = self._pnp_focal(row, X, uv, guess, st.CH[nb, 6])
         else:
             pose = geo.pnp(X, uv, row_intr(p, st, row), guess)
             res = None if pose is None else (pose, st.CH[row, 6])
+        if res is None and (g_static is not None or self.animated_focal):
+            # first frame of this camera and its focal is solved: the start focal
+            # may be far off (a witness with a rough lens), so scan it
+            res = self._pnp_focal_scan(row, X, uv, guess, g_static)
         if res is None:
             return False
         (R, C), focal = res
@@ -249,6 +254,52 @@ class Grower:
         set_row_pose(p, st, row, R, C, near=None if nb is None else st.CH[nb, 3:6])
         self.reg[row] = True
         return True
+
+    def _first_static_focal(self, row):
+        """Global index of the row camera's solved static focal when no frame
+        of a camera on that lens is registered yet, else None."""
+        p = self.p
+        L = p.lenses[p.cams[row_cam(p, row)].lens]
+        if L.g_focal < 0 or self.fG is None or not self.fG[L.g_focal]:
+            return None
+        for ci, c in enumerate(p.cams):
+            if p.lenses[c.lens] is L and self.reg[c.row0:c.row0 + len(c.frames)].any():
+                return None
+        return L.g_focal
+
+    def _pnp_focal_scan(self, row, X, uv, guess, g):
+        """PnP over start focals 0.5x..2x (then a fine pass); the best median
+        error wins if it is small. Sets the lens focal (static) or the row's."""
+        p, st = self.p, self.st
+        get = (lambda: st.G[g]) if g is not None else (lambda: st.CH[row, 6])
+
+        def put(v):
+            if g is not None:
+                st.G[g] = v
+            else:
+                st.CH[row, 6] = v
+
+        f0 = float(get())
+        best = None
+        for grid in (f0 * np.exp(np.linspace(np.log(0.5), np.log(2.0), 15)), None):
+            if grid is None:
+                if best is None:
+                    break
+                grid = best[1] * np.exp(np.linspace(-0.05, 0.05, 11))
+            for f in grid:
+                put(f)
+                intr = row_intr(p, st, row)
+                pose = geo.pnp(X, uv, intr, None, thresh=6.0)
+                if pose is None:
+                    continue
+                e = geo.pnp_error(*pose, intr, X, uv)
+                if best is None or e < best[0]:
+                    best = (e, float(f), pose)
+        if best is None or best[0] > 3.0:
+            put(f0)
+            return None
+        put(best[1])
+        return best[2], st.CH[row, 6] if g is not None else best[1]
 
     def _pnp_focal(self, row, X, uv, guess, f0):
         p, st = self.p, self.st
@@ -301,7 +352,7 @@ class Grower:
 # ------------------------------------------------------------- entry points
 
 def init_free(p: Problem, st: State, cam: int, obs, fCH, animated_focal=False, cancel=None,
-              depth_target=100.0, fG=None, max_candidates=3):
+              depth_target=100.0, fG=None, max_candidates=3, min_common=12):
     """Two-view start on camera ``cam`` then incremental growth.
 
     Flat scenes give several valid two-view solutions; each is grown and the
@@ -312,7 +363,7 @@ def init_free(p: Problem, st: State, cam: int, obs, fCH, animated_focal=False, c
     rows = [r for r in range(c.row0, c.row0 + len(c.frames)) if r in probe.by_row]
     if len(rows) < 2:
         return None
-    pair = _pick_pair(probe, rows)
+    pair = _pick_pair(probe, rows, min_common)
     if pair is None:
         return None
     ra, rb, cands, pts = pair
@@ -353,7 +404,7 @@ def _start_pair(p, g, ra, rb, Rcv, tcv, Xcv, good, pts, depth_target):
     g.ref = (ra, rb)
 
 
-def _pick_pair(g: Grower, rows):
+def _pick_pair(g: Grower, rows, min_common=12):
     p = g.p
     sample = rows if len(rows) <= 30 else [rows[int(i)] for i in np.linspace(0, len(rows) - 1, 30).round()]
     sets = {r: {int(p.o_pt[o]): o for o in g.by_row[r]} for r in sample}
@@ -361,7 +412,7 @@ def _pick_pair(g: Grower, rows):
     for i, a in enumerate(sample):
         for b in sample[i + 1:]:
             common = sets[a].keys() & sets[b].keys()
-            if len(common) >= 12:
+            if len(common) >= min_common:
                 pairs.append((len(common), a, b, sorted(common)))
     if not pairs:
         return None
@@ -380,7 +431,7 @@ def _pick_pair(g: Grower, rows):
         if res is None:
             continue
         R, t, X, good, med = res
-        if med < g.min_angle * 1.5 or good.sum() < 10:
+        if med < g.min_angle * 1.5 or good.sum() < min(10, min_common):
             continue
         score = good.sum() * min(med, 8.0)
         if best is None or score > best[0]:

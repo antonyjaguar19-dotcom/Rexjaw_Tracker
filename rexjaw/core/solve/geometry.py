@@ -109,11 +109,11 @@ def relative_pose_candidates(n1, n2, thresh, with_h=True):
     """Candidate relative poses (R, t) (OpenCV, camera 2 from camera 1) for
     normalized coordinates n1, n2. Includes homography decompositions."""
     out = []
-    if len(n1) < 8:
+    if len(n1) < 5:
         return out, None
     E, mask = cv2.findEssentialMat(n1, n2, np.eye(3), method=cv2.RANSAC, prob=0.999,
                                    threshold=thresh)
-    if E is not None and E.shape == (3, 3):
+    if E is not None and E.shape == (3, 3) and mask is not None:
         _, R, t, m2 = cv2.recoverPose(E, n1, n2, np.eye(3), mask=mask.copy())
         out.append((R, t.reshape(3)))
         inl = mask.reshape(-1).astype(bool)

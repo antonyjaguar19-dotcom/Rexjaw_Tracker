@@ -234,6 +234,8 @@ def _results(project, out):
         good = out.row_ok[rows] & ~b.held_row[rows]
         if not good.any():
             rep.messages.append(f"{cam.name}: no frame could be solved")
+            rep.warnings.append(f"{cam.name}: no frame could be solved; it needs at least 6 solved points "
+                                f"in view per frame (or a closer start focal)")
             continue
         if (~good & ~b.held_row[rows]).any():
             rep.messages.append(f"{cam.name}: {int((~good & ~b.held_row[rows]).sum())} frames could not be solved")
@@ -390,7 +392,55 @@ def _results(project, out):
     if all_err:
         rep.average_px = float(np.mean(all_err))
         rep.worst_px = float(np.max(all_err))
+    rep.warnings += quality_warnings(rep, project)
     return rep, cmds
+
+
+# Quality thresholds (m2). Good solves of tracked plates average 0.05-0.5 px
+# (QA's passing shots 0.055-0.11 px; 0.3 px tracking noise gives ~0.35 px), so
+# an average above BAD_AVERAGE_PX means a wrong camera, not noisy tracks (QA's
+# failed solves: 2.31 and 163.8 px). Single points or frames are judged
+# against the solve's own median, so a few broken ones show up even when the
+# average still looks fine.
+BAD_AVERAGE_PX = 1.0
+OUTLIER_FACTOR = 10.0           # x the median point / frame error ...
+OUTLIER_POINT_PX = 5.0          # ... and at least this many px for a point
+OUTLIER_FRAME_PX = 3.0          # ... or for a frame
+
+
+def quality_warnings(rep: SolveReport, project=None) -> list[str]:
+    """Warnings for a solve that is far worse than a good one (absolute and
+    relative thresholds above)."""
+    out = []
+    if rep.average_px > BAD_AVERAGE_PX:
+        out.append(f"average error {rep.average_px:.2f} px is far above a good solve (< {BAD_AVERAGE_PX:g} px, "
+                   f"usually 0.05-0.5 px): the cameras are probably wrong. Check the solve settings "
+                   f"(focal, zoom, camera mode), the start focal and the tracks")
+    pe = np.array(list(rep.per_point.values()), float)
+    pe = pe[np.isfinite(pe)]
+    if len(pe) >= 4:
+        thr = max(OUTLIER_POINT_PX, OUTLIER_FACTOR * float(np.median(pe)))
+        bad = [k for k, v in rep.per_point.items() if np.isfinite(v) and v > thr]
+        if bad:
+            names = [getattr(project.try_find(k), "name", k) if project is not None else k for k in bad]
+            out.append(f"{len(bad)} point(s) fit far worse than the rest (> {thr:.1f} px, worst "
+                       f"{max(rep.per_point[k] for k in bad):.1f} px): " + ", ".join(names[:8])
+                       + (" ..." if len(names) > 8 else "") + ". Bad tracks or a wrong group: use Find outliers")
+    for cid, d in rep.per_frame.items():
+        fe = np.array(list(d.values()), float)
+        if len(fe) < 4:
+            continue
+        thr = max(OUTLIER_FRAME_PX, OUTLIER_FACTOR * float(np.median(fe)))
+        bad = sorted(f for f, v in d.items() if v > thr)
+        if bad:
+            name = getattr(project.try_find(cid), "name", cid) if project is not None else cid
+            out.append(f"{name}: {len(bad)} frame(s) fit far worse than the rest (> {thr:.1f} px), "
+                       f"frames {bad[0]}-{bad[-1]}")
+    for k, v in rep.extra.items():
+        if k.endswith(".rs_readout") and (v <= 1e-6 or v >= 1 - 1e-6):
+            out.append(f"{k} = {v:g} sits on its bound: the readout is not observable in this shot "
+                       f"(a constant pan is absorbed by the structure); set it from camera data")
+    return out
 
 
 def _row_world_pose(p, st, ci, r):

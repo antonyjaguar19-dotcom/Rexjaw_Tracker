@@ -20,6 +20,8 @@ from rexjaw.core.solve.transforms import (channels_from_transform, compose, eule
                                           matrix_to_euler, rotvec_to_matrix, transform_from_channels)
 
 ROT_MODES = ("nodal", "fixed_position")
+OBJ_BAD_PX = 5.0           # median object error (px) above which an object solve is rejected
+OBJ_MIN_POINTS = 6         # an object group needs this many points tracked together to start
 ZOOM_SPLIT_TOL = 0.01      # half-difference of the split-half focal levels that triggers a warning
 
 
@@ -569,7 +571,7 @@ def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
             if not ok:
                 ok = _init_object_in_rest(b, out, oi)
             if not ok:
-                b.messages.append(f"{b.obj_groups[oi].name}: could not start the object solve")
+                out.warnings.append(_object_hint(b, oi, "could not start the object solve"))
                 continue
         else:
             out.obj_ok[rows] = True
@@ -593,6 +595,40 @@ def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
         terms += _object_scale_prior(b, out, oi)
     p.extra_terms = terms
     out.st = _bundle_outer(b, out.st, opts, cancel, lambda f, t: prog(0.5 + 0.5 * f, t))
+    # never hand back a garbage object silently: an object whose points do not
+    # fit is reported and left unsolved (its curves and points are not written)
+    world_sel = np.nonzero(act & (p.o_orow < 0))[0]
+    e_world = float(np.median(_obs_err(p, out.st, world_sel))) if len(world_sel) else 1.0
+    for oi, o in enumerate(p.objs):
+        sel = np.nonzero(act & (p.o_orow >= o.row0) & (p.o_orow < o.row0 + len(o.shot)))[0]
+        if not len(sel):
+            continue
+        e = float(np.median(_obs_err(p, out.st, sel)))
+        if e > max(OBJ_BAD_PX, 10 * e_world):
+            rows = np.arange(o.row0, o.row0 + len(o.shot))
+            out.obj_ok[rows] = False
+            out.pt_ok[p.point_obj == oi] = False
+            out.warnings.append(_object_hint(b, oi, f"object solve failed (median error {e:.1f} px), "
+                                                    f"not written"))
+
+
+def _obs_err(p: Problem, st: State, sel):
+    r, ok = p.residuals(st, sel)
+    e = np.sqrt((r * r).sum(1))
+    e[~ok] = 1e6
+    return e
+
+
+def _object_hint(b: Build, oi: int, what: str) -> str:
+    p = b.problem
+    o = p.objs[oi]
+    mine = np.nonzero(p.point_obj == oi)[0]
+    m = (p.o_orow >= o.row0) & (p.o_orow < o.row0 + len(o.shot))
+    per_row = np.bincount(p.o_orow[m] - o.row0, minlength=max(len(o.shot), 1))
+    return (f"{b.obj_groups[oi].name}: {what}. An object group needs at least {OBJ_MIN_POINTS} points "
+            f"tracked together (not all on one line) over frames where the object turns or moves relative "
+            f"to the camera; it has {len(mine)} points, at most {int(np.max(per_row))} in one frame. "
+            f"Add points, or survey / lock its channels")
 
 
 def _object_has_scale(b: Build, oi: int) -> bool:
@@ -750,7 +786,9 @@ def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
     q.fpx = p.fpx
     q.robust, q.robust_px = p.robust, p.robust_px
     qs = State(st.CH[rows].copy(), np.zeros((0, 6)), np.zeros((len(pts), 3)), st.G.copy())
-    gr = init_free(q, qs, 0, np.arange(len(sub)), q.fCH, cancel=cancel, depth_target=p.scale)
+    # small objects (6-11 points): accept a start pair that sees all of them
+    gr = init_free(q, qs, 0, np.arange(len(sub)), q.fCH, cancel=cancel, depth_target=p.scale,
+                   min_common=int(np.clip(len(pts), OBJ_MIN_POINTS, 12)))
     if gr is None or gr.reg.sum() < 2:
         return False
     qs = gr.st
