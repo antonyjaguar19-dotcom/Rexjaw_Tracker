@@ -97,7 +97,17 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        cl.addWidget(self.viewport, 1)
+        # Split views (Phase 9): the view area holds self.viewport in its first
+        # 2D pane and can show 1, 2 or 4 panes of 2D / 3D views.
+        try:
+            from rexjaw.ui.view3d.panes import ViewArea
+
+            self.view_area = ViewArea(self.viewport)
+            cl.addWidget(self.view_area, 1)
+        except Exception:  # never lose the plate view over the split container
+            log.exception("Split views unavailable")
+            self.view_area = None
+            cl.addWidget(self.viewport, 1)
         cl.addWidget(self.playback_bar)
         self.setCentralWidget(central)
 
