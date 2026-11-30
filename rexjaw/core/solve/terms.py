@@ -9,6 +9,8 @@ with reprojection errors: a world distance d at the typical depth costs about
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import scipy.sparse as sp
 
@@ -67,6 +69,38 @@ class SecondDifference:
         if not want_j:
             return r, None
         return r, _J(np.concatenate(R), np.concatenate(C), np.concatenate(V), len(r), L.n)
+
+
+class LogDifference:
+    """w * (order-th difference of log v) along consecutive rows of channel k.
+
+    Used for the zoom curve: in log space a uniform focal scale costs nothing
+    (no pull towards a shorter lens), and a third difference leaves any
+    quadratic in log focal free, so a smooth zoom is barely penalised."""
+
+    def __init__(self, rows, k, w, order=3):
+        self.rows = np.asarray(rows, np.int64)
+        self.k, self.w, self.order = int(k), float(w), int(order)
+        self.coef = np.array([(-1.0) ** (order - j) * math.comb(order, j) for j in range(order + 1)])
+
+    def __call__(self, st, L, want_j):
+        n = len(self.rows) - self.order
+        if n < 1:
+            return np.zeros(0), None
+        v = np.maximum(st.CH[:, self.k], 1e-9)
+        lv = np.log(v)
+        r = np.zeros(n)
+        R, C, V = [], [], []
+        for j, cf in enumerate(self.coef):
+            rr = self.rows[j:j + n]
+            r += self.w * cf * lv[rr]
+            if want_j:
+                R.append(np.arange(n))
+                C.append(L.colCH[rr, self.k])
+                V.append(self.w * cf / v[rr])
+        if not want_j:
+            return r, None
+        return r, _J(np.concatenate(R), np.concatenate(C), np.concatenate(V), n, L.n)
 
 
 class CameraPlane:

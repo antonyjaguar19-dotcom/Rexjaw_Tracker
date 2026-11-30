@@ -254,3 +254,41 @@ observations) about 15 s.
   projects load unchanged (missing attributes keep their defaults).
 * No other shared file is changed. New extension modules only; C++ in
   `cpp/modules/solve/` (built by the existing CMake glob).
+
+## Fix round 1 (QA report M2-M5, m2, m9)
+
+Tests: `tests/test_solve_qa_fixes.py` (11 tests) on QA's own shots and ground
+truth. `tests/solve_qa_shots.py` generates each shot's `truth.json` once with
+QA's generator (`tools/synth`, truth only, no images, ~15-35 s per shot, cached
+in `build/qa/truth`), picks points the way `tools/qa_e2e.py` does (long tracks
+spread over the frame) and adds 0.3 px noise per sample (QA's tracker median
+error was 0.26-0.34 px). QA had no xfail tests for these defects, so none were
+un-xfailed. Camera numbers are after a similarity fit of the solved static
+points to truth.
+
+| Defect | Cause | Fix | Before | After |
+| --- | --- | --- | --- | --- |
+| M2 zoom tick alone ignored | `build.py` frees the per-frame focal only with `solve_focal` | `solve()` turns the focal solve on for `animated_focal` and says so in the report; the panel ticks Focal length with Animated focal (and unticks zoom with focal) | 2.64 px, focal held at 24 mm, camera 98 deg off | focal curve solved, note in the report |
+| M3 zoom wrong minimum / -9 % | (1) the two-view start used one focal for frames 30 mm and 60 mm apart, so the zoom was read as a dolly; (2) the zoom smoothness (2nd difference in mm) pulls the whole curve to a shorter lens; (3) LM stops early in the long flat focal-level valley, so the result depended on the start; `focal_search` skipped animated focal | (1) `_zoom_profile_start`: relative zoom per frame from the median ratio of point distances between consecutive frames (pan/roll invariant), chained from the first frame; (2) `terms.LogDifference`: third difference of log focal (uniform scale free, a smooth zoom barely penalised), weight `focal_smoothness * fpx`; (3) restarted LM passes until the cost stops moving; focal search covers zoom; (4) split-half check: each half of the points re-solves from the result, halves > 2 % apart give a report warning | start 24 mm: 75-159 mm, 162 deg off; 30 mm: 91-198 mm; 36 mm: 93-201 mm (this harness) | start 24 mm: max 0.73 % over all frames, 0.32 deg; start 36 mm: max 0.13 %, 0.43 deg; same result from both starts |
+| M4 witness unsolved at -20 % focal | witness frames are resected with the lens start focal; with ~6 shared points per frame PnP at 4 px RANSAC finds < 6 inliers, so no witness frame is registered and its focal (freed in the bundle) never moves | `Grower._pnp_focal_scan`: the first frame of a camera whose focal is solved (static lens global with no registered frame on that lens, or zoom) scans PnP over 0.5x-2x the start focal, then a +-5 % fine pass, and keeps the best median error if < 3 px | 28-point pick, witness start 20.8 mm: "witness: no frame could be solved" | witness 25.97 mm (0.10 %), 3.6 cm, 0.28 deg; same from a +25 % start |
+| M5 6-point object garbage | `_pick_pair` needs 12 common points and `relative_pose_candidates` 8, so the object start fell through to `_init_object_in_rest` (rest-space triangulation through a static motion) and the bundle could not recover; nothing checked the result | min common points = number of object points (>= 6) for objects; E-matrix from 5 points, homography from 4 (6 coplanar points on one face start from the homography); after the object bundle an object whose median error is > max(5 px, 10x the world median) is rejected (curves and points not written) with a warning; a start failure warns with what an object group needs | avg 145.7 px, every object point 1000 px, object static | avg 0.34 px, object points < 1 px, object rotation vs truth median < 1.5 deg, max < 3 deg (frames with all 6 points; 6 coplanar points at 0.3 px noise); 4 points: warning "needs at least 6 points ...", nothing written |
+| m2 no warning for bad solves | no quality check | `SolveReport.warnings` (also in `summary()` and first in the panel report): average > 1 px (good solves 0.05-0.5 px; QA's failures 2.31 and 163.8 px); points > max(5 px, 10x median point error); frames > max(3 px, 10x median frame error); a camera with no solved frame; rs readout on its bound | 2.31 / 163.8 px reported plainly | warned |
+| m9 RS readout on constant pan | a constant angular rate is a row-proportional shift that the structure absorbs (a sheared scene fits equally well): not observable, not a solver bug | documented; the readout on its bound (0 or 1 frame) is now a report warning | silent 0.0 | warned |
+
+Limits found while fixing M3: with per-frame focal, the focal level of this
+zoom shot is weakly observable. With 0.3 px noise per sample the result
+depends on the noise draw (seed 7: 0.73 %, seed 8: ~5 %, seed 9: ~11 %; at
+0.05 px: 0.35-2.4 %), and LM refinement from the exact truth moves to these
+values (the truth has a higher cost), so it is not a convergence problem. The
+split-half warning fires for all three 0.3 px draws. The M3 test uses QA's
+setup (seed 7) and requires 1 % on every frame plus the warning.
+
+New constants: `pipeline.ZOOM_SPLIT_TOL`, `OBJ_MIN_POINTS`, `OBJ_BAD_PX`,
+`api.BAD_AVERAGE_PX`, `OUTLIER_*`. Geometry change: `relative_pose_candidates`
+now works from 5 points (was 8); world solves still need 12 common points.
+
+Files touched: `rexjaw/core/solve/{api,pipeline,initialize,terms,geometry}.py`,
+`rexjaw/ui/extensions/solve_panel.py`, `tests/test_solve_qa_fixes.py`,
+`tests/solve_qa_shots.py` (new test helper). No shared files.
+
+Final check after merging main (6312f23): full suite 449 passed, 5 skipped, 7 xfailed, 5 xpassed (other teams' non-strict xfails).

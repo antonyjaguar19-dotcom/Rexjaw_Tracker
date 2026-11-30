@@ -20,11 +20,15 @@ from rexjaw.core.solve.transforms import (channels_from_transform, compose, eule
                                           matrix_to_euler, rotvec_to_matrix, transform_from_channels)
 
 ROT_MODES = ("nodal", "fixed_position")
+OBJ_BAD_PX = 5.0           # median object error (px) above which an object solve is rejected
+OBJ_MIN_POINTS = 6         # an object group needs this many points tracked together to start
+ZOOM_SPLIT_TOL = 0.01      # half-difference of the split-half focal levels that triggers a warning
 
 
 class Outcome:
     def __init__(self, b: Build, st: State):
         self.b, self.st = b, st
+        self.warnings: list[str] = []
         self.row_ok = np.zeros(len(st.CH), bool)
         self.pt_ok = np.zeros(len(st.PX), bool)
         self.obj_ok = np.zeros(len(st.OCH), bool)
@@ -49,11 +53,15 @@ def run(project, opts, progress=None, cancel=None) -> Outcome:
     partner = np.array([p.cams[c].master >= 0 for c in p.o_cam], bool)
     _prog(progress, 0, 0.05, "Preparing")(1)
     focal_g = [L.g_focal for L in p.lenses if L.g_focal >= 0]
+    animated = bool(opts.solve_focal and getattr(opts, "animated_focal", False))
+    if animated and not opts.refine:
+        _zoom_profile_start(b, st, world & ~partner)
+        CH0 = st.CH.copy()
     st, g = _solve_world(b, st, CH0, world, partner, opts, cancel, _prog(progress, 0.05, 0.6, "Cameras"))
-    if (focal_g and not opts.refine and getattr(opts, "focal_search", True) and g is not None
+    if ((focal_g or animated) and not opts.refine and getattr(opts, "focal_search", True) and g is not None
             and _avg_err(p, st) > 1.0):
         best = (_avg_err(p, st), st, g)
-        f0 = st.G[focal_g[0]]
+        f0 = st.G[focal_g[0]] if focal_g else float(np.median(CH0[:, 6]))
         for k in (0.5, 0.7, 1.4, 2.0):
             b2 = copy.copy(b)
             st2 = b.state.copy()
@@ -67,8 +75,12 @@ def run(project, opts, progress=None, cancel=None) -> Outcome:
             if g2 is not None and _avg_err(p, st2) < best[0]:
                 best = (_avg_err(p, st2), st2, g2)
         _, st, g = best
-        b.messages.append(f"focal search: started at {f0:.2f} mm, finished at {st.G[focal_g[0]]:.2f} mm")
+        f1 = st.G[focal_g[0]] if focal_g else float(np.median(st.CH[:, 6]))
+        b.messages.append(f"focal search: started at {f0:.2f} mm, finished at {f1:.2f} mm"
+                          + (" (median of the zoom)" if not focal_g else ""))
     out = Outcome(b, st)
+    if animated and g is not None:
+        out.st = st = g.st = _zoom_level(b, st, out, opts, cancel)
     if g is not None:
         out.row_ok[:] = g.reg
         out.pt_ok[:] = g.tri
@@ -82,6 +94,97 @@ def run(project, opts, progress=None, cancel=None) -> Outcome:
     _prog(progress, 0.9, 1.0, "Passive points")(0)
     _passive_and_mocap(project, b, out)
     return out
+
+
+def _zoom_profile_start(b: Build, st: State, obs_mask):
+    """Start values for an animated focal: the relative zoom between
+    consecutive frames from the spread of the tracks (median ratio of point
+    distances, which a pan or a roll does not change), chained from the first
+    frame, which keeps the start focal. Without it the two-view start reads
+    the zoom as a dolly and lands in a wrong minimum."""
+    p = b.problem
+    obs = np.nonzero(obs_mask)[0]
+    for ci, c in enumerate(p.cams):
+        if c.role != "solve" or c.master >= 0 or len(c.frames) < 2:
+            continue
+        rows = np.arange(c.row0, c.row0 + len(c.frames))
+        free = b.final_fCH[rows, 6]
+        if not free.any():
+            continue
+        mine = obs[p.o_cam[obs] == ci]
+        by = {}
+        for o in mine:
+            by.setdefault(int(p.o_prow[o]), {})[int(p.o_pt[o])] = p.o_ideal[o]
+        z = np.ones(len(rows))
+        for k in range(1, len(rows)):
+            A, B = by.get(int(rows[k - 1]), {}), by.get(int(rows[k]), {})
+            com = sorted(A.keys() & B.keys())
+            ratio = 1.0
+            if len(com) >= 4:
+                a = np.array([A[i] for i in com])
+                bb = np.array([B[i] for i in com])
+                i, j = np.triu_indices(len(com), 1)
+                da = np.linalg.norm(a[i] - a[j], axis=1)
+                db = np.linalg.norm(bb[i] - bb[j], axis=1)
+                m = da > 0.02 * c.W
+                if m.sum() >= 3:
+                    ratio = float(np.clip(np.median(db[m] / da[m]), 0.8, 1.25))
+            z[k] = z[k - 1] * ratio
+        if np.ptp(np.log(z)) < 0.02:
+            continue   # no real zoom: keep the start focal
+        st.CH[rows[free], 6] = st.CH[rows[0], 6] * z[free]
+    b.messages.append("zoom start: relative focal per frame from the track spread")
+
+
+def _passes(p: Problem, st: State, opts, cancel, n=6) -> State:
+    """Restarted LM passes (fresh damping and robust weights) until the cost
+    stops moving: a zoom's focal level lies in a long flat valley where one
+    LM run stops early and the result depends on the start."""
+    base = _cost(p, st, cancel)
+    for _ in range(n):
+        st, info = Bundle(p, int(opts.max_iterations), cancel).run(st)
+        done = base - info.cost <= 1e-5 * base
+        base = float(info.cost)
+        if done:
+            break
+    return st
+
+
+def _zoom_level(b: Build, st: State, out: Outcome, opts, cancel) -> State:
+    """Converge the zoom fully, then check it: the shot is solved again from
+    this result with each half of the points (alternate points); if the two
+    halves put the focal curve more than ZOOM_SPLIT_TOL apart, the tracks do
+    not pin the focal down and the report warns."""
+    p = b.problem
+    if not p.o_active.any() or not p.fCH[:, 6].any():
+        return st
+    st = _passes(p, st, opts, cancel)
+    rows = np.nonzero(p.fCH[:, 6])[0]
+    pts = np.unique(p.o_pt[p.o_active & (p.o_orow < 0)])
+    if len(pts) < 16:
+        return st
+    act = p.o_active.copy()
+    levels = []
+    try:
+        for half in (pts[0::2], pts[1::2]):
+            p.o_active = act & np.isin(p.o_pt, half)
+            sh = _passes(p, st.copy(), opts, cancel, n=3)
+            levels.append(float(np.exp(np.mean(np.log(sh.CH[rows, 6] / st.CH[rows, 6])))))
+    finally:
+        p.o_active = act
+    spread = abs(levels[0] - levels[1]) / 2
+    b.messages.append(f"zoom check: halves of the points give focal x{levels[0]:.4f} / x{levels[1]:.4f}")
+    if spread > ZOOM_SPLIT_TOL:
+        out.warnings.append(
+            f"zoom focal is poorly determined: two halves of the points put the focal curve "
+            f"{100 * 2 * spread:.1f} % apart (expect several % error). Check it against lens data, add "
+            f"survey or constraints, or track more points with depth variation")
+    return st
+
+
+def _cost(p: Problem, st: State, cancel) -> float:
+    _, info = Bundle(p, 0, cancel).run(st)
+    return float(info.cost)
 
 
 def _avg_err(p: Problem, st: State) -> float:
@@ -431,10 +534,11 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
         for i, c in enumerate(p.cams):
             if c.role == "solve" and len(c.frames) >= 3:
                 rows = np.arange(c.row0, c.row0 + len(c.frames))
-                f = float(np.median(st.CH[rows, 6]))
-                w = float(getattr(b.opts, "focal_smoothness", 1.0)) * fpx / max(f, 1e-9)
+                # pixels per unit of log focal: a relative focal change e moves an
+                # image point at radius ~fpx by e * fpx
+                w = float(getattr(b.opts, "focal_smoothness", 1.0)) * fpx
                 if w > 0:
-                    out.append(T.SecondDifference(rows, [6], [w]))
+                    out.append(T.LogDifference(rows, 6, w, order=3))
     if rot:
         wp = np.nonzero(p.fPX & (p.point_obj < 0))[0]
         prim = [i for i, c in enumerate(p.cams) if c.pose_mode in ROT_MODES + ("nodal_offset",)]
@@ -467,7 +571,7 @@ def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
             if not ok:
                 ok = _init_object_in_rest(b, out, oi)
             if not ok:
-                b.messages.append(f"{b.obj_groups[oi].name}: could not start the object solve")
+                out.warnings.append(_object_hint(b, oi, "could not start the object solve"))
                 continue
         else:
             out.obj_ok[rows] = True
@@ -491,6 +595,40 @@ def _solve_objects(b: Build, out: Outcome, opts, cancel, prog):
         terms += _object_scale_prior(b, out, oi)
     p.extra_terms = terms
     out.st = _bundle_outer(b, out.st, opts, cancel, lambda f, t: prog(0.5 + 0.5 * f, t))
+    # never hand back a garbage object silently: an object whose points do not
+    # fit is reported and left unsolved (its curves and points are not written)
+    world_sel = np.nonzero(act & (p.o_orow < 0))[0]
+    e_world = float(np.median(_obs_err(p, out.st, world_sel))) if len(world_sel) else 1.0
+    for oi, o in enumerate(p.objs):
+        sel = np.nonzero(act & (p.o_orow >= o.row0) & (p.o_orow < o.row0 + len(o.shot)))[0]
+        if not len(sel):
+            continue
+        e = float(np.median(_obs_err(p, out.st, sel)))
+        if e > max(OBJ_BAD_PX, 10 * e_world):
+            rows = np.arange(o.row0, o.row0 + len(o.shot))
+            out.obj_ok[rows] = False
+            out.pt_ok[p.point_obj == oi] = False
+            out.warnings.append(_object_hint(b, oi, f"object solve failed (median error {e:.1f} px), "
+                                                    f"not written"))
+
+
+def _obs_err(p: Problem, st: State, sel):
+    r, ok = p.residuals(st, sel)
+    e = np.sqrt((r * r).sum(1))
+    e[~ok] = 1e6
+    return e
+
+
+def _object_hint(b: Build, oi: int, what: str) -> str:
+    p = b.problem
+    o = p.objs[oi]
+    mine = np.nonzero(p.point_obj == oi)[0]
+    m = (p.o_orow >= o.row0) & (p.o_orow < o.row0 + len(o.shot))
+    per_row = np.bincount(p.o_orow[m] - o.row0, minlength=max(len(o.shot), 1))
+    return (f"{b.obj_groups[oi].name}: {what}. An object group needs at least {OBJ_MIN_POINTS} points "
+            f"tracked together (not all on one line) over frames where the object turns or moves relative "
+            f"to the camera; it has {len(mine)} points, at most {int(np.max(per_row))} in one frame. "
+            f"Add points, or survey / lock its channels")
 
 
 def _object_has_scale(b: Build, oi: int) -> bool:
@@ -648,7 +786,9 @@ def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
     q.fpx = p.fpx
     q.robust, q.robust_px = p.robust, p.robust_px
     qs = State(st.CH[rows].copy(), np.zeros((0, 6)), np.zeros((len(pts), 3)), st.G.copy())
-    gr = init_free(q, qs, 0, np.arange(len(sub)), q.fCH, cancel=cancel, depth_target=p.scale)
+    # small objects (6-11 points): accept a start pair that sees all of them
+    gr = init_free(q, qs, 0, np.arange(len(sub)), q.fCH, cancel=cancel, depth_target=p.scale,
+                   min_common=int(np.clip(len(pts), OBJ_MIN_POINTS, 12)))
     if gr is None or gr.reg.sum() < 2:
         return False
     qs = gr.st

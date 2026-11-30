@@ -177,6 +177,9 @@ class SolverPanel(QWidget):
         drow.addWidget(self.dist_pick)
         bl.addLayout(drow)
         lay.addWidget(box)
+        # an animated focal is a solved focal (the solver implies it too)
+        self.c_zoom.toggled.connect(lambda on: on and self.c_focal.setChecked(True))
+        self.c_focal.toggled.connect(lambda on: on or self.c_zoom.setChecked(False))
 
         form2 = QFormLayout()
         self.loss = QComboBox()
@@ -407,7 +410,10 @@ class SolverPanel(QWidget):
 
 
 def format_report(rep, project) -> str:
-    lines = [f"Average error   {rep.average_px:.3f} px", f"Worst error     {rep.worst_px:.3f} px",
+    lines = []
+    if getattr(rep, "warnings", None):
+        lines += ["WARNING: this solve is suspect"] + [f"  ! {w}" for w in rep.warnings] + [""]
+    lines += [f"Average error   {rep.average_px:.3f} px", f"Worst error     {rep.worst_px:.3f} px",
              f"Frames solved   {rep.frames_solved}", f"Time            {rep.seconds:.2f} s", "", "Solved:"]
     lines += [f"  {p}" for p in rep.params_solved]
     for k, v in rep.focal_mm.items():
