@@ -347,17 +347,6 @@ class E2E:
         return out
 
     # --------------------------------------------------------- truth compare
-    def solved_cam(self, cam, f):
-        from rexjaw.core.geometry import xform
-
-        M = xform.camera_view(self.s.project, cam, f).cam2world if hasattr(xform.camera_view(
-            self.s.project, cam, f), "cam2world") else None
-        if M is None:
-            from rexjaw.core.solve import transforms as T
-
-            M = T.camera_to_world(cam, f)
-        return np.asarray(M, float)
-
     def static_points(self):
         from rexjaw.core.geometry import xform
 
@@ -401,8 +390,7 @@ class E2E:
             Rs, Rt = [], []
             for fs, d in tc["frames"].items():
                 f = int(fs)
-                M = np.asarray(xform.camera_view(p, cam, f).__dict__.get("cam2world", None)
-                               if False else _cam2world(cam, f))
+                M = _cam2world(cam, f)
                 Rs.append(M[:3, :3])
                 Rt.append(np.array(d["R_cam2world"]))
                 foc.append(xform.focal_mm(cam, lens, f) - d["focal_mm"])
@@ -659,21 +647,20 @@ class E2E:
         else:
             out["maya_tx_at_mid"] = f"not found among {list(curves)[:8]}"
         # 2D tracks (bottom-left origin per the format description)
-        t3 = (exp / "tracks3de.txt").read_text().split()
+        t3 = [ln.strip() for ln in (exp / "tracks3de.txt").read_text().splitlines() if ln.strip()]
         n = int(t3[0])
         i, worst, cnt = 1, 0.0, 0
         names = {pt.name: pt for g in p.groups for pt in g.points}
         H_ = cam.height
         for _ in range(n):
-            name = t3[i]
-            _col = t3[i + 1]
-            k = int(t3[i + 2])
+            name, k = t3[i], int(t3[i + 2])
             i += 3
             pt = names.get(name)
             tr = pt.tracks.get(cam.id) if pt is not None else None
             for _j in range(k):
-                fr, x, y = int(t3[i]), float(t3[i + 1]), float(t3[i + 2])
-                i += 3
+                fr, x, y = t3[i].split()
+                fr, x, y = int(fr), float(x), float(y)
+                i += 1
                 if tr is not None:
                     idx = np.nonzero(np.asarray(tr.frames) == fr)[0]
                     if len(idx):
@@ -786,13 +773,21 @@ class E2E:
             if r.returncode != want:
                 self.defect("pipeline", "major", f"CLI {k}: exit {r.returncode} (expected {want}): "
                             f"{(r.stdout + r.stderr).strip()[-300:]}")
-        # the CLI and the dialog must write identical files
-        a, b = self.out / "export" / "scene.ma", cdir / "cli.ma"
+        # the CLI and the dialog must write identical files (same project, same options)
+        from rexjaw.ui.extensions.pipeline_export import ExportDialog
+
+        dlg = ExportDialog(self.win, "maya")
+        dlg.path.setText(str(cdir / "cli.ma").replace("cli.ma", "dialog_copy/cli.ma"))
+        dlg.do_export()
+        dlg.close()
+        a, b = cdir / "dialog_copy" / "cli.ma", cdir / "cli.ma"
         if a.exists() and b.exists():
-            same = a.read_bytes() == b.read_bytes()
+            norm = lambda t: [ln for ln in t.splitlines() if not ln.startswith(("//Name:", "// End of"))]
+            same = norm(a.read_text()) == norm(b.read_text())
             out["maya_dialog_equals_cli"] = same
             if not same:
-                self.defect("pipeline", "minor", "Maya export from the dialog and from the CLI differ")
+                diff = [x for x, y in zip(norm(a.read_text()), norm(b.read_text())) if x != y][:3]
+                self.defect("pipeline", "minor", f"Maya export from the dialog and from the CLI differ: {diff}")
         if (cdir / "resolved.rjt").exists():
             from rexjaw.api import Session
 

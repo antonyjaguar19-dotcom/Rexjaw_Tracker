@@ -203,12 +203,14 @@ def main(argv=None) -> int:
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("--ss", type=int, default=2, help="supersamples per axis (time samples for blur = ss^2)")
     ap.add_argument("--workers", type=int, default=0)
+    ap.add_argument("--truth-only", action="store_true", help="rewrite truth.json, keep the images")
     a = ap.parse_args(argv)
     for n in a.names:
         if n not in SHOTS:
             ap.error(f"unknown shot {n}; choose from {SHOTS}")
         t0 = time.perf_counter()
-        folder = generate(n, Path(a.out), ss=a.ss, workers=a.workers, frames=a.frames, scale=a.scale)
+        folder = generate(n, Path(a.out), ss=a.ss, workers=a.workers, frames=a.frames, scale=a.scale,
+                          render=not a.truth_only)
         print(f"  -> {folder} in {time.perf_counter() - t0:.1f} s", flush=True)
     return 0
 

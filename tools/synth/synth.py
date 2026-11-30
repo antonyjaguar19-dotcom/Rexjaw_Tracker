@@ -555,7 +555,7 @@ def _render_job(args):
 
 
 def generate(shot_fn_name: str, out_root: Path, ss: int = 2, workers: int = 0, frames: int | None = None,
-             scale: float = 1.0, log=print) -> Path:
+             scale: float = 1.0, log=print, render: bool = True) -> Path:
     """Render a shot (all its cameras) and write images + truth.json. Returns the shot folder."""
     from tools.synth import shots as S
 
@@ -591,10 +591,13 @@ def generate(shot_fn_name: str, out_root: Path, ss: int = 2, workers: int = 0, f
         ct["tracks"] = tracks
         truth["cameras"][cam.name] = ct
     seen = set().union(*[set(c["tracks"]) for c in truth["cameras"].values()]) if truth["cameras"] else set()
+    t_first = min(c.first_frame + c.frame_offset for c in shot.cameras)
     for f in feats:
         if f["id"] in seen:
+            # static objects: world position; moving objects: position in the object's own space
+            pos = f["local"] if f["moving"] else _world(shot.scene, f, t_first).tolist()
             truth["points"].append({"id": f["id"], "object": f["object"], "moving": f["moving"],
-                                    "pos": [round(v, 6) for v in f["local"]],
+                                    "pos": [round(v, 6) for v in pos],
                                     "space": "object" if f["moving"] else "world"})
     first = min(c.first_frame + c.frame_offset for c in shot.cameras)
     last = max(c.last_frame + c.frame_offset for c in shot.cameras)
@@ -604,6 +607,8 @@ def generate(shot_fn_name: str, out_root: Path, ss: int = 2, workers: int = 0, f
                 str(f): {"t": obj.pose(f).C.round(6).tolist(), "r_deg": zxy_from_matrix(obj.pose(f).R).round(6).tolist(),
                          "R_obj2world": obj.pose(f).R.round(9).tolist()} for f in range(first, last + 1)}}
     (folder / "truth.json").write_text(json.dumps(truth, indent=1), encoding="utf-8")
+    if not render:
+        return folder
     n = workers or max(1, (os.cpu_count() or 2) - 2)
     log(f"{shot.name}: {len(jobs)} frames, {len(truth['points'])} truth points, {n} workers")
     if n <= 1:
