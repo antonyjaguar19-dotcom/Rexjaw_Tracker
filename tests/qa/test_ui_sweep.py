@@ -40,8 +40,19 @@ def _run_and_sweep_new_windows(env, before: set) -> list:
 
 # ------------------------------------------------------------------ actions
 
+# Controls that hang the application (they cannot be run without killing the
+# sweep); each is reported as a failure that names its defect.
+HANGS = {
+    "file.import_footage": "B1: changing footage while plate loads are queued deadlocks the UI thread "
+                           "(FrameCache.cancel_pending runs Future callbacks under its lock)",
+}
+HANG_BUTTONS = {"dock.footage": ("Browse...",)}
+
 
 def test_action(env, action_id):
+    if action_id in HANGS:
+        env.driver.report.add(H.Check("action", action_id, "fail", "not run, hangs the app: " + HANGS[action_id]))
+        pytest.fail(HANGS[action_id])
     env.reset()
     act = env.win.reg[action_id]
     if not act.isEnabled():
@@ -55,6 +66,18 @@ def test_action(env, action_id):
         env.driver.report.add(H.Check("action", action_id, "skip", "disabled in the fixture project"))
         pytest.skip("disabled in the fixture project")
     before = {id(w) for w in QApplication.topLevelWidgets() if w.isVisible()}
+    if action_id in ("edit.undo", "edit.redo"):
+        # these change the project by moving along the undo stack: check that directly
+        s = env.win.session
+        fp0, d0 = H.fingerprint(s.project), s.undo_stack.depth
+        c = env.driver.run("action", f"{action_id} [{act.text().replace('&', '')}]", act.trigger,
+                           check_undo=False)
+        moved = s.undo_stack.depth - d0
+        want = -1 if action_id == "edit.undo" else 1
+        if c.status != "fail" and (moved != want or H.fingerprint(s.project) == fp0):
+            c.status, c.detail = "fail", f"undo stack moved {moved} (want {want}) or project unchanged"
+        assert c.status != "fail", _fail_text([c])
+        return
     c = env.driver.run("action", f"{action_id} [{act.text().replace('&', '')}]", act.trigger)
     extra = _run_and_sweep_new_windows(env, before)
     bad = [c] + extra
@@ -234,11 +257,18 @@ def test_dock_controls(env, dock_name):
     H.settle(20)
     root = getattr(dock, "panel", None) or dock.widget()
     n0 = len(env.driver.report.checks)
-    n = H.sweep_widget_tree(env.driver, root, f"dock {dock_name}", limit=300)
+    hang = HANG_BUTTONS.get(dock_name, ())
+
+    def skip(w):
+        return getattr(w, "text", None) is not None and callable(w.text) and w.text() in hang
+
+    n = H.sweep_widget_tree(env.driver, root, f"dock {dock_name}", skip=skip, limit=300)
     env.wait_idle()
     # widgets rebuilt by the first pass (tables, attribute rows) get a second pass
     if shiboken6.isValid(root):
-        n += H.sweep_widget_tree(env.driver, root, f"dock {dock_name} (pass 2)", limit=100)
+        n += H.sweep_widget_tree(env.driver, root, f"dock {dock_name} (pass 2)", skip=skip, limit=100)
+    for label in hang:
+        env.driver.report.add(H.Check(f"dock {dock_name}", label, "fail", "not run, hangs the app: " + HANGS["file.import_footage"]))
     env.wait_idle()
     checks = env.driver.report.checks[n0:]
     assert n > 0 or dock_name in ("dock.log",), f"{dock_name}: no controls found"
