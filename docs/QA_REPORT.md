@@ -538,3 +538,46 @@ Blender and the M3 warning is what I asked for, but the footage-change crash is 
 Only B1 blocks the beta. With B1 fixed (`test_B1c` passing, its strict xfail removed, and
 `tools/qa_b1_stress.py` surviving 10 of 10 runs), I expect to approve the artist beta; m6 and N2 can
 go into the beta as known minors.
+
+## Re-test after fix round 3
+
+`main` at `bc83854` merged into team/qa (fast-forward over QA's own `563e7be`), core rebuilt. Fix round 3
+touches only `frame_cache.py`, `main_window.py`, `track_panels.py`, `cli.py` and docs; the solver, lens,
+tracker and exporters are unchanged, so the gate reports and the 9 synthetic shots of round 2 still stand
+(the phase gates inside `pytest` pass again). Raw output: `build/qa/full_suite_r3.txt`,
+`build/qa/b1_r3_*.txt`, `build/qa/n2_stderr_*.txt`.
+
+### Suites and gates
+
+| Check | Result |
+| --- | --- |
+| `pytest -q` (product + tests/qa) | **476 passed, 5 skipped (DCC), 3 xfailed** (550 s); the 3 xfails are the harness-state checks only. `test_B1c_...` now runs without its mark and passes; `tests/test_fix_round2.py` (incl. `test_N2_*`) passes |
+| UI sweep | 177 tests, **1,677 interactions: 1,583 pass, 82 warn, 3 fail, 9 skip**; the 3 fails are the attribute-editor harness artefact as before. Import Footage and Footage Browse... (both passes) pass; offscreen minimum window 1775x791 |
+| B1 sweep checks in isolation (`-k "footage or window_fits or B1"`, now 6 tests incl. `test_B1c`) | **8 / 8 runs pass** |
+| B1 stress `tools/qa_b1_stress.py` | **10 / 10 runs of 60 footage changes survive** (was 4 of 9 crashing), and **5 / 5 runs of 200** (1,600 footage changes in all, menu and Browse..., with loads queued), 0 left pending |
+| Frames still reach the viewport (queued frame-ready signal) | the decoded image is in the viewport 0.44 s after File > Import Footage and 2-6 ms after each jump (1040, 1003, 1025, 1047) |
+| Desktop screenshots (`docs/qa_screens/`, real GPU) | 3 layouts and 20 panels retaken, no truncated tab, minimum window size Tracking 1176x859, Solving 1029x499, Lineup 978x478 (real fonts) |
+
+### Per defect
+
+| Defect | Status | Evidence |
+| --- | --- | --- |
+| **B1** footage change while loading | **FIXED** | `request()` hands back a pending load only while it is not done, `cancel_pending()` puts back only loads still running, and the frame-ready signal is a queued connection, so `_show_frame` cannot re-enter itself even if a done load were handed out. Deterministic `test_B1c` passes; stress and sweep results above; no fatal exception in any run. A load that finishes between the `done()` check and the `setdefault` can still go back into `_pending`, but it is now harmless: `request()` replaces it and nothing recurses |
+| **N2** CLI warnings | **FIXED** | `rexjaw solve build/qa/e2e/zoom/shot.rjt --animated-focal`: stderr has the full "WARNING: zoom focal is poorly determined and cannot be trusted: ... Do not deliver this camera. ..." line, exit 0. With `--fail-on-warning`: same warning plus "1 solver warning(s) and --fail-on-warning is set", **exit 5**. nodal_pan with `--fail-on-warning`: no warning, exit 0. `docs/api/cli.md` and `docs/BETA_NOTES.md` mention the flag |
+| **m6** narrow panels | **FIXED** | Points table columns sized to content, Name 110 px: Name 110 / Group 93 / Frames 66 / Error 54 px. At the default 380 px left dock all four show in full (`r3_points_default.png`, `layout_tracking.png`); Weight, Mode, Locked, Hidden scroll, which is normal for a table. Panel: no scroll bar, nothing clipped at 380 or 320 px. Only if the artist narrows the dock to 320 px is Error partly hidden (`r3_points_320.png`). Window minimum fits 1920 in every layout |
+| M3, M9, m9 | ACCEPTED (documented beta limits, unchanged) | `docs/BETA_NOTES.md` |
+
+### New defects
+
+None.
+
+### Verdict after fix round 3
+
+**APPROVED FOR ARTIST BETA**
+
+Of the 30 defects (28 from the first pass, N1 and N2 from the re-tests), **27 are fixed** and **3 are
+accepted as documented beta limits** (M3 zoom without lens data, unsupported and warned about; M9 a point
+tracked past a grazing angle, minor; m9 rolling-shutter readout on a constant pan). **None is open.**
+
+Not a defect, but still required before release beyond the beta (from `docs/BETA_NOTES.md`): file Science-D-Visions'
+written confirmation of the LDPK licence in `docs/THIRD_PARTY.md`.
