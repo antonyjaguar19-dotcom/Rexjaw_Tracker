@@ -462,7 +462,7 @@ that M5 makes the object solve work. Needs a check in real Blender (`integration
 
 ### Verdict after fix round 1
 
-**NOT APPROVED.** 26 of the 28 defects are fixed or acceptable, and the gates are all green, but:
+**NOT APPROVED.** Of the 28 defects, 22 are fixed, m9 is accepted as a documented limit, M9 and m6 are partly fixed, M3 is partly fixed but not acceptable, m7 was not re-verified and B1 is not fixed. All gates are green, but:
 
 | Open | Severity | Owner |
 | --- | --- | --- |
