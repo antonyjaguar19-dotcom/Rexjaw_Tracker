@@ -18,10 +18,10 @@ import time
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtGui import QAction, QColor, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
 from rexjaw.core.solve import SolveOptions, survey
 from rexjaw.core.solve.api import LOSSES, MODES
@@ -33,7 +33,8 @@ MODE_LABELS = {"free": "Free move", "nodal": "Nodal (tripod)", "fixed_position":
 
 
 def parse_frames(text: str) -> list[int]:
-    """'5-8, 12' -> [5, 6, 7, 8, 12]."""
+    """'5-8, 12' -> [5, 6, 7, 8, 12]. Raises ValueError with a readable message
+    on anything that is not a frame number or a range."""
     out: list[int] = []
     for part in re.split(r"[,\s]+", text.strip()):
         if not part:
@@ -42,9 +43,45 @@ def parse_frames(text: str) -> list[int]:
         if m:
             a, b = int(m.group(1)), int(m.group(2))
             out += list(range(min(a, b), max(a, b) + 1))
-        else:
+        elif re.fullmatch(r"-?\d+", part):
             out.append(int(part))
+        else:
+            raise ValueError(f"'Solve only': '{part}' is not a frame number or a range (e.g. 5-8, 12)")
     return sorted(set(out))
+
+
+def parse_distortion(text: str, known=()) -> list[str]:
+    """Distortion parameter names from the "Solve for" field.
+
+    Names are separated by commas, semicolons or new lines, because lens
+    parameter names contain spaces ("Quartic Distortion - Degree 4"). A piece
+    that is not a known name is also tried as a run of known names separated by
+    spaces ("Distortion Quartic Distortion"); otherwise it is kept as typed so
+    the solver reports the bad name. Matching ignores case and extra spaces;
+    the result uses the model's spelling, without duplicates."""
+    canon = {" ".join(k.split()).lower(): k for k in known}
+    out: list[str] = []
+    for piece in re.split(r"[,;\n]+", text):
+        words = piece.split()
+        if not words:
+            continue
+        whole = canon.get(" ".join(words).lower())
+        if whole is not None or not canon:
+            out.append(whole or " ".join(words))
+            continue
+        names, i = [], 0
+        while i < len(words):
+            for j in range(len(words), i, -1):          # longest known name first
+                hit = canon.get(" ".join(words[i:j]).lower())
+                if hit is not None:
+                    names.append(hit)
+                    i = j
+                    break
+            else:
+                names = None
+                break
+        out += names if names else [" ".join(words)]
+    return list(dict.fromkeys(out))
 
 
 class _Worker(QObject):
@@ -120,10 +157,25 @@ class SolverPanel(QWidget):
         self.c_stereo = QCheckBox("Stereo interocular / convergence")
         self.c_points = QCheckBox("Points")
         self.c_points.setChecked(True)
-        self.dist = QLineEdit()
-        self.dist.setPlaceholderText("distortion parameters, e.g. k1 k2")
-        for w in (self.c_focal, self.c_zoom, self.c_center, self.c_rs, self.c_stereo, self.c_points, self.dist):
+        for w in (self.c_focal, self.c_zoom, self.c_center, self.c_rs, self.c_stereo, self.c_points):
             bl.addWidget(w)
+        # Distortion parameters: a checklist built from the lens models in use
+        # (the "Distortion..." menu) that fills a comma-separated field.
+        drow = QHBoxLayout()
+        self.dist = QLineEdit()
+        self.dist.setPlaceholderText("distortion parameters, comma separated")
+        self.dist.setToolTip("Comma-separated lens parameter names, e.g. Distortion, Quartic Distortion.\n"
+                             "Use the Distortion... menu to tick them from the lens model.")
+        self.dist_pick = QToolButton()
+        self.dist_pick.setText("Distortion...")
+        self.dist_pick.setPopupMode(QToolButton.InstantPopup)
+        from PySide6.QtWidgets import QMenu
+        self.dist_menu = QMenu(self.dist_pick)
+        self.dist_menu.aboutToShow.connect(self._fill_dist_menu)
+        self.dist_pick.setMenu(self.dist_menu)
+        drow.addWidget(self.dist, 1)
+        drow.addWidget(self.dist_pick)
+        bl.addLayout(drow)
         lay.addWidget(box)
         # an animated focal is a solved focal (the solver implies it too)
         self.c_zoom.toggled.connect(lambda on: on and self.c_focal.setChecked(True))
@@ -209,6 +261,40 @@ class SolverPanel(QWidget):
         if not self.whole.isChecked():
             self._write_range(self.first.value(), self.last.value())
 
+    # ------------------------------------------------------ distortion list
+    def distortion_params(self) -> list[str]:
+        """Parameter names of the lens models of the cameras the solve uses."""
+        from rexjaw.core.lens import get_model
+        p = self.win.session.project
+        cams = p.cameras
+        if self.cameras.currentIndex() == 1 and self.win.active_camera() is not None:
+            cams = [self.win.active_camera()]
+        names: list[str] = []
+        for cam in cams:
+            lens = p.try_find(cam.lens_id) if cam.lens_id else None
+            if lens is not None:
+                names += [ps.name for ps in get_model(lens.model).params]
+        return list(dict.fromkeys(names))
+
+    def _fill_dist_menu(self) -> None:
+        self.dist_menu.clear()
+        known = self.distortion_params()
+        ticked = set(parse_distortion(self.dist.text(), known))
+        if not known:
+            a = self.dist_menu.addAction("(the lens has no distortion parameters)")
+            a.setEnabled(False)
+        for name in known:
+            a = QAction(name, self.dist_menu)
+            a.setCheckable(True)
+            a.setChecked(name in ticked)
+            a.toggled.connect(lambda on, n=name: self._tick_dist(n, on))
+            self.dist_menu.addAction(a)
+
+    def _tick_dist(self, name: str, on: bool) -> None:
+        cur = parse_distortion(self.dist.text(), self.distortion_params())
+        cur = [n for n in cur if n != name] + ([name] if on else [])
+        self.dist.setText(", ".join(cur))
+
     # ---------------------------------------------------------------- options
     def frame_range(self):
         """The project's solve range, or None for the whole shot."""
@@ -241,7 +327,7 @@ class SolverPanel(QWidget):
             animated_focal=self.c_zoom.isChecked(), solve_lens_center=self.c_center.isChecked(),
             solve_rolling_shutter=self.c_rs.isChecked(), solve_stereo=self.c_stereo.isChecked(),
             solve_points=self.c_points.isChecked(),
-            solve_distortion=[t for t in re.split(r"[,\s]+", self.dist.text().strip()) if t],
+            solve_distortion=parse_distortion(self.dist.text(), self.distortion_params()),
             robust_loss=self.loss.currentText(), max_iterations=self.iters.value(),
             focal_smoothness=self.smooth.value(), refine=refine)
 
@@ -253,7 +339,12 @@ class SolverPanel(QWidget):
     def start(self, refine: bool = False, frames=None, wait: bool = False) -> None:
         if self.running:
             return
-        opts = self.options(refine, frames)
+        try:
+            opts = self.options(refine, frames)
+        except ValueError as exc:  # e.g. text in "Solve only"
+            self.status.setText(str(exc))
+            log.error("%s", exc)
+            return
         project = copy.deepcopy(self.win.session.project)
         self._depth = self.win.session.undo_stack.depth
         self._t0 = time.perf_counter()

@@ -14,7 +14,7 @@ With 4+ points the mesh is aligned at once (same undo step). Entries are
 stored in Mesh.lineup (format in rexjaw/core/geometry/lineup.py).
 
 Hotkeys: Shift+W cycles the overlay mode, Ctrl+Shift+V cycles the compare
-mode, Alt+F toggles flicker, Alt+P projects the plate onto geometry in the
+mode, Shift+F toggles flicker, Shift+P projects the plate onto geometry in the
 3D views, Alt+M toggles lineup mode.
 """
 from __future__ import annotations
@@ -266,6 +266,9 @@ class PlateOverlay:
                 GL.glDisable(GL.GL_SCISSOR_TEST)
                 if r is not None:
                     r.end()
+                from rexjaw.ui.viewport import restore_qt_gl_state
+
+                restore_qt_gl_state()  # QA M8: keep Qt's text rendering intact
             except Exception:
                 pass
             p.endNativePainting()
@@ -486,9 +489,9 @@ def install(window):
     m.addAction(reg.add("view3d.compare_cycle", "Next compare mode", lambda: cycle("compare", COMPARE_MODES),
                         "Off, wipe, flicker, difference", default="Ctrl+Shift+V"))
     m.addAction(reg.add("view3d.flicker", "Flicker", lambda: ctx.set(
-        compare="off" if ctx.settings.compare == "flicker" else "flicker"), default="Alt+F"))
+        compare="off" if ctx.settings.compare == "flicker" else "flicker"), default="Shift+F"))
     m.addAction(reg.add("view3d.project_plate", "Project plate onto geometry (3D views)",
-                        lambda: ctx.set(project_plate=not ctx.settings.project_plate), default="Alt+P"))
+                        lambda: ctx.set(project_plate=not ctx.settings.project_plate), default="Shift+P"))
     m.addAction(reg.add("view3d.wipe_left", "Move wipe left", lambda: ctx.set(
         wipe_pos=max(0.0, ctx.settings.wipe_pos - 0.05))))
     m.addAction(reg.add("view3d.wipe_right", "Move wipe right", lambda: ctx.set(

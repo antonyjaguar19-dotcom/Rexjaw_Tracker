@@ -84,7 +84,9 @@ Write `project` in format `fmt` to `path`.  Returns the files written.
 
 Re-read an exported file and compare it with the scene.
 
-Returns {"channel_error": max abs difference of tx..rz (scene units / deg),
+Returns {"channel_error": max of the tx ty tz differences (scene units) and
+of the rotation angle between the file's and the scene's camera rotations
+(deg; compared as matrices, so equivalent Euler triples agree),
 "focal_error": mm, "projection_error_px": max over points and frames,
 "frames": n, "points": n}.
 
@@ -117,6 +119,9 @@ rotation channels and put a PostRotation of (0, -90, 0) on the camera model
 
 FBX stores animation keys as 32-bit floats (KeyValueFloat); keep scenes near
 the origin in sensible units (the default is cm) for sub-1e-4 precision.
+On the plate this costs ~1e-3 px even on unoriented solves; `readback.verify`
+compares only points that show on the plate (a point next to the camera plane
+projects to 1e5 px, where any rounding becomes whole pixels).
 
 Alembic: there is no Alembic SDK in this build and the Ogawa container is not
 reasonable to write by hand, so we do not write .abc.  Convert this FBX (or the

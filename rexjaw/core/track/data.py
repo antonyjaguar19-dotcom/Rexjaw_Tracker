@@ -128,6 +128,7 @@ class SetTrackExtra(Command):
             raise ValueError("path must not be empty")
         self.value = copy.deepcopy(value)
         self.old: Any = _MISSING
+        self.created = 0        # containers do() created (undo removes them again)
         self.label = label
 
     def _parent(self, project: Project, create: bool) -> dict | None:
@@ -140,8 +141,18 @@ class SetTrackExtra(Command):
             d = d[k]
         return d
 
+    def _depth_present(self, project: Project) -> int:
+        d, n = project.extra, 0
+        for k in (EXTRA_KEY,) + self.path[:-1]:
+            if not isinstance(d, dict) or k not in d:
+                break
+            d, n = d[k], n + 1
+        return n
+
     def do(self, project: Project) -> None:
+        before = self._depth_present(project)
         parent = self._parent(project, create=self.value is not None)
+        self.created = self._depth_present(project) - before
         key = self.path[-1]
         if parent is None:
             self.old = _MISSING
@@ -161,6 +172,17 @@ class SetTrackExtra(Command):
             parent.pop(self.path[-1], None)
         else:
             parent[self.path[-1]] = copy.deepcopy(self.old)
+        # Remove the containers do() created, if they are empty again, so the
+        # project is exactly as before (no {"track": {"points": {}}} left over).
+        keys = (EXTRA_KEY,) + self.path[:-1]
+        for n in range(len(keys), len(keys) - self.created, -1):
+            d = project.extra
+            for k in keys[:n - 1]:
+                d = d.get(k, {})
+            if isinstance(d.get(keys[n - 1]), dict) and not d[keys[n - 1]]:
+                d.pop(keys[n - 1])
+            else:
+                break
 
 
 # --------------------------------------------------------------- settings

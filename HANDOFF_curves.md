@@ -76,7 +76,7 @@ unchanged and older builds ignore the extra arrays.
 * **Follow selection** (on by default) lists only the objects selected in the Object Browser (a group brings its
   points). Off, or with nothing selected, it lists cameras, lenses, object groups and points.
 * Select channel rows (or a node row = all of its channels that have keys) to show them in the view.
-* **Isolate** lists only the selected channels (Alt+L toggles). **Show all** clears isolation and search.
+* **Isolate** lists only the selected channels (Ctrl+Shift+I toggles). **Show all** clears isolation and search.
 * **Lock column**: click the padlock on a channel to lock or unlock it, or on a node row to lock or unlock all of
   its channels. **Lock** / **Unlock** buttons (Ctrl+L / Ctrl+Shift+L) work on the selection. The right-click menu
   has the same entries plus the dynamic-table actions.
@@ -160,11 +160,11 @@ range plus witness spans.
 | `curves.frame` | Alt+G | Frame selection |
 | `curves.lock` | Ctrl+L | Lock selected channels |
 | `curves.unlock` | Ctrl+Shift+L | Unlock selected channels |
-| `curves.isolate` | Alt+L | Isolate / show all |
+| `curves.isolate` | Ctrl+Shift+I | Isolate / show all |
 | `curves.insert_key` | Alt+B | Key at current frame |
 | `curves.bake` | Ctrl+B | Bake targets to per-frame keys |
 | `curves.smooth` | Ctrl+Shift+F | Gaussian smooth with preview |
-| `curves.reduce` | Alt+R | Reduce keys with preview |
+| `curves.reduce` | Ctrl+Shift+D | Reduce keys with preview |
 
 Deleting keys has no hotkey, because Delete belongs to the main window. Use the Delete button or the right-click
 menu.

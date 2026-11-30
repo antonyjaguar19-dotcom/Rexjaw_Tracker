@@ -130,7 +130,7 @@ class TrackController(QObject):
     def track(self, direction: str, point_ids: list[str] | None = None) -> TrackRun | None:
         """Start a run on the selected points (or point_ids). Returns the run, or None."""
         if self.busy:
-            self.message("A tracking run is already going. Stop it first (Alt+T).")
+            self.message("A tracking run is already going. Stop it first (Ctrl+.).")
             return None
         cam = self.camera()
         if cam is None or self.plate_size() is None:
@@ -342,7 +342,7 @@ def install(window):
     a["fwd"] = add("track.forward", "Track &Forwards", lambda: ctl.track("forward"), "T")
     a["bwd"] = add("track.backward", "Track &Backwards", lambda: ctl.track("backward"), "Shift+T")
     a["both"] = add("track.both", "Track Both Ways (Blend)", lambda: ctl.track("both"), "Ctrl+T")
-    a["stop"] = add("track.stop", "&Stop Tracking", ctl.stop, "Alt+T")
+    a["stop"] = add("track.stop", "&Stop Tracking", ctl.stop, "Ctrl+.")
     for k in ("fwd", "bwd", "both", "stop"):
         m.addAction(a[k])
     m.addSeparator()
