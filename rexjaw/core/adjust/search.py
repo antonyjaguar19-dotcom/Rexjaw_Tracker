@@ -124,11 +124,12 @@ class AdjustResult:
         v = [t.shown_values[key] for t in self.trials if t.ok and t.error <= lim and key in t.shown_values]
         return (min(v), max(v))
 
-    def series(self, key: str) -> tuple[np.ndarray, np.ndarray]:
-        """(values, lowest error at each value) of one parameter, sorted by value."""
+    def series(self, key: str, grid_only: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        """(values, lowest error at each value) of one parameter, sorted by
+        value; `grid_only` leaves out the local refinement trials."""
         best: dict[float, float] = {}
         for t in self.trials:
-            if t.ok and key in t.shown_values:
+            if t.ok and key in t.shown_values and not (grid_only and t.stage == "refined"):
                 v = round(float(t.shown_values[key]), 9)
                 best[v] = min(best.get(v, math.inf), t.error)
         xs = np.array(sorted(best))
