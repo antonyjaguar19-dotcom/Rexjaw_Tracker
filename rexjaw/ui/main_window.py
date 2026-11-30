@@ -614,7 +614,9 @@ class MainWindow(QMainWindow):
             self.viewport.set_image(None, frame, proxy, missing=True)
         else:
             fut = self.plates.cache.request(k)
-            fut.add_done_callback(lambda _f, k=k: self._frame_ready.ready.emit(k))
+            # A cancelled load does not mean the frame is ready; ignoring it also
+            # keeps a cancel from re-entering _show_frame (QA B1).
+            fut.add_done_callback(lambda f, k=k: None if f.cancelled() else self._frame_ready.ready.emit(k))
         self._prefetch(cam, frame, proxy)
 
     def _on_frame_ready(self, key) -> None:

@@ -80,7 +80,6 @@ def test_M6_verify_accepts_equivalent_euler_angles(tmp_path):
     assert v["channel_error"] < 1e-4, v
 
 
-@pytest.mark.xfail(strict=True, reason="B1 still open after fix round 1: cancel now recurses (stack overflow)")
 def test_B1b_cancel_does_not_hand_back_the_cancelled_future():
     """B1 (re-test): cancel_pending() now cancels outside the lock, but the cancelled
     future stays in _pending until after Future.cancel() has run the callbacks. The

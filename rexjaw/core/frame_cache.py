@@ -62,8 +62,11 @@ class FrameCache:
                 f.set_result(None if v is self.MISSING else v)
                 return f
             f = self._pending.get(key)
-            if f is not None:
+            if f is not None and not f.cancelled():
                 return f
+            # a cancelled load is never handed out again (QA B1, second form:
+            # a done-callback that re-requested the frame got the same
+            # cancelled future back and recursed until the stack overflowed)
             f = self._pool.submit(self._load, key)
             self._pending[key] = f
             return f
@@ -88,14 +91,16 @@ class FrameCache:
         # Future.cancel() runs done-callbacks synchronously, and those callbacks
         # (the main window's frame-ready hook) read the cache, which takes this
         # lock. Collect under the lock, cancel after releasing it (QA B1).
+        # Take the futures out of _pending BEFORE cancelling them, so a callback
+        # that re-requests the frame starts a fresh load instead of receiving
+        # the future being cancelled. Futures already running cannot be
+        # cancelled; they go back into _pending unless something replaced them.
         with self._lock:
-            candidates = [(k, f) for k, f in self._pending.items() if k not in keep]
-        cancelled = [k for k, f in candidates if f.cancel()]
-        if cancelled:
-            with self._lock:
-                for k in cancelled:
-                    if self._pending.get(k) is not None and self._pending[k].cancelled():
-                        del self._pending[k]
+            candidates = [(k, self._pending.pop(k)) for k in list(self._pending) if k not in keep]
+        for k, f in candidates:
+            if not f.cancel():
+                with self._lock:
+                    self._pending.setdefault(k, f)
 
     # -------------------------------------------------------------- internals
 
