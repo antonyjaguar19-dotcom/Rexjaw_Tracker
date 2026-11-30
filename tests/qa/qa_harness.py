@@ -350,7 +350,27 @@ class Dialogs:
         self._patch(QMenu, "exec", menu_exec, static=False)
         if hasattr(QMenu, "exec_"):
             self._patch(QMenu, "exec_", menu_exec, static=False)
+
+        # A class-attribute patch does not reach QMenu.exec on plain QMenu instances in
+        # this PySide6 (the C++ overload set wins), so the app modules get a QMenu
+        # subclass whose Python exec() records the menu instead of blocking.
+        class ScriptedMenu(QMenu):
+            def exec(self, *a, **k):
+                return menu_exec(self, *a, **k)
+
+            exec_ = exec
+
+        self._menu_cls = ScriptedMenu
+        self.patch_menu_modules()
         return self
+
+    def patch_menu_modules(self) -> None:
+        """Swap QMenu for the scripted subclass in every loaded rexjaw module (call again
+        after the main window has loaded its extensions)."""
+        for name, mod in list(sys.modules.items()):
+            if name.startswith("rexjaw") and getattr(mod, "QMenu", None) is QMenu:
+                self._orig.append((mod, "QMenu", QMenu))
+                setattr(mod, "QMenu", self._menu_cls)
 
     def uninstall(self) -> None:
         for cls, name, orig in reversed(self._orig):

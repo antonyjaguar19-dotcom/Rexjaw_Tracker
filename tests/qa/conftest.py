@@ -172,6 +172,7 @@ def env(qapp, qa_data, tmp_path_factory, request):
     ]
     dialogs.install()
     win = _new_window()
+    dialogs.patch_menu_modules()
     win.show()
     H.settle(50)
     driver = H.Driver(win, trap, dialogs)
