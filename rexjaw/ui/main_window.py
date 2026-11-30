@@ -87,7 +87,14 @@ class MainWindow(QMainWindow):
         self._frame_ready = _FrameReady()
         self._frame_ready.ready.connect(self._on_frame_ready)
 
-        self.resize(1500, 900)
+        from PySide6.QtGui import QGuiApplication
+
+        _scr = QGuiApplication.primaryScreen()
+        if _scr is not None:  # never open larger than the screen's free area
+            _av = _scr.availableGeometry()
+            self.resize(min(1500, int(_av.width() * 0.92)), min(900, int(_av.height() * 0.92)))
+        else:
+            self.resize(1500, 900)
         self.setDockNestingEnabled(True)
         self.viewport = Viewport2D()
         self.playback = PlaybackController(self)
@@ -302,12 +309,41 @@ class MainWindow(QMainWindow):
         self.layout_combo.activated.connect(lambda _i: self.apply_layout(self.layout_combo.currentText()))
         tb.addWidget(self.layout_combo)
 
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        # Dock layout can grow the window before its first show; keep it on screen.
+        screen = self.screen()
+        if screen is None or self.isMaximized() or self.isFullScreen():
+            return
+        av = screen.availableGeometry()
+        fg = self.frameGeometry()
+        extra_w, extra_h = fg.width() - self.width(), fg.height() - self.height()
+        w = min(self.width(), av.width() - extra_w)
+        h = min(self.height(), av.height() - extra_h)
+        if (w, h) != (self.width(), self.height()):
+            self.resize(max(w, self.minimumSizeHint().width()), max(h, self.minimumSizeHint().height()))
+        if not av.contains(self.frameGeometry().topLeft()):
+            self.move(av.topLeft())
+
     # ------------------------------------------------------------- extensions
 
     def add_dock(self, widget, title: str, name: str, area=Qt.RightDockWidgetArea,
                  layouts: tuple[str, ...] = BUILT_IN) -> QDockWidget:
-        """Add a panel from an extension. `layouts` = built-in layouts showing it."""
-        d = self._dock(title, name, widget)
+        """Add a panel from an extension. `layouts` = built-in layouts showing it.
+
+        The panel sits in a scroll area so a tall panel never forces the main
+        window to grow past the screen; built-in layouts tab panels together."""
+        from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QScrollArea
+
+        holder = widget
+        if not isinstance(widget, QAbstractScrollArea):
+            holder = QScrollArea()
+            holder.setWidgetResizable(True)
+            holder.setFrameShape(QFrame.NoFrame)
+            holder.setWidget(widget)
+            holder.setMinimumSize(120, 80)
+        d = self._dock(title, name, holder)
+        d.panel = widget  # the extension's own widget
         self.addDockWidget(area, d)
         self.docks.append(d)
         self.extension_docks[name] = (d, area, set(layouts))
@@ -347,8 +383,19 @@ class MainWindow(QMainWindow):
         }.get(name, (True,) * 5)
         for d, visible in zip(self.base_docks, show):
             d.setVisible(visible)
+        # Extension panels join the tab stack of their side instead of stacking
+        # up, so the window keeps a sane minimum size with many panels open.
+        anchors = {Qt.LeftDockWidgetArea: self.dock_browser, Qt.RightDockWidgetArea: self.dock_attrs,
+                   Qt.BottomDockWidgetArea: self.dock_log}
+        last = dict(anchors)
         for d, area, layouts in getattr(self, "extension_docks", {}).values():
             self.addDockWidget(area, d)
+            anchor = last.get(area)
+            if anchor is not None and anchor is not d:
+                self.tabifyDockWidget(anchor, d)
+                last[area] = d
+            elif area not in last:
+                last[area] = d
             d.setVisible(name in layouts)
         self.dock_footage.raise_() if name == "Tracking" else self.dock_attrs.raise_()
         self.resizeDocks([self.dock_browser, self.dock_attrs], [280, 340], Qt.Horizontal)
