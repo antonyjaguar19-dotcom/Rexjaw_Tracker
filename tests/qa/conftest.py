@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import qa_harness as H  # noqa: E402
 
 REPORT_DIR = H.ROOT / "build" / "qa"
-BUSY_THREADS = ("rexjaw-", "parameter-adjustment")
+BUSY_THREADS = ("rexjaw-track", "parameter-adjustment")   # not the persistent rexjaw-read decode pool
 
 
 def _app():
@@ -120,6 +120,13 @@ class Env:
             H.settle(20)
             busy = any(t.isRunning() for t in self.win.findChildren(QThread))
             busy = busy or any(th.is_alive() and th.name.startswith(BUSY_THREADS) for th in threading.enumerate())
+            # Let queued plate loads finish: clearing the frame cache while loads are pending
+            # deadlocks the app (defect B1, tests/qa/test_regressions.py); the sweep must not
+            # stop at the first hang, so it waits for the decode queue to drain.
+            try:
+                busy = busy or bool(self.win.plates.cache._pending)
+            except AttributeError:
+                pass
             quiet = 0 if busy else quiet + 1
             if quiet >= 3:
                 return True

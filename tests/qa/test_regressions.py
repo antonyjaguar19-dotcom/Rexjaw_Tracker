@@ -1,0 +1,78 @@
+"""Regression tests for defects found by QA (docs/QA_REPORT.md). They fail
+until the defect is fixed; each names its defect id."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_B1_frame_cache_clear_with_pending_loads_does_not_deadlock():
+    """B1: FrameCache.cancel_pending() cancels futures while holding its lock;
+    Future.cancel() runs done-callbacks synchronously, and the main window's
+    callback (_on_frame_ready -> _show_frame) calls cache.get(), which takes
+    the same non-reentrant lock -> the UI thread hangs for ever (seen on
+    File > Import Footage right after opening a project)."""
+    # Run in a child process: a deadlocked cache would also hang this interpreter at exit.
+    code = """
+import threading, sys
+from rexjaw.core.frame_cache import FrameCache
+gate = threading.Event()
+def slow_loader(key):
+    gate.wait(5)
+    return None
+cache = FrameCache(slow_loader, 1 << 20, workers=1)
+futures = [cache.request(k) for k in range(4)]       # 1 running, 3 queued
+for f in futures:
+    f.add_done_callback(lambda _f: cache.get(0))     # what main_window does
+cache.clear()
+gate.set()
+print("clear returned")
+"""
+    try:
+        r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=30)
+        ok = "clear returned" in r.stdout
+    except subprocess.TimeoutExpired:
+        ok = False
+    assert ok, "FrameCache.clear() deadlocked: a done-callback re-entered the cache lock"
+
+
+def test_M1_solver_panel_accepts_distortion_names_with_spaces(qapp):
+    """M1: the Solver panel splits the distortion field on spaces."""
+    from rexjaw.core.config import Hotkeys, Prefs
+    from rexjaw.ui.main_window import MainWindow
+
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    try:
+        panel = next(d for d in win.docks if d.objectName() == "dock.solve").panel
+        panel.dist.setText("Distortion - Degree 2, Quartic Distortion - Degree 4")
+        names = panel.options().solve_distortion
+        assert names == ["Distortion - Degree 2", "Quartic Distortion - Degree 4"], names
+    finally:
+        win.session.undo_stack.set_clean()
+        win.close()
+
+
+def test_M6_verify_accepts_equivalent_euler_angles(tmp_path):
+    """M6: a camera whose ZXY middle angle is past 90 deg exports correctly but
+    verify reports a 180 deg channel error."""
+    import numpy as np
+
+    from rexjaw.core.export import ExportOptions, export_scene
+    from rexjaw.core.export.demo import solved_shot
+    from rexjaw.core.export.readback import verify
+    from rexjaw.core.scene import Curve
+
+    s = solved_shot(tmp_path, n_frames=6, width=320, height=180)
+    cam = s.project.cameras[0]
+    fr = np.array([cam.first_frame, cam.last_frame])
+    # the same orientations written as the other Euler triple: (180 - rx, ry + 180, rz + 180)
+    for ch, f in (("rx", lambda v: 180.0 - v), ("ry", lambda v: v + 180.0), ("rz", lambda v: v + 180.0)):
+        c = cam.curves[ch]
+        s.set_curve(cam.id, ch, Curve(fr, [f(c.evaluate(x)) for x in fr]))
+    res = export_scene(s.project, "maya", tmp_path / "x.ma", ExportOptions())
+    v = verify(s.project, "maya", res.files[0], ExportOptions())
+    assert v["projection_error_px"] < 1e-3
+    assert v["channel_error"] < 1e-4, v
