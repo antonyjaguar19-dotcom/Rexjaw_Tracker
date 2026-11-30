@@ -110,3 +110,48 @@ print("calls", calls[0])
     r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
     n = int(r.stdout.split()[-1]) if "calls" in r.stdout else 10 ** 6
     assert n < 20, f"done-callbacks ran {n} times: a cancelled future is handed back by request()"
+
+
+@pytest.mark.xfail(strict=True, reason="B1 still open after fix round 2: a load finishing during cancel_pending() stays in _pending")
+def test_B1c_finished_load_is_not_left_pending():
+    """B1 (re-test 2): cancel_pending() pops every pending future, then calls cancel()
+    outside the lock and puts back the ones that cannot be cancelled. A load that
+    finishes in between (decode ends at that moment) goes back into _pending already
+    done, and stays there for good (cancel() of a done future always fails, so every
+    later cancel_pending() puts it back again). Once its frame leaves the cache (a
+    footage change, or the LRU budget on a long plate), request() hands out that done
+    future, the main window's callback runs at once, re-requests, and so on: stack
+    overflow (tools/qa_b1_stress.py crashes 4 of 9 runs)."""
+    code = """
+import threading
+from rexjaw.core.frame_cache import FrameCache
+gate, running = threading.Event(), threading.Event()
+def loader(key):
+    running.set()
+    gate.wait(5)
+    return None
+cache = FrameCache(loader, 1 << 20, workers=1)
+f = cache.request("k")
+running.wait(5)
+real_cancel = f.cancel
+def racy_cancel():                 # the decode ends just before cancel() is called
+    gate.set()
+    while not f.done():
+        pass
+    return real_cancel()
+f.cancel = racy_cancel
+cache.cancel_pending()
+cache.clear()
+calls = [0]
+def cb(fut, k):                    # MainWindow._show_frame / _on_frame_ready
+    calls[0] += 1
+    if calls[0] > 200 or fut.cancelled():
+        return
+    if cache.get(k) is None:
+        cache.request(k).add_done_callback(lambda f2, k=k: cb(f2, k))
+cache.request("k").add_done_callback(lambda f2: cb(f2, "k"))
+print("calls", calls[0])
+"""
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
+    n = int(r.stdout.split()[-1]) if "calls" in r.stdout else 10 ** 6
+    assert n < 20, f"done-callbacks ran {n} times: a finished load was left in _pending and handed out again"
