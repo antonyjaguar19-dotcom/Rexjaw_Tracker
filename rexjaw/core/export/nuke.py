@@ -12,8 +12,8 @@ The lens-distortion node uses the node class and knob names of the LDPK Nuke
 plugin that studios install with LDPK.  Parameter knobs are derived from the
 parameter names of our lens model (`rexjaw.core.lens.get_model(name).params`),
 never hard-coded.  The class names and the context-knob names come from the
-mapping table below, which is UNVERIFIED until the LDPK sources are merged into
-third_party/ldpk/ (see HANDOFF_pipeline.md); a studio can override any of it
+mapping table below (checked against an installed LDPK Nuke plugin, not yet
+against LDPK sources; see HANDOFF_pipeline.md); a studio can override any of it
 with a JSON profile (ExportOptions.ld_profile).
 """
 from __future__ import annotations
@@ -30,15 +30,18 @@ from rexjaw.core.export.scene_eval import CameraExport, Snapshot, footage_patter
 from rexjaw.core.export.transforms import euler_filter, matrix_to_euler
 
 # ---------------------------------------------------------------------------
-# LDPK Nuke plugin mapping.  UNVERIFIED: written from the plugin's public node
-# names; check against third_party/ldpk/ once the lens branch is merged.
+# LDPK Nuke plugin mapping.  Not checked against LDPK sources (third_party/ldpk
+# is not in the repo).  Checked on 30 Nov 2026 against the LDPK Nuke plugin
+# installed on the build machine (Nuke 15.0v4): all six classes exist and have
+# every context knob, the "direction" knob (distort/undistort) and one knob per
+# parameter of our models (tests/test_phase10_dcc.py, opt-in).
 # Our model name -> Nuke node class of the LDPK plugin.
 LDPK_NUKE_CLASSES = {
     "classic": "LD_3DE_Classic_LD_Model",
     "radial_standard_deg4": "LD_3DE4_Radial_Standard_Degree_4",
     "radial_fisheye_deg8": "LD_3DE4_Radial_Fisheye_Degree_8",
     "anamorphic_standard_deg4": "LD_3DE4_Anamorphic_Standard_Degree_4",
-    "anamorphic_deg6": "LD_3DE4_Anamorphic_Degree_6",
+    "anamorphic_deg6": "LD_3DE4_Anamorphic_Standard_Degree_6",
     "anamorphic_rescaled_deg4": "LD_3DE4_Anamorphic_Rescaled_Degree_4",
 }
 # Built-in (context) knobs every LDPK node has, in the plugin's units (cm).
@@ -131,7 +134,7 @@ def _lens_node(nk: _Nk, cam: CameraExport, fmt: str, profile: dict, notes: list[
     model = lensmod.get_model(lens.model)
     names = [p.name for p in model.params] or sorted(lens.distortion)
     frames = cam.out_frames
-    params = [lensmod.lens_params(lens, float(f)) for f in cam.frames]
+    params = [lensmod.lens_params(lens, float(f), cam.node) for f in cam.frames]
     knobs = [(ctx["direction"], "undistort")]
     focus = np.array([lens.value("focus_m", float(f)) for f in cam.frames]) * 100.0
     knobs += [
