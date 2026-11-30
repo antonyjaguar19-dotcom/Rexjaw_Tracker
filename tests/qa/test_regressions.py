@@ -112,7 +112,6 @@ print("calls", calls[0])
     assert n < 20, f"done-callbacks ran {n} times: a cancelled future is handed back by request()"
 
 
-@pytest.mark.xfail(strict=True, reason="B1 still open after fix round 2: a load finishing during cancel_pending() stays in _pending")
 def test_B1c_finished_load_is_not_left_pending():
     """B1 (re-test 2): cancel_pending() pops every pending future, then calls cancel()
     outside the lock and puts back the ones that cannot be cancelled. A load that

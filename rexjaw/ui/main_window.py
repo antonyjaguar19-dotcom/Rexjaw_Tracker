@@ -85,7 +85,9 @@ class MainWindow(QMainWindow):
         self._lut_key: tuple | None = None
         self.camera_id = ""
         self._frame_ready = _FrameReady()
-        self._frame_ready.ready.connect(self._on_frame_ready)
+        # Queued, so a load that is already done when its callback is attached
+        # cannot re-enter _show_frame from inside _show_frame (QA B1c).
+        self._frame_ready.ready.connect(self._on_frame_ready, Qt.QueuedConnection)
 
         from PySide6.QtGui import QGuiApplication
 
@@ -416,8 +418,8 @@ class MainWindow(QMainWindow):
             entry = getattr(self, "extension_docks", {}).get(key)
             if entry is not None and entry[0].isVisibleTo(self):
                 entry[0].raise_()
-        # Left side holds the Points table (name, group, frames, error columns):
-        # 380 px shows it without a horizontal scroll bar (QA m6).
+        # Left side holds the Points panel. At 380 px its buttons fit, and the table
+        # shows Name, Group, Frames and Error; the other columns scroll (QA m6).
         self.resizeDocks([self.dock_browser, self.dock_attrs], [380, 420], Qt.Horizontal)
         self.resizeDocks([self.dock_log], [180], Qt.Vertical)
         QTimer.singleShot(0, self._unclip_dock_tabs)

@@ -8,7 +8,8 @@ Read this before using the beta on a production shot.
   alone is not reliable: on QA's synthetic zoom the focal came out up to 38 %
   low, with the camera several metres off. When this happens the solver warns
   "zoom focal is poorly determined and cannot be trusted". Do not deliver such
-  a camera. Set the focal curve from lens metadata and lock it, or add survey
+  a camera. On the farm, `rexjaw solve` prints every warning to stderr, and
+  `--fail-on-warning` makes such a solve exit 5. Set the focal curve from lens metadata and lock it, or add survey
   points or constraints.
 
 ## Known limits

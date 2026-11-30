@@ -368,7 +368,12 @@ class PointsPanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        # Columns sized to their content and Name to a fixed start width, so Name,
+        # Group, Frames and Error fit the 380 px left dock; the rest scroll (QA m6).
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(0, QHeaderView.Interactive)
+        hh.resizeSection(0, 110)
         self.table.setSortingEnabled(True)
         self.table.itemSelectionChanged.connect(self._table_selected)
         self.table.itemChanged.connect(self._item_changed)

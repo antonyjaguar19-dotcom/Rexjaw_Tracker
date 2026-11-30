@@ -158,9 +158,16 @@ def cmd_solve(a) -> int:
     print(f"solved: {res.report.summary()}")
     for m in res.report.messages:
         print(f"  {m}")
+    # Warnings go to stderr in full, so batch logs show them (QA N2: the zoom
+    # "cannot be trusted" warning was only counted, never printed).
+    for w in res.report.warnings:
+        print(f"WARNING: {w}", file=sys.stderr)
     print(f"saved {out}")
     if a.max_error is not None and res.report.average_px > a.max_error:
         print(f"average error {res.report.average_px:.3f} px is above --max-error {a.max_error}")
+        return EXIT_VERIFY
+    if a.fail_on_warning and res.report.warnings:
+        print(f"{len(res.report.warnings)} solver warning(s) and --fail-on-warning is set", file=sys.stderr)
         return EXIT_VERIFY
     return EXIT_OK
 
@@ -308,6 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--refine", action="store_true", help="start from the current solve")
     sp.add_argument("--frames", help="FIRST-LAST shot frames")
     sp.add_argument("--max-error", type=float, help="exit 5 when the average error is above this (px)")
+    sp.add_argument("--fail-on-warning", action="store_true",
+                    help="exit 5 when the solver reports a warning (warnings are always printed to stderr)")
     sp.add_argument("-q", "--quiet", action="store_true", default=argparse.SUPPRESS)
     sp.set_defaults(fn=cmd_solve)
 

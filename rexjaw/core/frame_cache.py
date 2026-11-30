@@ -62,11 +62,13 @@ class FrameCache:
                 f.set_result(None if v is self.MISSING else v)
                 return f
             f = self._pending.get(key)
-            if f is not None and not f.cancelled():
+            if f is not None and not f.done():
                 return f
             # a cancelled load is never handed out again (QA B1, second form:
             # a done-callback that re-requested the frame got the same
-            # cancelled future back and recursed until the stack overflowed)
+            # cancelled future back and recursed until the stack overflowed).
+            # A finished one is not handed out either (third form, QA B1c): its
+            # result is in _items unless it was evicted since, so load again.
             f = self._pool.submit(self._load, key)
             self._pending[key] = f
             return f
@@ -98,7 +100,10 @@ class FrameCache:
         with self._lock:
             candidates = [(k, self._pending.pop(k)) for k in list(self._pending) if k not in keep]
         for k, f in candidates:
-            if not f.cancel():
+            # A load that finished between the pop and here cannot be cancelled
+            # either, but it must not go back: nothing would ever remove it
+            # again (QA B1c). Only loads still running are put back.
+            if not f.cancel() and not f.done():
                 with self._lock:
                     self._pending.setdefault(k, f)
 

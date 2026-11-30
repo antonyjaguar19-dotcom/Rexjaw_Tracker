@@ -61,3 +61,31 @@ not supported in the beta, together with M9, m9 and the pending LDPK written con
 * Real Windows font metrics: Points panel minimum width 592 -> 309 px (the left dock is 320 px), Footage
   panel 337 -> 280, central widget 949 -> 857. With offscreen metrics, the window minimum in the Tracking
   layout went from 2037 to 1721 px (Solving 1523, Lineup 1489), so `test_window_fits_1080p` passes.
+
+## Fix round 3 (after QA's re-test of round 2)
+
+QA's verdict on round 2 was NOT APPROVED, with one blocker (B1, a third form) and two minors.
+
+**B1c: a finished load left in `_pending`** (`frame_cache.py`, `main_window.py`)
+* Cause: `cancel_pending()` pops every pending load, then cancels outside the lock, and puts back any it
+  cannot cancel. A load that finished in between cannot be cancelled either, so it went back in already
+  done, and nothing ever removed it. Once its frame left the cache (footage change, undo, eviction),
+  `request()` handed back that finished future, its callback ran at once and re-entered `_show_frame`,
+  and the stack overflowed.
+* Fix: `request()` hands back a pending load only while it is not done. `cancel_pending()` puts back only
+  loads still running. The frame-ready signal is a queued connection, so `_show_frame` can never re-enter
+  itself through a callback.
+* Tests: QA's `test_B1c_finished_load_is_not_left_pending` (strict xfail removed, passes). QA's stress tool
+  `tools/qa_b1_stress.py` (60 footage changes per run): 10 of 10 runs survive. As a control, the same tool
+  on the old code ended abnormally in 2 of 6 runs here (QA saw 4 of 9).
+
+**N2: CLI solve did not print its warnings** (`cli.py::cmd_solve`)
+* Every solver warning is now printed in full to stderr as `WARNING: ...`. The new `--fail-on-warning`
+  flag makes the solve exit 5 when there is a warning; without it the exit code stays 0, as farm scripts
+  expect. Tested with `test_N2_cli_solve_prints_warnings_and_can_fail_on_them`. On QA's zoom project
+  the full "cannot be trusted" text is printed and `--fail-on-warning` exits 5.
+
+**m6: Points table columns** (`track_panels.py`)
+* Columns are sized to their content, and Name starts at 110 px. With real fonts, Name, Group,
+  Frames and Error end at 321 px in the 358 px table viewport of the 380 px dock. The other columns
+  scroll. The wrong `main_window` comment about the scroll bar is corrected.

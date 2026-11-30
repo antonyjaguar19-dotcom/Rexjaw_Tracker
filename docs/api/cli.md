@@ -96,7 +96,7 @@ usage: python -m rexjaw.cli solve [-h] [--out OUT]
                                   [--lens-center] [--stereo] [--distortion NAMES]
                                   [--loss {huber,cauchy,none}] [--max-iterations MAX_ITERATIONS]
                                   [--no-points] [--refine] [--frames FRAMES]
-                                  [--max-error MAX_ERROR] [-q]
+                                  [--max-error MAX_ERROR] [--fail-on-warning] [-q]
                                   project
 
 positional arguments:
@@ -123,6 +123,8 @@ options:
   --frames FRAMES       FIRST-LAST shot frames
   --max-error MAX_ERROR
                         exit 5 when the average error is above this (px)
+  --fail-on-warning     exit 5 when the solver reports a warning (warnings are always printed to
+                        stderr)
   -q, --quiet
 
 ```

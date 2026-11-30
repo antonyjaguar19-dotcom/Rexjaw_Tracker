@@ -77,3 +77,33 @@ def test_N1_blender_object_group_round_trip(tmp_path):
     d = build_data(Snap)["groups"][0]
     back = compose(np.array(d["location"]), np.array(d["rotation_deg"]), d["rotation_order"])
     assert np.abs(back - Y_TO_Z_UP @ mats).max() < 1e-8
+
+
+@pytest.mark.parametrize("fail_flag, code", [(False, 0), (True, 5)])
+def test_N2_cli_solve_prints_warnings_and_can_fail_on_them(monkeypatch, capsys, fail_flag, code):
+    # QA N2: `rexjaw solve` counted warnings ("1 warning(s), see the report") but
+    # never printed them. They now go to stderr in full; --fail-on-warning exits 5.
+    import types
+
+    import rexjaw.core.solve as solve_pkg
+    from rexjaw import cli
+
+    text = "zoom focal is poorly determined and cannot be trusted"
+    report = types.SimpleNamespace(summary=lambda: "average 0.1 px - 1 warning(s), see the report",
+                                   messages=[], warnings=[text], average_px=0.1)
+    res = types.SimpleNamespace(report=report, commands=lambda: [])
+
+    class FakeSession:
+        project = None
+
+        def batch(self, *_a):
+            pass
+
+        def save(self, path):
+            return path
+
+    monkeypatch.setattr(cli, "_open", lambda path: FakeSession())
+    monkeypatch.setattr(solve_pkg, "solve", lambda project, opts, progress=None: res)
+    argv = ["solve", "shot.rjt", "-q"] + (["--fail-on-warning"] if fail_flag else [])
+    assert cli.main(argv) == code
+    assert "WARNING: " + text in capsys.readouterr().err
