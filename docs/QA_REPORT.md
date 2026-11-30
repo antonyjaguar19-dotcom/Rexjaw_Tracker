@@ -389,3 +389,88 @@ readout is 0.6285. Worth a warning when the readout sits on its bound.
 * No export was opened in a real DCC (no Maya, Nuke, Blender, Houdini, Flame,
   3DE on this machine).
 * `tools/bench_phase1.py` (4K real-time playback) not re-run (busy machine).
+
+## Re-test after fix round 1
+
+`main` at `c56038a` merged into team/qa, core rebuilt, same synthetic shots
+(`build/qa/shots`), same harness. Every claim below was checked here, not taken
+from the hand-offs.
+
+### Suites and gates
+
+| Check | Result |
+| --- | --- |
+| `pytest -q` (product + tests/qa) | **455 passed, 5 skipped (DCC), 7 xfailed** (475 s). The xfails: B1 (3: regression `test_B1b`, sweep import-footage action, Footage Browse...), m6 window width, 3 harness-state checks. `test_B1`, `test_M1`, `test_M6` regression tests now pass without marks |
+| UI sweep | 177 tests, 1,670 interactions: **1,579 pass, 82 warn, 6 fail, 9 skip**. Fails: B1 (2, not run), attribute editor harness artefact (3), minimum window width 2045 px (1). All hotkeys, including the new Ctrl+Shift+I, Ctrl+Shift+D, Ctrl+., Shift+F, Shift+P, reach their action; malformed projects, hotkey import / clash, frame box, Solve only, undo of tracking settings and sets all pass |
+| Lens / track / solve gate reports | unchanged and passing: lens round trip 2.4e-10 px, chart 0.069 px RMS, STMap 0.0003 px; track 0.0503 / 0.0634 px; solve free 0.235 px, nodal 0.229, zoom 0.240 px (focal max **0.048 %**, was 0.191), RS readout 0.6045, hinge 0.035 deg, 3 cameras 0.239-0.242 px, mocap 0.031 cm |
+| Phase 7 order repro (`tools/qa_repro_phase7_order.py`) | **7/7 orders identical**: focal 34.9459 mm, distortion 0.04025, 238 trials, all PASS |
+| Desktop screenshots (`docs/qa_screens/`, real GPU) | overlay text readable ("frame 1024 128%", "Point 28 0.02px"); no truncated tab at 1920x1080 in any layout (Tracking 5 right tabs, Solving 6 + scroll arrows, Lineup 3); Solving opens on the Solver panel; Points panel sorted numerically |
+
+### Per defect
+
+| Defect | Status | Evidence |
+| --- | --- | --- |
+| **B1** footage change while loading | **NOT FIXED (now a crash)** | The deadlock is gone (`test_B1` passes), but `cancel_pending()` now cancels outside the lock while the cancelled future is still in `_pending`; `Future.cancel()` runs the main window's callback, `_show_frame()` calls `request()` and gets the same cancelled (done) future back, `add_done_callback()` runs at once, and so on: **Windows fatal exception: stack overflow**. File > Import Footage on the sweep fixture crashed in **6 of 8** isolated runs (`QA_RUN_HANGS=1 pytest tests/qa/test_ui_sweep.py -k import_footage`). Regression `test_B1b_...` (callback re-requests the frame: 200+ callback calls). Fix: remove the keys from `_pending` before cancelling, or make `request()` skip a cancelled future. Owner shared core. Blocker |
+| M1 distortion names | FIXED | distortion shot: both "Distortion" and "Quartic Distortion" solved through the panel (0.0608, 0.000944); lens map vs truth mean 0.040 px, max 0.244 px; camera 0.38 cm / 0.046 deg (was 0.60 cm / 0.053) |
+| M2 zoom tick alone | FIXED | "Animated focal" alone now solves the focal curve (`focal (animated)` in the parameters) |
+| M3 zoom wrong minimum | **PARTLY** | QA's tracked zoom shot from a 24 mm start: 0.155 px average, focal **18.4 / 27.9 / 38.1 mm** at 1001 / 1024 / 1048 (truth 30 / 44.5 / 60: **38 % low**), camera 626 cm and 9 deg off, cube lineup 12.9 px mean. A warning is shown ("1 warning(s), see the report"): "zoom focal is poorly determined: two halves of the points put the focal curve 14.5 % apart (expect several % error)". The team's 0.73 % is one noise draw of its own simulated tracks; on real tracker output the error is 38 % |
+| M4 witness at -20 % | FIXED | two_camera (witness start 20.8 mm): witness 26.023 mm (0.09 %), position 6.7 cm mean / 15.0 max, rotation 0.52 / 1.11 deg; main 4.9 cm, 0.15 deg |
+| M5 6-point object | FIXED | 0.089 px average, 2.2 px worst; object relative rotation error median 0.42 deg, p95 6.6, max 10.1 deg (frames where few object points are visible), 70 deg truth turn |
+| M6 Euler verify | FIXED | zoom exports: channel error 5e-10, CLI `--verify` exit 0; regression passes |
+| M7 two-camera verify | FIXED | two_camera / two_camera+meta Maya and Nuke 1.2e-7 / 2.5e-8 px; FBX <= 0.0045 px |
+| M8 garbled GL text | FIXED | desktop screenshots |
+| M9 tracker on hidden point | **PARTLY** | zoom: max error 2.19 px (was 112), mean 0.30, points over 1 px 0; still **47 frames tracked after the face turns away** (error 0.2 -> 6 px, quality 0.92-0.97), moving_object 11 frames (max 4.5 px) |
+| M10 group selection | FIXED | selecting "Camera Group 1" with the witness active keeps the witness active |
+| M11 adjustment order | FIXED | see the repro above |
+| M12 hotkeys | FIXED | sweep: every hotkey fires; new keys as listed |
+| m1 CLI solve options | FIXED | `solve --help` lists `--animated-focal --zoom-smoothness --rolling-shutter --lens-center --stereo --distortion --loss --max-iterations --no-points` |
+| m2 bad-solve warnings | FIXED | zoom solve reports a warning in the panel status and report |
+| m3 FBX verify | FIXED | FBX <= 0.0045 px on every shot, CLI exit 0 |
+| m4 numeric sort | FIXED | screenshot |
+| m5 truncated tabs | FIXED | `notes.json`: no truncated tab |
+| m6 narrow panels | **PARTLY** | right dock 420 px fine; the left Points panel (320 px) still clips the Frames column and "Remove" / "Move to group" / track buttons; offscreen minimum window width 2045 px (was 2105) |
+| m7 multi-selection results | not re-verified | |
+| m8 Solving layout | FIXED | opens on the Solver panel |
+| m9 RS on constant pan | ACCEPTED | documented as unobservable; a readout on its bound now warns |
+| m10, m11, m12, m13, m14, m15 | FIXED | sweep (Solve only, malformed projects, hotkey import + clash refused on OK, frame box, undo residue) and no "no-op undo step" warnings left on the Lens Editor |
+
+### New defect
+
+**N1. Blender export of an animated object group fails its verify (11,300 px)** (pipeline: `export/blender.py`
+or `readback.read_blender`; major)
+Steps: run the moving_object shot (`tools/qa_e2e.py moving_object`), or
+`python -m rexjaw.cli export build/qa/e2e/moving_object/shot.rjt --format blender --out x.py --verify`: exit 5,
+projection error 11,300 px. Maya, Nuke and FBX of the same project verify at 3e-8 / 3e-8 / 4e-4 px.
+The re-read object points are mirrored in x and y at frame 1001 (host (5.24, 1.08, 6.15) m vs scene
+(-5.24, -1.08, 6.15) m) and correct at frame 1021, so the object group's rotation is converted wrongly for
+part of the shot (an Euler branch problem like M6, here in the Blender path). It only became visible now
+that M5 makes the object solve work. Needs a check in real Blender (`integrations/checks/blender_check.py`).
+
+### Judgement of the partial fixes
+
+* **M9: acceptable for an artist beta.** The catastrophic case (a 112 px jump onto the next dot) is
+  gone; what remains is a point that keeps tracking a marker turning edge-on, drifting to 3-6 px over
+  15 frames. Artists review tracks, and the solver's robust loss and the new outlier warnings flag it
+  (the solves here are unaffected). Downgraded to minor; the options in HANDOFF_fix1.md (scale consistency
+  across points, a foreshortening limit) are worth doing before release.
+* **M3: not acceptable as it stands.** On real tracker output the zoom focal is 38 % low and the camera
+  is 6 m and 9 deg off, so a zoom shot gives an unusable camera. The warning does fire, which turns a
+  silent failure into a visible one, but it tells the artist to "expect several % error" when the error is
+  tens of percent. It would be acceptable for a beta if the warning said plainly that the focal curve
+  cannot be trusted (and to solve with lens metadata or a survey), and the release notes listed zoom shots
+  as unsupported. Stays major.
+
+### Verdict after fix round 1
+
+**NOT APPROVED.** 26 of the 28 defects are fixed or acceptable, and the gates are all green, but:
+
+| Open | Severity | Owner |
+| --- | --- | --- |
+| B1 File > Import Footage / Browse while frames load crashes the app (stack overflow, 6/8 runs) | blocker | shared core (`frame_cache.cancel_pending` / `request`, `main_window._show_frame`) |
+| M3 zoom focal 38 % low on real tracks; warning understates it | major | solve |
+| N1 Blender export of animated object groups (verify 11,300 px, CLI exit 5) | major (new) | pipeline |
+| M9 point tracked 47 frames past a grazing angle (max 6 px) | minor (was major) | track |
+| m6 Points panel clipped at 320 px; minimum window width 2045 px | minor | shared core / track |
+
+With B1 fixed, the M3 warning reworded and N1 fixed or confirmed in Blender, I expect to approve the
+artist beta.

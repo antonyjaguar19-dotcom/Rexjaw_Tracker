@@ -9,6 +9,7 @@ panels from merged teams are picked up automatically.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 import shiboken6
@@ -48,6 +49,8 @@ HANGS = {
                            "(stack overflow: request() hands back the cancelled future)",
 }
 HANG_BUTTONS = {"dock.footage": ("Browse...",)}
+if os.environ.get("QA_RUN_HANGS"):      # run them anyway, to check a fix (may crash the run)
+    HANGS, HANG_BUTTONS = {}, {}
 
 
 def test_action(env, action_id):
