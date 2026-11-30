@@ -4,6 +4,7 @@ in track_zoom.py and track_strip.py."""
 from __future__ import annotations
 
 import fnmatch
+import re
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
@@ -36,6 +37,21 @@ from rexjaw.core.track import data as D
 from rexjaw.core.track import masks as Mk
 
 ID_ROLE = Qt.UserRole + 7
+
+
+def natural_key(text: str) -> list:
+    """Sort key that orders digit runs by value: "Point 2" < "Point 10"."""
+    return [int(t) if t.isdigit() else t.casefold() for t in re.split(r"(\d+)", str(text))]
+
+
+class _TableItem(QTableWidgetItem):
+    """Table cell that sorts text naturally (point and group names)."""
+
+    def __lt__(self, other) -> bool:
+        a, b = self.data(Qt.DisplayRole), other.data(Qt.DisplayRole)
+        if isinstance(a, str) and isinstance(b, str):
+            return natural_key(a) < natural_key(b)
+        return super().__lt__(other)
 
 _MODE_LABELS = {"pattern": "Pattern", "marker": "Marker (dot centroid)", "corner": "Corner (edge meeting)"}
 _DEFORM_LABELS = {"translation": "Position only", "similarity": "+ rotation and scale", "affine": "Full affine"}
@@ -501,7 +517,7 @@ class PointsPanel(QWidget):
             st = D.settings_for(proj, p.id)
             vals = (p.name, g.name, n, round(p.error_px, 3), p.weight, st.mode)
             for c, v in enumerate(vals):
-                it = QTableWidgetItem()
+                it = _TableItem()
                 it.setData(Qt.DisplayRole, v)
                 it.setData(ID_ROLE, p.id)
                 if c == 0:

@@ -8,11 +8,11 @@ Adds ``window.curves`` (this module's ``CurvesController``), the docks
     Alt+G         frame the selection in the graph editor
     Ctrl+L        lock the selected channels
     Ctrl+Shift+L  unlock the selected channels
-    Alt+L         isolate the selected channels (again: show all)
+    Ctrl+Shift+I  isolate the selected channels (again: show all)
     Alt+B         insert a key at the current frame on the channels shown
     Ctrl+B        bake the targets to per-frame keys
     Ctrl+Shift+F  Gaussian smooth with preview (Apply / Cancel in the panel)
-    Alt+R         reduce keys with preview
+    Ctrl+Shift+D  reduce keys with preview
 """
 from __future__ import annotations
 
@@ -61,11 +61,11 @@ class CurvesController(QObject):
             ("curves.frame", "Frame Selection in Graph", g.frame_selected, "Alt+G"),
             ("curves.lock", "Lock Selected Channels", lambda: g.lock_targets(True), "Ctrl+L"),
             ("curves.unlock", "Unlock Selected Channels", lambda: g.lock_targets(False), "Ctrl+Shift+L"),
-            ("curves.isolate", "Isolate Selected Channels", g.tree.toggle_isolate, "Alt+L"),
+            ("curves.isolate", "Isolate Selected Channels", g.tree.toggle_isolate, "Ctrl+Shift+I"),
             ("curves.insert_key", "Insert Key at Current Frame", g.insert_key, "Alt+B"),
             ("curves.bake", "Bake to Per-Frame Keys", lambda: g.run_filter("bake"), "Ctrl+B"),
             ("curves.smooth", "Smooth Curves (Preview)...", lambda: self._preview("gaussian"), "Ctrl+Shift+F"),
-            ("curves.reduce", "Reduce Keys (Preview)...", lambda: self._preview("reduce"), "Alt+R"),
+            ("curves.reduce", "Reduce Keys (Preview)...", lambda: self._preview("reduce"), "Ctrl+Shift+D"),
         )
         for aid, text, slot, key in items:
             menu.addAction(w.reg.add(aid, text, slot, default=key))

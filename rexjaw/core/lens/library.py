@@ -75,22 +75,36 @@ def read_lens_file(path: str | os.PathLike) -> dict[str, Any]:
     return data
 
 
+def _same(a, b) -> bool:
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def apply_commands(lens: Lens, data: dict[str, Any], rename: bool = False) -> list[Command]:
-    """Commands that make `lens` match a lens file (run them in one batch)."""
+    """Commands that make `lens` match a lens file (run them in one batch).
+    Only what differs is changed: loading an identical lens gives no commands
+    (and so no empty undo step)."""
     cmds: list[Command] = []
     for a in _ATTRS:
-        if a in data:
+        if a in data and not _same(getattr(lens, a), data[a]):
             cmds.append(SetAttr(lens.id, a, data[a]))
-    if rename and data.get("name"):
+    if rename and data.get("name") and data["name"] != lens.name:
         cmds.append(SetAttr(lens.id, "name", data["name"]))
-    cmds.append(SetData(lens.id, "distortion", {str(k): float(v) for k, v in data.get("distortion", {}).items()}))
-    cmds.append(SetData(lens.id, "dynamic", dict(data.get("dynamic", {}))))
+    dist = {str(k): float(v) for k, v in data.get("distortion", {}).items()}
+    if dist != lens.distortion:
+        cmds.append(SetData(lens.id, "distortion", dist))
+    dyn = dict(data.get("dynamic", {}))
+    if dyn != lens.dynamic:
+        cmds.append(SetData(lens.id, "dynamic", dyn))
     curves = data.get("curves", {})
     for ch in list(lens.curves):
         if ch.startswith("dist:") and ch not in curves:
             cmds.append(SetCurve(lens.id, ch, None))
     for ch, c in curves.items():
-        cmds.append(SetCurve(lens.id, ch, Curve(c["frames"], c["values"], c.get("interp", "linear"))))
+        new = Curve(c["frames"], c["values"], c.get("interp", "linear"))
+        if lens.curves.get(ch) != new:
+            cmds.append(SetCurve(lens.id, ch, new))
     return cmds
 
 

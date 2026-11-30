@@ -109,10 +109,11 @@ class AdjustResult:
     @property
     def best(self) -> Trial | None:
         ok = [t for t in self.trials if t.ok]
-        return min(ok, key=lambda t: t.error) if ok else None
+        # ties go to the lowest trial index, so the result never depends on completion order
+        return min(ok, key=lambda t: (t.error, t.index)) if ok else None
 
     def ranked(self) -> list[Trial]:
-        return sorted(self.trials, key=lambda t: (not t.ok, t.error))
+        return sorted(self.trials, key=lambda t: (not t.ok, t.error, t.index))
 
     def uncertainty(self, key: str, tolerance: float = 0.05) -> tuple[float, float]:
         """Range of a parameter's values over the trials within `tolerance`
@@ -290,7 +291,10 @@ class _Runner:
                 for f in pending:
                     f.cancel()
                 break
-        return done
+        # Trials arrive in process completion order; keep the record (and so
+        # everything computed from it) in trial-index order.
+        self.result.trials[base:] = sorted(self.result.trials[base:], key=lambda t: t.index)
+        return sorted(done, key=lambda t: t.index)
 
     def _record(self, d: dict) -> Trial:
         t = Trial(d["index"], d["values"], d["stage"], d["error"], d["ok"], d["message"], d["seconds"],
@@ -445,12 +449,15 @@ def local_quadratic(trials: list[Trial], keys: list[str], best: Trial, scale: np
     d = len(keys)
     pairs = [(i, j) for i in range(d) for j in range(i, d)]
     ncoef = 1 + d + len(pairs)
+    # Independent of the order the trials come in (process completion order):
+    # trial-index order, and ties in distance broken by trial index.
+    trials = sorted(trials, key=lambda t: t.index)
     b0 = np.array([best.values[k] for k in keys])
     X = np.array([[t.values[k] for k in keys] for t in trials], float)
     X = (X - b0) / scale
     y = np.array([t.error ** 2 for t in trials])
     dist = np.abs(X).max(1)
-    near = np.argsort(dist)[:max(2 * ncoef, 3 ** min(d, 3))]
+    near = np.argsort(dist, kind="stable")[:max(2 * ncoef, 3 ** min(d, 3))]
     near = near[dist[near] <= 2.01]
     if len(near) < ncoef + 1:
         return None

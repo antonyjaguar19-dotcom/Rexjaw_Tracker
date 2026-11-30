@@ -214,7 +214,7 @@ def test_deviation_view_marks_frames_over_threshold(app):
 
 def test_hotkeys_registered_from_pool(app):
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
-    pool = {"Ctrl+G", "Alt+G", "Ctrl+L", "Ctrl+Shift+L", "Alt+L", "Ctrl+B", "Alt+B", "Ctrl+Shift+F", "Alt+R"}
+    pool = {"Ctrl+G", "Alt+G", "Ctrl+L", "Ctrl+Shift+L", "Ctrl+Shift+I", "Ctrl+B", "Alt+B", "Ctrl+Shift+F", "Ctrl+Shift+D"}  # M12: Alt+L/R are menu mnemonics
     keys = {a: win.reg[a].shortcut().toString() for a in win.reg.actions if a.startswith("curves.")}
     assert set(keys.values()) <= pool and len(keys) == 9
     assert not win.reg.hotkeys.conflicts(list(win.reg.actions))

@@ -91,7 +91,11 @@ options:
 ```text
 usage: python -m rexjaw.cli solve [-h] [--out OUT]
                                   [--mode {free,nodal,fixed_position,nodal_offset}]
-                                  [--solve-focal] [--refine] [--frames FRAMES]
+                                  [--solve-focal] [--animated-focal]
+                                  [--zoom-smoothness ZOOM_SMOOTHNESS] [--rolling-shutter]
+                                  [--lens-center] [--stereo] [--distortion NAMES]
+                                  [--loss {huber,cauchy,none}] [--max-iterations MAX_ITERATIONS]
+                                  [--no-points] [--refine] [--frames FRAMES]
                                   [--max-error MAX_ERROR] [-q]
                                   project
 
@@ -102,7 +106,19 @@ options:
   -h, --help            show this help message and exit
   --out OUT             save to this file instead of in place
   --mode {free,nodal,fixed_position,nodal_offset}
-  --solve-focal
+  --solve-focal         solve the focal length
+  --animated-focal      zoom: solve the focal per frame (with --solve-focal)
+  --zoom-smoothness ZOOM_SMOOTHNESS
+                        animated focal smoothness weight
+  --rolling-shutter     solve the rolling shutter readout
+  --lens-center         solve the lens centre
+  --stereo              solve stereo interocular / convergence
+  --distortion NAMES    lens parameters to solve, e.g. "Distortion, Quartic Distortion"
+                        (repeatable)
+  --loss {huber,cauchy,none}
+                        robust loss
+  --max-iterations MAX_ITERATIONS
+  --no-points           keep the 3D points as they are
   --refine              start from the current solve
   --frames FRAMES       FIRST-LAST shot frames
   --max-error MAX_ERROR
