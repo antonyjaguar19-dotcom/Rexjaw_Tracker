@@ -6,9 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.xfail(strict=True, reason="B1 open")
 def test_B1_frame_cache_clear_with_pending_loads_does_not_deadlock():
     """B1: FrameCache.cancel_pending() cancels futures while holding its lock;
     Future.cancel() runs done-callbacks synchronously, and the main window's
@@ -39,6 +42,7 @@ print("clear returned")
     assert ok, "FrameCache.clear() deadlocked: a done-callback re-entered the cache lock"
 
 
+@pytest.mark.xfail(strict=True, reason="M1 open")
 def test_M1_solver_panel_accepts_distortion_names_with_spaces(qapp):
     """M1: the Solver panel splits the distortion field on spaces."""
     from rexjaw.core.config import Hotkeys, Prefs
@@ -55,6 +59,7 @@ def test_M1_solver_panel_accepts_distortion_names_with_spaces(qapp):
         win.close()
 
 
+@pytest.mark.xfail(strict=True, reason="M6 open")
 def test_M6_verify_accepts_equivalent_euler_angles(tmp_path):
     """M6: a camera whose ZXY middle angle is past 90 deg exports correctly but
     verify reports a 180 deg channel error."""

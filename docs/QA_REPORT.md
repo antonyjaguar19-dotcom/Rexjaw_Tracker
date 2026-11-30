@@ -17,7 +17,7 @@ witness solve, distortion names in the Solver panel), export verification
 that fails on correct files (so `--verify` batch jobs exit 5), and unreadable
 overlay text in the 2D viewport on the real GPU. See the defect list.
 
-Counts: **0 blockers, 11 majors, 9 minors** (20 defects).
+Counts: **1 blocker, 12 majors, 15 minors** (28 defects).
 
 ## How to reproduce everything
 
@@ -42,11 +42,53 @@ Counts: **0 blockers, 11 majors, 9 minors** (20 defects).
 | Phase 7 gate (`test_gate_brute_force_focal_and_distortion`) | passes in the suite and 4/4 times under 10-process render load, but **fails for 2 of 7 trial completion orders** (see 5). FLAKY |
 | `tools/check_viewport_gl.py` (desktop GPU) | GPU vs CPU colour worst **0.56/255**. PASS |
 | `tools/view3d_check.py` (desktop GPU) | all pane types draw; through-camera cube, plate overlay, difference compare (0.004, black), projection. PASS |
-| `tools/bench_phase1.py` (4K 300-frame playback) | not re-run: it needs an idle machine and ~8 GB of scratch EXRs; the machine was loaded by the QA renders all session. Open item |
+| `tools/bench_phase1.py` (4K 300-frame playback, existing 4096x2160 half EXRs) | **GATE (cached playback) PASS**: 299/299 frames shown, 0 dropped, 12.51 s for 12.46 s real time. Streaming from disk: decode 1.6 frames/s (proxy 1/2, all cores), 298 of 299 dropped (the tool reports it as FAIL; it is not the gate). Run while the UI sweep was finishing |
 
 ## 2. UI sweep (`tests/qa/test_ui_sweep.py`, offscreen real MainWindow)
 
-SWEEP_RESULTS
+Fixture: a project with every node kind (2 cameras incl. a witness with frame
+offset, lens, camera / object / mocap groups, 7 tracked points, curves, a
+distance constraint, a cube), EXR + JPEG footage with a missing frame. Every
+check reopens the fixture. Dialogs are scripted (file, message, input, colour
+dialogs, `QDialog.exec`, `QMenu.exec`) and the controls of every dialog or
+window that opens are poked too. Each interaction must raise no exception (Qt
+slot, log record with a traceback, Qt critical) and, when it edits the
+project, leave undo steps that restore it exactly and a redo that restores the
+edit. Errors the app *reports* to the user (an ERROR log line plus a message,
+e.g. "distance constraint: select two points") count as warnings.
+
+Run: `pytest tests/qa/test_ui_sweep.py` - 177 tests, 2 min 47 s, **1,670
+interactions checked: 1,570 pass, 79 warn, 21 fail, 9 skip** (report
+`build/qa/test_ui_sweep.json`).
+
+| Area | Checks | Result |
+| --- | --- | --- |
+| Registered actions (130, each with the windows it opens swept) | 129 | 122 pass, 6 warn (open-file dialogs not scripted), **1 fail: File > Import Footage hangs the app (B1)** |
+| Menu entries that are not actions (48: panels, layouts, split / show toggles, recent, custom tools) | 100 | 93 pass, 7 skip (disabled entries) |
+| Dock panels (20; all controls, 2 passes; mouse gestures on the painted Timeline, Pattern Zoom, Track Frames) | 654 | 628 pass, 19 warn, **7 fail**: Footage Browse... (B1); Solver Solve / Refine with text in "Solve only" (m10); Tracking "Track" combo and Points "Save" set undo residue (m14) |
+| Dialog / window controls (Export, Render, Preferences, Hotkeys, Adjustment, Transform, Lens files, ...) and the window size check | 640 | 589 pass, 49 warn (unscripted file pickers, reported errors), **2 fail**: Hotkeys > Import of a broken file raises (m12); minimum window size (m6) |
+| Attribute editor, every node kind + multi-selection edit | 108 | 105 pass, 3 fail (harness: widgets of the previous selection poked, see below) |
+| Hotkeys: no conflicts in `Hotkeys.conflicts`, every hotkey reaches its action | 73 | conflicts: none; **5 hotkeys never fire (M12)**: Alt+L, Alt+R, Alt+T, Alt+F, Alt+P are ambiguous with the menu mnemonics &Lens, &Render, &Track, &File, &Playback |
+| Hotkeys while typing in text / number fields | 2 fields | pass (letters, digits, Space, arrows stay in the field; F-keys act, by design) |
+| Toolbar, playback bar, layouts (3) | 30 | pass |
+| File: new / open / save / save as / recent, malformed projects (6 kinds), missing recent file, quit (cancel, clean) | 13 | pass except **3 malformed files raise AttributeError instead of "Could not open project" (m11)** |
+| Preferences apply (units, cache, autosave) | 1 | pass |
+| Hotkey editor: filter, edit, export, import broken file, OK with a clash | 3 | edit/export pass; **import of a broken file raises, a clash is accepted and both keys go dead (m12)** |
+| Frame box with an out-of-range frame | 1 | **fail (m13)**: shows 999999 while frame 1013 is displayed |
+| Window fits 1920x1080 in every layout | 1 | **fail (m6)**: minimum size 2105x783 (offscreen font metrics; on the desktop the window opens at 1920x1080 with clipped panels) |
+| Viewport navigation (wheel, pans, Alt drags, region box, fit, 1:1, pixel read-out), failing tool / overlay contained, browser rename / context menu / Del key | 3 | pass alone; inside the full module the viewport and the browser stop receiving input after earlier checks (harness state, not reproduced by hand: wheel zoom x1.2 and Del in a fresh window work) |
+
+Known-defect checks are marked `xfail` in `tests/qa/conftest.py`
+(`KNOWN_DEFECTS`) so `pytest -q` stays usable; remove an entry when its defect
+is fixed. `tests/qa/test_regressions.py` holds strict-xfail reproductions of B1,
+M1 and M6 (they turn into failures when fixed, as a reminder to drop the mark).
+
+Harness limits: the 3 attribute-editor failures come from the sweep editing
+fields that belong to the previously selected node kind while the editor
+rebuilds; a hand check (type in a name field, select another point) did not
+rename anything, so they are not counted as product defects. Viewport mouse
+drags in the sweep are synthetic events; graph-editor drags and mask drawing
+were not checked by eye.
 
 ## 3. End-to-end synthetic shots (`tools/qa_e2e.py`)
 
@@ -111,7 +153,7 @@ Real `windows` platform, 2560x1440 screen, window 1920x1080, project
 `layout_tracking.png`, `layout_solving.png`, `layout_lineup.png`, 20
 `panel_*.png`, `notes.json` (tab bars with text widths).
 
-* Viewport overlay text is garbled on the GPU (M10): the frame/zoom read-out
+* Viewport overlay text is garbled on the GPU (M8): the frame/zoom read-out
   ("frame 1024  118%") and every point label render as broken glyphs; markers,
   boxes, trails and the lined-up cube draw correctly.
 * Right-side tab labels truncated (m5): Tracking 7 tabs in 340 px ("A...",
@@ -276,6 +318,14 @@ No status message. (Selecting a point of the group instead keeps the camera.)
 See section 5. Same settings give focal 34.95 or 34.57 mm depending on CPU load; makes the Phase 7 gate
 flaky.
 
+**M12. Five documented hotkeys never fire: Alt+L, Alt+R, Alt+T, Alt+F, Alt+P** (curves: Isolate Alt+L,
+Reduce Alt+R; track: Stop Tracking Alt+T; view3d: Flicker Alt+F, Project plate Alt+P; shared core: menu
+mnemonics and `Hotkeys.conflicts`)
+They are ambiguous with the menu-bar mnemonics &Lens, &Render, &Track, &File and &Playback, so Qt fires
+neither (sweep `test_hotkeys_reach_their_action`, `QEvent.Shortcut` with `isAmbiguous()`; same result in a
+fresh window). `Hotkeys.conflicts` reports no conflict because it does not know the mnemonics. Stop
+Tracking has no working hotkey.
+
 ### Minor
 
 **m1. CLI `solve` cannot reproduce panel solves** (pipeline): no options for animated focal, rolling shutter,
@@ -294,13 +344,36 @@ earlier rolling-shutter solve 0.85 px (channel error 1.4e-5 deg): 32-bit FBX key
 **m5. Right-dock tab labels truncated to 2-4 characters** (shared core: layouts), all layouts at 1920x1080.
 
 **m6. Left / right panels too narrow for their content** (shared core: layouts; track Points panel; rig Solver
-panel): clipped columns and buttons, horizontal scroll bars.
+panel): clipped columns and buttons, horizontal scroll bars. The sweep measures a minimum window size of
+2105x783 (offscreen font metrics), wider than a 1920 screen.
 
 **m7. Attributes with several points selected show "Solved position 0, 0, 0"** (shared core: attribute
 editor): read-only results of a multi-selection show zeros instead of blank / mixed.
 
 **m8. Solving layout does not raise the Solver panel** (shared core: layouts): it opens on Footage /
 Attributes; the Solver tab is one of 8 truncated tabs.
+
+**m10. Solver panel "Solve only" with non-numeric text** (rig: `solve_panel.parse_frames`): typing e.g.
+`qa` and pressing Solve or Refine raises `ValueError` in the slot; nothing happens and nothing is shown.
+
+**m11. Some malformed project files raise instead of being reported** (shared core: `project_io.load_project`,
+`Project.from_dict`): a top-level JSON list, `"project": null` and `"cameras": "abc"` raise AttributeError
+out of File > Open (no "Could not open project" message). Bad JSON, `{}`, invalid values and missing
+files are reported correctly.
+
+**m12. Hotkey editor** (shared core: `dialogs.HotkeyEditor`): Import... of a broken JSON file raises
+JSONDecodeError in the slot; OK with the same key on two actions is accepted (only the status line warns)
+and then neither action fires.
+
+**m13. Frame box keeps an out-of-range value** (shared core: playback bar): typing 999999 leaves 999999 in
+the box while the last frame (1013) is displayed.
+
+**m14. Undo leaves empty tracking containers** (track: `SetTrackExtra`): on a project without tracking data,
+setting a point's Track mode (or saving a point set) and undoing leaves `Project.extra["track"] =
+{"points": {}}` (`{"sets": {}}`): the project is not identical after undo.
+
+**m15. Lens Editor records no-op undo steps** (lens): "Reset All to Defaults" on a default lens and "Load from
+Library..." of an identical lens add an undo step that changes nothing.
 
 **m9. Rolling-shutter shot with a constant pan: readout not recovered** (solve, low priority): with a constant
 angular rate (first version of the RS shot) the solve returns readout 0.0 (truth 0.6) with 0.077 px, the

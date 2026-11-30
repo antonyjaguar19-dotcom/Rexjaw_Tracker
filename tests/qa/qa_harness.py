@@ -86,10 +86,12 @@ class ErrorTrap(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         msg = record.getMessage()
+        kind = record.levelname
         if record.exc_info:
             msg += "\n" + "".join(traceback.format_exception(*record.exc_info))
+            kind = "EXCEPTION"
         if not self._ignored(msg):
-            self.items.append(f"log {record.levelname} {record.name}: {msg}")
+            self.items.append(f"log {kind} {record.name}: {msg}")
 
     def _hook(self, et, ev, tb) -> None:
         msg = "".join(traceback.format_exception(et, ev, tb))
@@ -472,6 +474,18 @@ class Driver:
                 errs.append("Log panel: " + line)
         return errs
 
+    @staticmethod
+    def _split(errs: list[str], warns: list[str]) -> list[str]:
+        """Plain ERROR log lines are errors the app reported to the user (bad input, a solve
+        that cannot start): warnings. Exceptions, tracebacks and Qt criticals are failures."""
+        out = []
+        for e in errs:
+            if e.startswith("log ERROR") or (e.startswith("Log panel:") and "Traceback" not in e):
+                warns.append("reported error: " + e.splitlines()[0][:240])
+            else:
+                out.append(e)
+        return out
+
     def stop_background(self) -> None:
         w = self.win
         try:
@@ -494,7 +508,7 @@ class Driver:
             problems.append("raised:\n" + traceback.format_exc())
         settle(self.wait_ms)
         self.stop_background()
-        problems += self.errors()
+        problems += self._split(self.errors(), warns)
         dialogs = self.dialogs.take()
         for d in dialogs:
             if d["kind"] == "critical":
@@ -525,7 +539,7 @@ class Driver:
                         problems.append("redo did not restore the edited state")
                 except Exception:
                     problems.append("undo/redo raised:\n" + traceback.format_exc())
-                problems += self.errors()
+                problems += self._split(self.errors(), warns)
             elif expect_change:
                 warns.append("no change to the project")
         status = "fail" if problems else ("warn" if warns else "pass")

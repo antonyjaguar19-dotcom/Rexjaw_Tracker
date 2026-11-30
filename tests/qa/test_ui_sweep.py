@@ -14,6 +14,7 @@ import pytest
 import shiboken6
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QKeySequence
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDockWidget, QLineEdit, QSpinBox, QToolBar
 
 import qa_harness as H
@@ -195,7 +196,12 @@ def test_hotkeys_reach_their_action(env):
     bad = []
     try:
         target = win.viewport if win.viewport.isVisible() else win
+        win.activateWindow()
+        QTest.qWaitForWindowActive(win, 1000)
         for aid, a in sorted(acts.items()):
+            if not a.isEnabled():
+                env.driver.report.add(H.Check("hotkey", aid, "skip", "action disabled in this state"))
+                continue
             spy.reset()
             target.setFocus()
             H.settle()
@@ -217,8 +223,13 @@ def test_hotkeys_do_not_fire_while_typing(env):
     """Single-key hotkeys must not steal keys from text and number fields."""
     env.reset()
     win = env.win
-    acts = {k: a for k, a in _shortcut_targets(env).items()
-            if not (a.shortcut()[0].keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier))}
+    def types_text(a):
+        kc = a.shortcut()[0]
+        if kc.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            return False
+        return not (Qt.Key_F1 <= kc.key() <= Qt.Key_F35)   # function keys type nothing
+
+    acts = {k: a for k, a in _shortcut_targets(env).items() if types_text(a)}
     spy = H.ShortcutSpy(acts)
     fields = [("Footage path", win.footage.path), ("Frame box", win.playback_bar.frame_box)]
     bad = []
@@ -270,6 +281,22 @@ def test_dock_controls(env, dock_name):
     for label in hang:
         env.driver.report.add(H.Check(f"dock {dock_name}", label, "fail", "not run, hangs the app: " + HANGS["file.import_footage"]))
     env.wait_idle()
+    if n == 0 and shiboken6.isValid(root):
+        # custom-painted panels (timeline, pattern zoom, track strip): mouse gestures
+        w_, h_ = max(root.width(), 40), max(root.height(), 20)
+        gestures = [
+            ("click centre", lambda: QTest.mouseClick(root, Qt.LeftButton, Qt.NoModifier, QPoint(w_ // 2, h_ // 2))),
+            ("left drag", lambda: H.drag(root, Qt.LeftButton, QPoint(w_ // 3, h_ // 2), QPoint(2 * w_ // 3, h_ // 2))),
+            ("right drag", lambda: H.drag(root, Qt.RightButton, QPoint(w_ // 3, h_ // 3), QPoint(w_ // 2, h_ // 3))),
+            ("ctrl drag", lambda: H.drag(root, Qt.LeftButton, QPoint(w_ // 4, h_ // 4), QPoint(w_ // 2, h_ // 4),
+                                         Qt.ControlModifier)),
+            ("double click", lambda: QTest.mouseDClick(root, Qt.LeftButton, Qt.NoModifier, QPoint(w_ // 2, h_ // 3))),
+            ("wheel", lambda: H.wheel(root, QPointF(w_ / 2, h_ / 2), 1)),
+        ]
+        for label, fn in gestures:
+            env.driver.run(f"dock {dock_name}", label, fn)
+            n += 1
+        env.wait_idle()
     checks = env.driver.report.checks[n0:]
     assert n > 0 or dock_name in ("dock.log",), f"{dock_name}: no controls found"
     assert not any(c.status == "fail" for c in checks), _fail_text(checks)
@@ -346,6 +373,8 @@ def _wait_plate(env, timeout=5.0):
 def test_viewport_navigation(env):
     env.reset()
     win = env.win
+    m = QApplication.activeModalWidget()
+    assert m is None, f"a modal window was left open: {type(m).__name__} '{m.windowTitle()}'"
     vp = win.viewport
     win.apply_layout("Tracking")
     assert vp.isVisible(), "the 2D viewport is not visible in the Tracking layout"
@@ -353,9 +382,12 @@ def test_viewport_navigation(env):
     xf = vp.xf
     c = QPointF(vp.width() / 2, vp.height() / 2)
     win.reg["view.fit"].trigger()
+    H.settle(200)            # the plate may arrive and refit after the first fit
+    win.reg["view.fit"].trigger()
+    H.settle(50)
     z0 = xf.zoom
-    H.wheel(vp, c, 1)
-    assert xf.zoom == pytest.approx(z0 * 1.2, rel=1e-6), "wheel did not zoom by 1.2"
+    H.wheel(vp, c, -1)       # out: the small fixture plate fits close to the maximum zoom
+    assert xf.zoom == pytest.approx(z0 / 1.2, rel=1e-6), "wheel did not zoom by 1/1.2"
     cx0 = xf.cx
     H.drag(vp, Qt.MiddleButton, QPoint(100, 100), QPoint(140, 100))
     assert xf.cx == pytest.approx(cx0 - 40 / xf.sx, rel=1e-4), "middle-drag pan is wrong"
@@ -414,6 +446,10 @@ def test_browser_rename_context_menu_and_delete_key(env):
     env.reset()
     win = env.win
     b = win.browser
+    win.apply_layout("Tracking")
+    win.dock_browser.show()
+    win.dock_browser.raise_()
+    H.settle(50)
     pt = win.session.project.groups[0].points[0]
     item = next(i for i in b._iter_items() if i.data(0, Qt.UserRole + 1) == pt.id)
     c = env.driver.run("browser", "rename point", lambda: item.setText(0, "QA renamed"), expect_change=True)
@@ -424,6 +460,8 @@ def test_browser_rename_context_menu_and_delete_key(env):
     menus = [d for d in env.dialogs.take() if d["kind"] == "menu"]
     assert menus and "Delete Selected" in menus[0]["items"]
     env.reset()
+    win.dock_browser.show()
+    win.dock_browser.raise_()
     b.select([win.session.project.groups[1].points[0].id])
     b.tree.setFocus()
     from PySide6.QtTest import QTest

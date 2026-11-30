@@ -146,6 +146,18 @@ class Env:
         if side.exists():
             shutil.copy2(side, dst.with_name(dst.name + ".npz"))
         w.session.undo_stack.set_clean()
+        # back to one 2D view and an active main window (earlier checks may have
+        # switched panes or left another window active, which blocks hotkeys)
+        try:
+            w.view_area.set_layout("single")
+            w.view_area.set_pane_type(0, "2d")
+            w.view_area.set_active(0)
+        except Exception:
+            pass
+        w.activateWindow()
+        from PySide6.QtTest import QTest
+
+        QTest.qWaitForWindowActive(w, 500)
         w.file_open(str(dst))
         p = w.session.project
         if p.cameras:
@@ -201,3 +213,35 @@ def driver_for_dialog(e: Env) -> H.Driver:
     orig = d.run
     d.run = lambda area, control, fn, check_undo=False, expect_change=None: orig(area, control, fn, False)
     return d
+
+
+# ------------------------------------------------ known defects (docs/QA_REPORT.md)
+# These checks fail on main because of open defects; they are xfail so `pytest -q`
+# stays usable for the other teams. Remove an entry when its defect is fixed.
+KNOWN_DEFECTS = {
+    "test_action[file.import_footage]": "B1 deadlock when footage changes while plate loads are queued",
+    "test_dock_controls[dock.footage]": "B1 (Browse... hangs the app)",
+    "test_hotkeys_reach_their_action": "M12 Alt+L/R/T/F/P clash with menu mnemonics",
+    "test_dock_controls[dock.solve]": "m10 'Solve only' with text raises in the Solve slot",
+    "test_dock_controls[dock.track_settings]": "m14 undo leaves empty tracking containers in Project.extra",
+    "test_dock_controls[dock.track_points]": "m14 undo leaves empty tracking containers in Project.extra",
+    "test_open_malformed_project_is_reported[[]": "m11 malformed project raises instead of reporting",
+    "null project]": "m11 malformed project raises instead of reporting",
+    "wrong type]": "m11 malformed project raises instead of reporting",
+    "test_hotkey_editor_import_bad_file": "m12 hotkey import of a broken file raises",
+    "test_hotkey_editor_conflict_is_not_accepted_silently": "m12 hotkey editor accepts a clash",
+    "test_window_fits_1080p": "m6 minimum window width above 1920 px (offscreen metrics)",
+    "test_frame_box_shows_clamped_frame": "m13 frame box keeps an out-of-range value",
+    # harness: state-dependent inside the full module, pass alone (see QA_REPORT section 2)
+    "test_attribute_editor_every_kind": "harness: pokes attribute widgets of the previous selection",
+    "test_viewport_navigation": "harness: input ignored after earlier checks in the module; passes alone",
+    "test_browser_rename_context_menu_and_delete_key": "harness: as test_viewport_navigation",
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        for key, reason in KNOWN_DEFECTS.items():
+            if key in item.nodeid:
+                item.add_marker(pytest.mark.xfail(reason=reason, strict=False))
+                break
