@@ -1,0 +1,296 @@
+"""Split views for the central area: 1 pane, 2 side by side, 2 stacked or 4.
+
+Each pane shows one view type: the 2D plate view, a 3D perspective, top,
+front or side view, or the through-camera view. ``window.viewport`` (the
+primary 2D view, with every tool and overlay) always sits in the first
+visible 2D pane; further 2D panes are mirrors (same image, overlays and
+colour, own zoom/pan, no tools). 3D panes are created on first use by
+``factory_3d(kind)`` (set by the view3d extension) and kept, so each keeps
+its own navigation.
+"""
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
+
+from rexjaw.ui.viewport import Viewport2D
+
+log = logging.getLogger("rexjaw.view3d")
+
+LAYOUTS = ("single", "side", "stacked", "quad")
+LAYOUT_LABELS = {"single": "One view", "side": "Two side by side", "stacked": "Two stacked", "quad": "Four views"}
+PANE_TYPES = ("2d", "perspective", "top", "front", "side", "camera")
+PANE_LABELS = {"2d": "2D plate", "perspective": "3D", "top": "Top", "front": "Front", "side": "Side",
+               "camera": "Through camera"}
+DEFAULT_TYPES = ["2d", "perspective", "top", "camera"]
+
+
+class Mirror2D(Viewport2D):
+    """A second 2D view showing what the primary viewport shows (view only)."""
+
+    def __init__(self, primary: Viewport2D, parent=None):
+        super().__init__(parent)
+        self.primary = primary
+        self.overlays = primary.overlays        # same list: every overlay draws here too
+        self._sig = None
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.sync)
+        self._timer.start(40)
+
+    def sync(self) -> None:
+        p = self.primary
+        if not self.isVisible():
+            return
+        sig = (id(p._image), p.frame, p.missing, id(p._lut), id(p.warp), tuple(sorted(p.controls.items())),
+               p.xf.img_w, p.xf.img_h, p.xf.pixel_aspect, p.message)
+        if sig == self._sig:
+            return
+        self._sig = sig
+        if (p.xf.img_w, p.xf.img_h, p.xf.pixel_aspect) != (self.xf.img_w, self.xf.img_h, self.xf.pixel_aspect):
+            self.set_plate_size(p.xf.img_w, p.xf.img_h, p.xf.pixel_aspect)
+        if p._lut is not self._lut:
+            self.set_lut(p._lut)
+        if p.warp is not self.warp:
+            if p.warp is None:
+                self.set_warp(None)
+            else:
+                self.set_warp(p.warp, p.warp_rect, p._warp_fwd, p._warp_inv)
+        self.message = p.message
+        self.controls = dict(p.controls)
+        self.set_image(p._image, p.frame, p._proxy, p.missing)
+
+
+class Pane(QWidget):
+    focused = Signal(object)
+
+    def __init__(self, area: "ViewArea", index: int):
+        super().__init__()
+        self.area = area
+        self.index = index
+        self.kind = "2d"
+        self.content: QWidget | None = None
+        self.widgets: dict[str, QWidget] = {}   # cached content per family ("2d", "3d")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.header = QWidget()
+        hl = QHBoxLayout(self.header)
+        hl.setContentsMargins(4, 1, 4, 1)
+        self.combo = QComboBox()
+        self.combo.setFrame(False)
+        for k in PANE_TYPES:
+            self.combo.addItem(PANE_LABELS[k], k)
+        self.combo.activated.connect(lambda _i: self.area.set_pane_type(self.index, self.combo.currentData()))
+        self.mark = QLabel()
+        hl.addWidget(self.combo)
+        hl.addStretch(1)
+        hl.addWidget(self.mark)
+        lay.addWidget(self.header)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self.body, 1)
+
+    def set_content(self, w: QWidget) -> None:
+        if self.content is w:
+            return
+        if self.content is not None:
+            self.body.removeWidget(self.content)
+            if self.content is self.area.primary:
+                if self.content.parent() is self:
+                    self.area.park(self.content)
+            else:
+                self.content.hide()
+        self.content = w
+        self.body.addWidget(w)
+        w.show()
+        w.installEventFilter(self.area)
+
+    def show_header(self, on: bool, active: bool) -> None:
+        self.header.setVisible(on)
+        self.combo.blockSignals(True)
+        self.combo.setCurrentIndex(max(0, self.combo.findData(self.kind)))
+        self.combo.blockSignals(False)
+        self.mark.setText("●" if active and on else "")
+        self.mark.setStyleSheet("color: #e8a33d;")
+
+
+class ViewArea(QWidget):
+    """The central view area. ``window.viewport`` must be passed as `primary`."""
+
+    layout_changed = Signal(str)
+    pane_changed = Signal(int, str)
+
+    def __init__(self, primary: Viewport2D, parent=None):
+        super().__init__(parent)
+        self.primary = primary
+        self.factory_3d = None       # kind -> 3D widget; set by the view3d extension
+        self.layout_name = "single"
+        self.active = 0
+        self._park = QWidget(self)
+        self._park.setLayout(QVBoxLayout())
+        self._park.hide()
+        self.panes = [Pane(self, i) for i in range(4)]
+        for p, k in zip(self.panes, DEFAULT_TYPES):
+            p.kind = k
+        self.outer = QSplitter(Qt.Vertical)
+        self.top = QSplitter(Qt.Horizontal)
+        self.bottom = QSplitter(Qt.Horizontal)
+        for s in (self.outer, self.top, self.bottom):
+            s.setChildrenCollapsible(False)
+            s.setHandleWidth(3)
+        self.top.addWidget(self.panes[0])
+        self.top.addWidget(self.panes[1])
+        self.bottom.addWidget(self.panes[2])
+        self.bottom.addWidget(self.panes[3])
+        self.outer.addWidget(self.top)
+        self.outer.addWidget(self.bottom)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.outer)
+        self._maximized: tuple[str, int] | None = None
+        self.apply()
+
+    # -------------------------------------------------------------- queries
+
+    def visible_indices(self) -> list[int]:
+        return {"single": [self.active if self._maximized else 0], "side": [0, 1], "stacked": [0, 2],
+                "quad": [0, 1, 2, 3]}[self.layout_name]
+
+    def active_pane(self) -> Pane:
+        return self.panes[self.active]
+
+    def views_3d(self) -> list:
+        """Visible 3D pane widgets."""
+        return [self.panes[i].content for i in self.visible_indices()
+                if self.panes[i].kind != "2d" and self.panes[i].content is not None]
+
+    def content(self, index: int):
+        return self.panes[index].content
+
+    # ------------------------------------------------------------- changes
+
+    def park(self, w: QWidget) -> None:
+        self._park.layout().addWidget(w)
+
+    def set_layout(self, name: str) -> None:
+        if name not in LAYOUTS:
+            raise ValueError(f"layout must be one of {LAYOUTS}")
+        self._maximized = None
+        self.layout_name = name
+        if self.active not in self.visible_indices():
+            self.active = self.visible_indices()[0]
+        self.apply()
+        self.layout_changed.emit(name)
+
+    def cycle_layout(self) -> None:
+        self.set_layout(LAYOUTS[(LAYOUTS.index(self.layout_name) + 1) % len(LAYOUTS)])
+
+    def toggle_maximize(self) -> None:
+        """Show only the active pane, or go back to the split."""
+        if self._maximized is not None:
+            name, _i = self._maximized
+            self._maximized = None
+            self.layout_name = name
+        elif self.layout_name != "single":
+            self._maximized = (self.layout_name, self.active)
+            self.layout_name = "single"
+        self.apply()
+        self.layout_changed.emit(self.layout_name)
+
+    def set_pane_type(self, index: int, kind: str) -> None:
+        if kind not in PANE_TYPES:
+            raise ValueError(f"pane type must be one of {PANE_TYPES}")
+        self.panes[index].kind = kind
+        self.active = index
+        self.apply()
+        self.pane_changed.emit(index, kind)
+
+    def set_active(self, index: int) -> None:
+        if index != self.active:
+            self.active = index
+            self.apply(headers_only=True)
+
+    def eventFilter(self, obj, ev) -> bool:
+        from PySide6.QtCore import QEvent
+
+        if ev.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+            for p in self.panes:
+                if p.content is obj:
+                    self.set_active(p.index)
+                    break
+        return False
+
+    def apply(self, headers_only: bool = False) -> None:
+        vis = self.visible_indices()
+        multi = len(vis) > 1
+        if not headers_only:
+            self.panes[0].setVisible(0 in vis)
+            self.panes[1].setVisible(1 in vis)
+            self.panes[2].setVisible(2 in vis)
+            self.panes[3].setVisible(3 in vis)
+            self.top.setVisible(0 in vis or 1 in vis)
+            self.bottom.setVisible(2 in vis or 3 in vis)
+            primary_done = False
+            for i in vis:
+                pane = self.panes[i]
+                if pane.kind == "2d":
+                    if not primary_done:
+                        w = self.primary
+                        primary_done = True
+                        for other in self.panes:
+                            if other is not pane and other.content is self.primary:
+                                other.body.removeWidget(self.primary)
+                                other.content = None
+                        self.primary._tex_size = (0, 0)   # safe re-upload if the context was recreated
+                        self.primary._dirty_tex = self.primary._image is not None
+                        self.primary._dirty_lut = True
+                        self.primary._dirty_warp = self.primary.warp is not None
+                    else:
+                        w = pane.widgets.get("2d")
+                        if w is None:
+                            w = pane.widgets["2d"] = Mirror2D(self.primary)
+                    pane.set_content(w)
+                else:
+                    w = pane.widgets.get("3d")
+                    if w is None:
+                        if self.factory_3d is None:
+                            pane.kind = "2d"
+                            continue
+                        w = pane.widgets["3d"] = self.factory_3d(pane.kind)
+                    w.set_kind(pane.kind)
+                    pane.set_content(w)
+            if not primary_done and self.primary.parent() is not self._park:
+                for p in self.panes:
+                    if p.content is self.primary:
+                        p.body.removeWidget(self.primary)
+                        p.content = None
+                self.park(self.primary)
+            if self.layout_name != getattr(self, "_sized_for", None):
+                self._sized_for = self.layout_name
+                self._equalize()
+                QTimer.singleShot(0, self._equalize)   # again once the splitters have their real size
+        for i, p in enumerate(self.panes):
+            p.show_header(multi, i == self.active)
+
+    def _equalize(self) -> None:
+        for s, n in ((self.top, 2), (self.bottom, 2), (self.outer, 2)):
+            tot = sum(s.sizes()) or 2
+            s.setSizes([tot // n] * n)
+
+    # --------------------------------------------------------------- state
+
+    def state(self) -> dict:
+        return {"layout": self._maximized[0] if self._maximized else self.layout_name,
+                "types": [p.kind for p in self.panes], "active": self.active}
+
+    def restore(self, st: dict) -> None:
+        types = st.get("types", [])
+        for p, k in zip(self.panes, types):
+            if k in PANE_TYPES:
+                p.kind = k
+        a = st.get("active", 0)
+        self.active = a if isinstance(a, int) and 0 <= a < 4 else 0
+        name = st.get("layout", "single")
+        self.set_layout(name if name in LAYOUTS else "single")
