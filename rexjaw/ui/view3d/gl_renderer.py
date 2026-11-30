@@ -58,17 +58,17 @@ vec3 to_display(vec3 c) {
 _MESH_VS = """
 #version 330 core
 layout(location = 0) in vec3 pos;
-layout(location = 1) in vec3 tuv;   // projected plate uv + valid flag
+layout(location = 1) in vec4 tuv;   // projected plate (u*d, v*d, d) + valid flag
 uniform mat4 mvp;
 uniform mat4 mv;
 out vec3 vpos;
-out vec3 vuv;
+out vec4 vuv;
 void main() { vuv = tuv; vpos = (mv * vec4(pos, 1.0)).xyz; gl_Position = mvp * vec4(pos, 1.0); }
 """
 _MESH_FS = """
 #version 330 core
 in vec3 vpos;
-in vec3 vuv;
+in vec4 vuv;
 uniform vec4 base;
 uniform int textured;     // 0 shaded, 1 projected plate, 2 |plate - projected| difference
 uniform sampler2D plate;
@@ -82,9 +82,10 @@ void main() {
     vec3 n = normalize(cross(dFdx(vpos), dFdy(vpos)));
     float l = 0.35 + 0.65 * abs(dot(n, normalize(-vpos)));
     vec4 c = vec4(base.rgb * l, base.a);
-    if (textured >= 1 && vuv.z > 0.999 && all(greaterThanEqual(vuv.xy, vec2(0.0)))
-        && all(lessThanEqual(vuv.xy, vec2(1.0)))) {
-        vec3 p = texture(plate, vuv.xy).rgb;
+    vec2 tc = vuv.xy / max(vuv.z, 1e-12);
+    if (textured >= 1 && vuv.w > 0.999 && all(greaterThanEqual(tc, vec2(0.0)))
+        && all(lessThanEqual(tc, vec2(1.0)))) {
+        vec3 p = texture(plate, tc).rgb;
         if (textured == 2) {
             vec2 f = vec2(gl_FragCoord.x, viewport_px.y - gl_FragCoord.y);
             vec2 q = (f - plate_rect.xy) / (plate_rect.zw - plate_rect.xy);
@@ -299,13 +300,18 @@ class Renderer:
     def triangles(self, mvp, mv, verts: np.ndarray, tris: np.ndarray, rgba, tuv: np.ndarray | None = None,
                   mode: int = 0, depth: bool = True, write_depth: bool = True, blend: bool = False,
                   extra: dict | None = None) -> None:
-        """Shaded triangles; tuv (N, 3) per-vertex projected plate uv + valid, mode 1 projected
+        """Shaded triangles; tuv (N, 4) per-vertex plate uv, valid, projector depth; mode 1 projected
         plate, 2 difference against the current plate (extra: viewport_px, plate_rect, gain)."""
         if len(tris) == 0:
             return
         v = np.asarray(verts, np.float32)[tris.reshape(-1)]
-        t = np.zeros((len(v), 3), np.float32) if tuv is None else np.asarray(tuv, np.float32)[tris.reshape(-1)]
-        self._upload(np.c_[v, t], [(0, 3), (1, 3)])
+        if tuv is None:
+            t = np.zeros((len(v), 4), np.float32)
+        else:
+            q = np.asarray(tuv, np.float64)
+            d = q[:, 3] if q.shape[1] > 3 else np.ones(len(q))
+            t = np.stack([q[:, 0] * d, q[:, 1] * d, d, q[:, 2]], 1).astype(np.float32)[tris.reshape(-1)]
+        self._upload(np.c_[v, t], [(0, 3), (1, 4)])
         p = self.mesh
         GL.glUseProgram(p)
         GL.glUniformMatrix4fv(self.u(p, "mvp"), 1, GL.GL_FALSE, _mat(mvp))

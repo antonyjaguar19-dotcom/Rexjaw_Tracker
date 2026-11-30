@@ -43,7 +43,8 @@ def wire_on_plate(view: CameraView, verts_world, edges, k: int | None = None) ->
 
 
 def texture_coords(view: CameraView, verts_world, normals=None) -> np.ndarray:
-    """(N, 3) plate texture coordinates (x / W, y / H, valid) for projecting the plate.
+    """(N, 4) plate texture coordinates (x / W, y / H, valid, projector depth) for
+    projecting the plate (the renderer interpolates them projectively).
 
     valid is 1 for vertices in front of the camera inside a small margin around the
     plate (and, with normals, facing the camera), else 0.
@@ -55,9 +56,11 @@ def texture_coords(view: CameraView, verts_world, normals=None) -> np.ndarray:
     if normals is not None:
         to_cam = view.center - v
         ok &= np.einsum("ij,ij->i", np.asarray(normals), to_cam) > 0
-    out = np.zeros((len(v), 3))
+    pc = v @ view.world2cam[:3, :3].T + view.world2cam[:3, 3]
+    out = np.zeros((len(v), 4))
     out[:, :2] = np.where(np.isfinite(uv), uv, 0)
     out[:, 2] = ok
+    out[:, 3] = np.where(ok, np.maximum(-pc[:, 2], 1e-9), 1.0)
     return out
 
 

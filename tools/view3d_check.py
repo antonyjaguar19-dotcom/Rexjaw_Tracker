@@ -123,6 +123,50 @@ def main() -> int:
         print(f"plate overlay cube centre colour {np.round(col, 3)}")
         if not (col[0] > 0.3 and col[0] > 2 * col[1]):
             fails.append("plate overlay: cube not where projected")
+        # difference compare against the same frame: black where the geometry is
+        grad = np.zeros((1080, 1920, 4), np.float16)
+        grad[..., 0] = np.linspace(0.05, 1.0, 1920)[None, :]
+        grad[..., 1] = np.linspace(0.05, 1.0, 1080)[:, None]
+        grad[..., 3] = 1
+        win.viewport.set_image(grad, 5)
+        win.view3d.set(overlay_mode="shaded", compare="difference", ref_frame=0)
+        app.processEvents()
+        img = win.viewport.grabFramebuffer()
+        dcol = _px(img, wx * dpr, wy * dpr)
+        print(f"difference compare at the cube centre {np.round(dcol, 3)} (want black)")
+        if dcol.max() > 0.05:
+            fails.append("difference compare is not black for a perfect match")
+        win.view3d.set(overlay_mode="projected", compare="off")
+        app.processEvents()
+        img = win.viewport.grabFramebuffer()
+        pcol = _px(img, wx * dpr, wy * dpr)
+        bare = win.viewport
+        win.view3d.set(overlay_mode="off")
+        app.processEvents()
+        img2 = bare.grabFramebuffer()
+        qcol = _px(img2, wx * dpr, wy * dpr)
+        print(f"projected plate on the cube {np.round(pcol, 3)} vs plate {np.round(qcol, 3)}")
+        if np.abs(pcol - qcol).max() > 0.03:
+            fails.append("projected plate does not match the plate under it")
+        if out:
+            img.save(str(out / "plate_projected.png"))
+        # 3D pane: plate projected onto the cube from the solved camera
+        area.set_layout("side")
+        area.set_pane_type(1, "perspective")
+        win.view3d.set(project_plate=True)
+        app.processEvents()
+        v3 = area.content(1)
+        v3.frame_all()
+        app.processEvents()
+        img = v3.grabFramebuffer()
+        if out:
+            img.save(str(out / "pane_projected.png"))
+        sc, _ok = v3.vc.to_screen(centre[None])
+        dpr3 = img.width() / max(1, v3.width())
+        c3 = _px(img, sc[0, 0] * dpr3, sc[0, 1] * dpr3)
+        print(f"3D pane projected cube colour {np.round(c3, 3)}")
+        if c3[0] > 0.9 and c3[1] < 0.2:
+            fails.append("3D pane: plate not projected onto the cube")
     win.session.undo_stack.set_clean()
     win.close()
     for f in fails:

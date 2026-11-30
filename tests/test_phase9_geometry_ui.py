@@ -66,3 +66,67 @@ def test_geometry_panel_and_actions(app, tmp_path):
     assert len(cmds) == 2 and not missed
     win.session.undo_stack.set_clean()
     win.close()
+
+
+def test_plate_overlay_and_lineup_flow(app):
+    from PySide6.QtGui import QImage, QPainter
+
+    from rexjaw.core.geometry import lineup
+    from rexjaw.ui.view_transform import ViewTransform
+
+    s, truth, cam, pts = solved_shot(30, 20)
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    win.session.adopt(s.project, dirty=False)
+    win.set_active_camera(cam.id)
+    p = win.session.project
+    ctx = win.view3d
+    true_t, true_r = (40.0, -20.0, -420.0), (12.0, -35.0, 7.0)
+    m = win.session.add_mesh("primitive:cube", translate=true_t, rotate=true_r)
+    md = mesh_data(p, m)
+    xf = ViewTransform(1920, 1080)
+    xf.resize(960, 540)
+    xf.fit()
+    img = QImage(960, 540, QImage.Format_ARGB32)
+    for mode in ("wireframe", "shaded", "transparent", "projected"):
+        for cmp in ("off", "wipe", "flicker", "difference"):
+            ctx.set(overlay_mode=mode, compare=cmp)
+            painter = QPainter(img)
+            ctx.plate_overlay(painter, xf, 5)
+            painter.end()
+    # lineup: move the cube off, then pick vertices on the plate and click true positions
+    win.session.set_attr(m.id, "translate", (60.0, -10.0, -380.0))
+    lu = ctx.lineup
+    win.reg["view3d.lineup"].trigger()
+    assert lu.active and win.viewport.tool is lu.plate_tool and ctx.tool3d is lu.pick3d
+    ctx.select_meshes([m.id])
+    for f in (1, 30):
+        win.playback.seek(f)
+        view = xform.camera_view(p, cam, f)
+        true_px = view.project(xform.apply(xform.trs(true_t, true_r), md.vertices))[0]
+        for v in (0, 1, 2, 4, 6):
+            lu.start_pick(m, md.vertices[v], v)
+            lu.place(true_px[v])
+    assert len(m.lineup) == 10 and m.lineup[0]["camera_id"] == cam.id
+    assert np.allclose(m.translate, true_t, atol=1e-4) and np.allclose(m.rotate, true_r, atol=1e-4)
+    depth = win.session.undo_stack.depth
+    win.session.undo()   # last point and its alignment go together
+    assert len(m.lineup) == 9 and win.session.undo_stack.depth == depth - 1
+    win.session.redo()
+    win.reg["view3d.lineup_align"].trigger()
+    assert np.abs(lineup.residuals(p, m)).max() < 1e-4
+    # plate tool: pick near a projected vertex, then place
+    win.playback.seek(10)
+    view = xform.camera_view(p, cam, 10)
+    px = view.project(xform.apply(xform.mesh_to_world(p, m, 10), md.vertices))[0]
+    assert lu.plate_tool.press(None, *(px[3] + 1.0))
+    assert ctx.lineup_pick is not None and ctx.lineup_pick["vertex"] == 3
+    assert lu.plate_tool.press(None, *px[3])
+    assert len(m.lineup) == 11
+    win.reg["view3d.lineup"].trigger()
+    assert not lu.active and ctx.tool3d is None
+    for aid in ("view3d.overlay_cycle", "view3d.compare_cycle", "view3d.flicker", "view3d.project_plate",
+                "view3d.ref_frame", "view3d.lineup_undo_point", "view3d.lineup_clear"):
+        win.reg[aid].trigger()
+    assert m.lineup == []
+    win.session.undo_stack.set_clean()
+    win.close()
