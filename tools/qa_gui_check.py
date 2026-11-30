@@ -68,6 +68,9 @@ def main(argv=None) -> int:
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     if a.hidden:
         win.setAttribute(Qt.WA_DontShowOnScreen, True)
+    else:
+        # screen grabs must not pick up other windows in front of the app
+        win.setWindowFlag(Qt.WindowStaysOnTopHint, True)
     win.resize(W, H)
     win.show()
     win.move(0, 0)
