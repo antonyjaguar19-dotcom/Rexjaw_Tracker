@@ -79,19 +79,23 @@ class Session:
             fn()
 
     def run(self, cmd: Command) -> Command:
+        """Run one Command as an undo step and return it."""
         return self.undo_stack.push(cmd)
 
     @property
     def dirty(self) -> bool:
+        """True when the project has changes since the last save or open."""
         return not self.undo_stack.is_clean
 
     # -------------------------------------------------------------------- files
 
     def new(self) -> None:
+        """Start an empty project (no file path, empty undo history)."""
         self.path = None
         self._set_project(Project())
 
     def open(self, path: str | os.PathLike) -> None:
+        """Open a project file (.rjt and its .npz sidecar); clears the undo history."""
         project = load_project(path)
         self.path = Path(path)
         self._set_project(project)
@@ -105,6 +109,7 @@ class Session:
             self._notify()
 
     def save(self, path: str | os.PathLike | None = None) -> Path:
+        """Save to `path`, or to the current path. Returns the path written."""
         target = Path(path) if path else self.path
         if target is None:
             raise ValueError("no file path: use save(path) for a new project")
@@ -115,16 +120,19 @@ class Session:
     # -------------------------------------------------------------------- edits
 
     def add_lens(self, name: str = "", **attrs: Any) -> Lens:
+        """Add a Lens. `attrs` are Lens attributes (focal_mm=35, model=...). Undoable."""
         lens = Lens(name=name or self.project.unique_name("lens", "Lens"))
         self._add(lens, "", attrs)
         return lens
 
     def add_camera(self, name: str = "", **attrs: Any) -> Camera:
+        """Add a Camera. `attrs` are Camera attributes (lens_id, first_frame, width...). Undoable."""
         cam = Camera(name=name or self.project.unique_name("camera", "Camera"))
         self._add(cam, "", attrs)
         return cam
 
     def add_group(self, kind: str = "object", name: str = "", **attrs: Any) -> PointGroup:
+        """Add a point group of `kind` camera, object or mocap. Undoable."""
         if kind not in GROUP_KINDS:
             raise ValueError(f"group kind must be one of {GROUP_KINDS}")
         grp = PointGroup(kind=kind, name=name or self.project.unique_name("group", _GROUP_BASE[kind]))
@@ -132,6 +140,7 @@ class Session:
         return grp
 
     def add_point(self, group_id: str, name: str = "", **attrs: Any) -> Point:
+        """Add a Point to the group `group_id`. Undoable."""
         pt = Point(name=name or self.project.unique_name("point", "Point"))
         self._add(pt, group_id, attrs)
         return pt
@@ -143,6 +152,7 @@ class Session:
         self.run(AddNode(node, parent_id))
 
     def set_attr(self, node_id: str, attr: str, value: Any) -> None:
+        """Set one attribute of a node (validated by its AttrSpec). Undoable."""
         self.run(SetAttr(node_id, attr, value))
 
     def set_attrs(self, edits: Iterable[tuple[str, str, Any]], label: str = "Edit") -> None:
@@ -153,12 +163,14 @@ class Session:
 
     def add_constraint(self, kind: str = "distance", point_ids: Iterable[str] = (), name: str = "",
                        **attrs: Any) -> Constraint:
+        """Add a solver Constraint of `kind` on the given points. Undoable."""
         c = Constraint(kind=kind, name=name or self.project.unique_name("constraint", "Constraint"))
         c.point_ids = list(point_ids)
         self._add(c, "", attrs)
         return c
 
     def add_mesh(self, source: str = "primitive:cube", name: str = "", **attrs: Any) -> Mesh:
+        """Add a Mesh from a file path or "primitive:<cube|plane|...>". Undoable."""
         base = Path(source).stem if not source.startswith("primitive:") else source.split(":", 1)[1].title()
         m = Mesh(source=source, name=name or self.project.unique_name("mesh", base))
         self._add(m, "", attrs)
@@ -167,15 +179,19 @@ class Session:
     # curves, tracks, locks and results (all undoable)
 
     def set_curve(self, node_id: str, channel: str, curve: Curve | None) -> None:
+        """Set (or with None remove) the animation Curve of a node's channel. Undoable."""
         self.run(SetCurve(node_id, channel, curve))
 
     def set_locked(self, node_id: str, channels: Iterable[str], locked: bool = True) -> None:
+        """Lock or unlock channels against the solver and curve filters. Undoable."""
         self.run(SetLocked(node_id, list(channels), locked))
 
     def set_track(self, point_id: str, camera_id: str, track: Track2D | None, label: str = "Edit track") -> None:
+        """Set (or with None remove) a point's 2D Track2D in one camera. Undoable."""
         self.run(SetTrack(point_id, camera_id, track, label))
 
     def set_data(self, node_id: str, field: str, value: Any, label: str = "") -> None:
+        """Set a non-attribute field of a node (lens distortion dict, lineup, errors...). Undoable."""
         self.run(SetData(node_id, field, value, label))
 
     def batch(self, label: str, commands: Iterable[Command]) -> None:
@@ -236,12 +252,15 @@ class Session:
         return bool(parent) and parent in removing
 
     def undo(self) -> bool:
+        """Undo the last step. Returns False when there is nothing to undo."""
         return self.undo_stack.undo()
 
     def redo(self) -> bool:
+        """Redo the last undone step. Returns False when there is nothing to redo."""
         return self.undo_stack.redo()
 
     # ------------------------------------------------------------------ queries
 
     def find(self, node_id: str) -> Node:
+        """The node with this id (KeyError if there is none)."""
         return self.project.find(node_id)
