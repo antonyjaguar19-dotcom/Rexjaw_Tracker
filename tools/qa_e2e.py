@@ -44,6 +44,9 @@ SETUP = {
     "rolling_shutter": dict(mode="free", focal=True, rs=True),
     "moving_object": dict(mode="free", focal=True, object="mover"),
     "two_camera": dict(mode="free", focal=True),
+    # variants (shot folder = the name before "+")
+    "zoom+focal": dict(mode="free", focal=True, zoom=True),
+    "two_camera+meta": dict(mode="free", focal=True, witness_factor=0.92),
 }
 START_FOCAL_FACTOR = 0.8          # the artist's starting focal is 20 % off
 
@@ -103,7 +106,8 @@ class E2E:
         out_dir.mkdir(parents=True, exist_ok=True)
         self.truth = json.loads((shot_dir / "truth.json").read_text())
         self.name = self.truth["shot"]
-        self.setup = SETUP[self.name]
+        self.variant = out_dir.name
+        self.setup = SETUP.get(self.variant, SETUP[self.name])
         self.n_points = n_points
         self.rng = np.random.default_rng(seed)
         self.trap = H.ErrorTrap(H.OFFSCREEN_IGNORE).install()
@@ -194,8 +198,8 @@ class E2E:
                 s.set_attr(cam.id, "lens_id", lens.id)
             # what the artist knows: filmback, a rough focal, the witness offset
             s.set_attr(cam.id, "filmback", tuple(tc["filmback_mm"]))
-            s.set_attr(lens.id, "focal_mm", round(tc["frames"][str(tc["first_frame"])]["focal_mm"]
-                                                  * START_FOCAL_FACTOR, 1))
+            fac = self.setup.get("witness_factor", START_FOCAL_FACTOR) if i > 0 else START_FOCAL_FACTOR
+            s.set_attr(lens.id, "focal_mm", round(tc["frames"][str(tc["first_frame"])]["focal_mm"] * fac, 1))
             if tc["frame_offset"]:
                 s.set_attr(cam.id, "frame_offset", tc["frame_offset"])
             if self.setup.get("rs"):
@@ -248,6 +252,8 @@ class E2E:
         out = {}
         obj = self.setup.get("object")
         obj_group = None
+        w.reg["create.group_camera"].trigger()     # the environment's camera group
+        self.H.settle()
         if obj:
             w.reg["create.group_object"].trigger()
             self.H.settle()
@@ -269,11 +275,13 @@ class E2E:
                     self.H.settle()
                     p = tr.place(float(click[0]), float(click[1]))
                 else:
-                    if on_obj:
-                        w.browser.select([obj_group.id])
-                    else:
-                        cg = next((g for g in s.project.groups if g.kind == "camera"), None)
-                        w.browser.select([cg.id] if cg is not None else [])
+                    # Select a point of the target group, not the group itself: selecting a
+                    # camera group makes its camera active (main_window._selection_to_camera).
+                    grp = obj_group if on_obj else next(g for g in s.project.groups if g.kind == "camera")
+                    grp = s.project.find(grp.id)
+                    w.browser.select([grp.points[-1].id] if grp.points else [grp.id])
+                    if w.active_camera().id != cam.id:
+                        w.set_active_camera(cam.id)
                     self.H.settle()
                     p = tr.place(float(click[0]), float(click[1]), new_point=True)
                 by_fid[fid] = p.id
@@ -285,13 +293,18 @@ class E2E:
             w.browser.select(ids)
             self.H.settle()
             t0 = time.perf_counter()
+            msgs = []
+            orig_msg = tr.message
+            tr.message = lambda text, ms=5000: (msgs.append(text), orig_msg(text, ms))
             run = tr.track("both", ids)
             done = tr.wait(1800)
+            tr.message = orig_msg
             secs = time.perf_counter() - t0
             if run is None or not done:
                 self.defect("track", "blocker", f"{cname}: tracking did not start or finish")
             out[cname] = {"points": len(ids), "seed_frame": seed, "seconds": round(secs, 1),
                           "frames_per_s": round(len(ids) * (cam.last_frame - cam.first_frame + 1) / max(secs, 1e-6), 1),
+                          "messages": msgs[:5], "playback": [w.playback.first, w.playback.last],
                           "accuracy_px": self.track_accuracy(cname, ids)}
         return out
 
@@ -378,8 +391,12 @@ class E2E:
         if not nodal:
             A = np.array([sp[i] for i in common])
             B = np.array([tp[self.feat[i]] for i in common])
-            s_, R_, t_ = umeyama(A, B)
-            perr = np.linalg.norm((s_ * (R_ @ A.T)).T + t_ - B, axis=1)
+            keep = np.ones(len(A), bool)
+            for _ in range(3):   # robust: refit without points far off (bad tracks)
+                s_, R_, t_ = umeyama(A[keep], B[keep])
+                perr = np.linalg.norm((s_ * (R_ @ A.T)).T + t_ - B, axis=1)
+                keep = perr <= max(3 * np.median(perr), 1e-9)
+            out["points_outliers"] = int((~keep).sum())
             out["similarity_scale"] = round(s_, 5)
             out["points_cm"] = stats(perr)
         for cname, cam in self.cams.items():
@@ -479,6 +496,9 @@ class E2E:
                   and self.feat[pid].startswith("ground:")]
         if len(ground) < 3:
             return {"ok": False, "note": f"only {len(ground)} solved ground points"}
+        self.win.set_active_camera(self.cams["main"].id)
+        # an artist picks well-solved ground points (solve error under 1 px)
+        ground = [i for i in ground if p.find(i).error_px < 1.0] or ground
         o = self.win.view3d_orient
         ctx = o.ctx
         # ground plane from all ground points
@@ -500,18 +520,29 @@ class E2E:
         dist = float(np.linalg.norm(P[b] - P[a]))
         o.scale(distance=dist)
         self.H.settle()
-        # expected: truth world moved so that a -> origin and (b - a) -> +X (a rotation about Y)
-        pa, pb = (P[order[0]], P[order[1]])
-        v = pb - pa
-        th = math.atan2(-v[2], v[0])          # rotate about +Y by th so v -> +X
-        Ry = S.rot_y(th)
+        # invariants of the new frame: a at the origin, a->b along +X, |ab| = the truth distance,
+        # ground points at y = 0; and the structure at true scale (rigid fit to truth, no scale)
         sp2 = self.static_points()
-        err = [np.linalg.norm(sp2[i] - Ry @ (tp[self.feat[i]] - pa)) for i in sp2 if self.feat[i] in tp]
+        pa2, pb2 = sp2[order[0]], sp2[order[1]]
+        d = pb2 - pa2
+        ids = [i for i in sp2 if self.feat[i] in tp]
+        A = np.array([sp2[i] for i in ids])
+        B = np.array([tp[self.feat[i]] for i in ids])
+        keep = np.ones(len(A), bool)
+        for _ in range(3):
+            _s, R_, t_ = umeyama(A[keep], B[keep], scale=False)
+            err = np.linalg.norm((R_ @ A.T).T + t_ - B, axis=1)
+            keep = err <= max(3 * np.median(err), 1e-9)
         gy = [abs(sp2[i][1]) for i in ground]
+        tilt = math.degrees(math.acos(min(1.0, abs(R_[1, 1]))))   # residual tilt of the up axis vs truth
+        out_ = {"origin_point_cm": [round(float(x), 4) for x in pa2],
+                "axis_point_offaxis_cm": round(float(np.hypot(d[1], d[2])), 4), "axis_dir_x_positive": bool(d[0] > 0),
+                "axis_length_cm": round(float(np.linalg.norm(d)), 3), "truth_length_cm": round(dist, 3),
+                "up_axis_tilt_vs_truth_deg": round(tilt, 4),
+                "points_vs_truth_rigid_cm": stats(err), "rigid_fit_outliers": int((~keep).sum())}
         undo_depth = self.s.undo_stack.depth
-        return {"ground_points": len(ground), "ground_abs_y_cm": stats(gy),
-                "points_vs_truth_in_new_frame_cm": stats(err), "scale_distance_cm": round(dist, 3),
-                "undo_depth": undo_depth}
+        out_.update({"ground_points": len(ground), "ground_abs_y_cm": stats(gy), "undo_depth": undo_depth})
+        return out_
 
     # --------------------------------------------------------------- lineup
     def lineup(self):
@@ -522,6 +553,7 @@ class E2E:
         if self.setup["mode"] == "nodal":
             return {"skipped": "nodal: no 3D structure"}
         w = self.win
+        w.set_active_camera(self.cams["main"].id)
         ctx = get_context(w)
         lu = ctx.lineup
         w.reg["view3d.add_cube"].trigger()
@@ -576,9 +608,7 @@ class E2E:
                     continue
                 k = int(np.argmin(np.linalg.norm(V - 50.0 * np.array(sgn, float), axis=1)))
                 Xw = xform.apply(Mw, V[k][None])
-                px, front = view.project(Xw)
-                px = L.distort(cam, lens, f, px, view.width if hasattr(view, "width") else tc["width"],
-                               view.height if hasattr(view, "height") else tc["height"])
+                px, front = view.project(Xw)          # distorted plate pixels
                 if front[0]:
                     errs.append(float(np.linalg.norm(px[0] - xy_t)))
         sc = np.array(mesh.scale)
@@ -632,7 +662,7 @@ class E2E:
         # Maya: focal length and translate keys of the camera at frame f
         ma = (exp / "scene.ma").read_text(errors="replace")
         units_scale = 1.0
-        mfl = re.findall(r'setAttr "\.fl" ([-\d.e]+)', ma)
+        mfl = re.findall(r'setAttr "\w*\.fl" ([-\d.e]+)', ma)
         out["maya_focal_attr"] = mfl[:2]
         curves = {}
         for m in re.finditer(r'createNode animCurveT[LAU] -n "([^"]+)";(.*?)(?=createNode|\Z)', ma, re.S):
@@ -688,6 +718,7 @@ class E2E:
         rdir = self.out / "render"
         for kind, pat in (("ud", "ud/ud.####.exr"), ("stmap", "stmap")):
             dlg = RenderDialog(self.win, kind)
+            dlg.camera.setCurrentIndex(max(0, dlg.camera.findData(cam.id)))
             dlg.output.setText(str(rdir / pat))
             dlg.first.setValue(f - 1)
             dlg.last.setValue(f + 1)
@@ -833,8 +864,8 @@ def _bilinear(img, xy):
             + img[y0 + 1, x0] * (1 - fx) * fy + img[y0 + 1, x0 + 1] * fx * fy)
 
 
-def run_shot(shot_dir: Path, out_root: Path, n_points: int, skip=()) -> dict:
-    e = E2E(shot_dir, out_root / shot_dir.name, n_points)
+def run_shot(shot_dir: Path, out_root: Path, n_points: int, skip=(), variant: str = "") -> dict:
+    e = E2E(shot_dir, out_root / (variant or shot_dir.name), n_points)
     print(f"== {e.name}: {e.truth['description']}", flush=True)
     t0 = time.perf_counter()
     try:
@@ -865,7 +896,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     summary = {}
     for n in a.names:
-        summary[n] = run_shot(Path(a.shots) / n, Path(a.out), a.points, set(a.skip))
+        summary[n] = run_shot(Path(a.shots) / n.split("+")[0], Path(a.out), a.points, set(a.skip), n)
     Path(a.out, "summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
     bad = sum(len(r["defects"]) + len(r["errors"]) for r in summary.values())
     print(f"done: {len(summary)} shots, {bad} defects/errors")

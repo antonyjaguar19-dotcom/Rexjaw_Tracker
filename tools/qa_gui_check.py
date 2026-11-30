@@ -42,6 +42,9 @@ def main(argv=None) -> int:
     ap.add_argument("project", nargs="?")
     ap.add_argument("--out", default=str(ROOT / "docs" / "qa_screens"))
     ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--hidden", action="store_true",
+                    help="Qt.WA_DontShowOnScreen (note: QOpenGLWidget.grab() then drops the viewport's QPainter "
+                         "overlays, so markers and labels are missing from the shots)")
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -63,9 +66,22 @@ def main(argv=None) -> int:
 
     proj = _project(a.project)
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
-    win.setAttribute(Qt.WA_DontShowOnScreen, True)
+    if a.hidden:
+        win.setAttribute(Qt.WA_DontShowOnScreen, True)
     win.resize(W, H)
     win.show()
+    win.move(0, 0)
+
+    def shot(widget, path):
+        """Screen capture when visible (includes GL + overlays), else a widget grab."""
+        if a.hidden:
+            return widget.grab().save(str(path))
+        widget.window().raise_()
+        settle(150)
+        g = widget.mapToGlobal(widget.rect().topLeft())
+        scr = widget.screen()
+        geo = scr.geometry()
+        return scr.grabWindow(0, g.x() - geo.x(), g.y() - geo.y(), widget.width(), widget.height()).save(str(path))
     # A watchdog: the check must never hang the desktop session.
     QTimer.singleShot(240_000, lambda: (print("watchdog: quitting"), app.exit(3)))
 
@@ -100,14 +116,14 @@ def main(argv=None) -> int:
                              "truncated": tb.tabRect(i).width() < need})
             g = tb.mapTo(win, tb.rect().topLeft())
             rep.append({"at": [g.x(), g.y()], "size": [tb.width(), tb.height()], "tabs": tabs,
-                        "elide": int(tb.elideMode())})
+                        "elide": str(tb.elideMode()).split(".")[-1]})
         return rep
 
     for name in [win.layout_combo.itemText(i) for i in range(win.layout_combo.count())]:
         win.apply_layout(name)
         settle(700)
         path = out / f"layout_{name.lower()}.png"
-        win.grab().save(str(path))
+        shot(win, path)
         docks = {d.objectName(): {"visible": d.isVisible(), "w": d.width(), "h": d.height(),
                                   "floating": d.isFloating()} for d in win.docks}
         notes["layouts"][name] = {"file": path.name, "tabbars": tab_report(), "docks": docks}
@@ -121,7 +137,7 @@ def main(argv=None) -> int:
         settle(250)
         root = d
         path = out / f"panel_{d.objectName().replace('dock.', '')}.png"
-        root.grab().save(str(path))
+        shot(root, path)
         notes["panels"][d.objectName()] = {"file": path.name, "title": d.windowTitle(), "w": d.width(),
                                            "h": d.height(), "min_hint": list(d.minimumSizeHint().toTuple())}
     (out / "notes.json").write_text(json.dumps(notes, indent=1), encoding="utf-8")

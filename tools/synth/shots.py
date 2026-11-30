@@ -142,11 +142,14 @@ def rolling_shutter(scale=1.0, frames=None):
     def pose(t):
         u = _u(t, frames)
         C = np.array([-80.0 + 160.0 * u, 150.0, 480.0])
-        yaw = 1.1 * (t - FIRST)                       # fast pan, 1.1 deg per frame
-        return Pose.of(C, look_at(C, tgt0) @ euler_zxy((0.0, -yaw * 0.6, 0.0)))
+        # whip pan with changing speed (0 -> ~1.3 deg/frame -> 0) and a tilt bob, so the
+        # readout is observable (a constant angular rate is mostly absorbed by a sheared scene)
+        yaw = 40.0 * float(smooth(u))
+        tilt = 3.0 * math.sin(2 * math.pi * 1.5 * u)
+        return Pose.of(C, look_at(C, tgt0) @ euler_zxy((tilt, -yaw, 0.0)))
 
     cam = _cam("main", scale, frames, pose, lambda t: 28.0, readout=0.6)
-    return Shot("rolling_shutter", "Fast pan + truck with a 0.6 frame rolling-shutter readout, 28 mm",
+    return Shot("rolling_shutter", "Whip pan (varying speed) + tilt bob + truck, 0.6 frame rolling-shutter readout, 28 mm",
                 Scene(environment(5)), [cam])
 
 

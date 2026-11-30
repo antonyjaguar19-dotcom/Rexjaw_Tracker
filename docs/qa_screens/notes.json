@@ -1,0 +1,900 @@
+{
+ "project": "build\\qa\\e2e\\rolling_shutter\\shot.rjt",
+ "platform": "windows",
+ "screen": [
+  2560,
+  1440
+ ],
+ "window": [
+  1920,
+  1080
+ ],
+ "layouts": {
+  "Tracking": {
+   "file": "layout_tracking.png",
+   "tabbars": [
+    {
+     "at": [
+      1580,
+      864
+     ],
+     "size": [
+      340,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Attributes",
+       "width": 45,
+       "needs": 68,
+       "truncated": true
+      },
+      {
+       "text": "Footage",
+       "width": 46,
+       "needs": 59,
+       "truncated": true
+      },
+      {
+       "text": "Image Controls",
+       "width": 55,
+       "needs": 97,
+       "truncated": true
+      },
+      {
+       "text": "Lens Calibration",
+       "width": 59,
+       "needs": 101,
+       "truncated": true
+      },
+      {
+       "text": "Lens Editor",
+       "width": 45,
+       "needs": 74,
+       "truncated": true
+      },
+      {
+       "text": "Tracking",
+       "width": 43,
+       "needs": 61,
+       "truncated": true
+      },
+      {
+       "text": "Pattern Zoom",
+       "width": 47,
+       "needs": 89,
+       "truncated": true
+      }
+     ],
+     "elide": "ElideRight"
+    },
+    {
+     "at": [
+      0,
+      1030
+     ],
+     "size": [
+      1920,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Timeline",
+       "width": 70,
+       "needs": 62,
+       "truncated": false
+      },
+      {
+       "text": "Track Frames",
+       "width": 93,
+       "needs": 85,
+       "truncated": false
+      }
+     ],
+     "elide": "ElideRight"
+    },
+    {
+     "at": [
+      0,
+      864
+     ],
+     "size": [
+      280,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Object Browser",
+       "width": 104,
+       "needs": 96,
+       "truncated": false
+      },
+      {
+       "text": "Points",
+       "width": 57,
+       "needs": 49,
+       "truncated": false
+      }
+     ],
+     "elide": "ElideRight"
+    }
+   ],
+   "docks": {
+    "dock.browser": {
+     "visible": true,
+     "w": 123,
+     "h": 827,
+     "floating": false
+    },
+    "dock.attributes": {
+     "visible": true,
+     "w": 578,
+     "h": 574,
+     "floating": false
+    },
+    "dock.footage": {
+     "visible": true,
+     "w": 340,
+     "h": 819,
+     "floating": false
+    },
+    "dock.image_controls": {
+     "visible": true,
+     "w": 329,
+     "h": 468,
+     "floating": false
+    },
+    "dock.log": {
+     "visible": false,
+     "w": 225,
+     "h": 152,
+     "floating": false
+    },
+    "dock.graph_editor": {
+     "visible": false,
+     "w": 225,
+     "h": 152,
+     "floating": false
+    },
+    "dock.timeline": {
+     "visible": true,
+     "w": 1920,
+     "h": 132,
+     "floating": false
+    },
+    "dock.lens_calibration": {
+     "visible": true,
+     "w": 578,
+     "h": 686,
+     "floating": false
+    },
+    "dock.lens_editor": {
+     "visible": true,
+     "w": 578,
+     "h": 827,
+     "floating": false
+    },
+    "dock.script_editor": {
+     "visible": false,
+     "w": 524,
+     "h": 104,
+     "floating": false
+    },
+    "dock.pivot_editor": {
+     "visible": false,
+     "w": 329,
+     "h": 468,
+     "floating": false
+    },
+    "dock.solve_constraints": {
+     "visible": false,
+     "w": 578,
+     "h": 686,
+     "floating": false
+    },
+    "dock.solve_survey": {
+     "visible": false,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.solve": {
+     "visible": false,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.solve_outliers": {
+     "visible": false,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.track_settings": {
+     "visible": true,
+     "w": 353,
+     "h": 933,
+     "floating": false
+    },
+    "dock.track_points": {
+     "visible": true,
+     "w": 280,
+     "h": 819,
+     "floating": false
+    },
+    "dock.track_zoom": {
+     "visible": true,
+     "w": 353,
+     "h": 933,
+     "floating": false
+    },
+    "dock.track_strip": {
+     "visible": true,
+     "w": 746,
+     "h": 104,
+     "floating": false
+    },
+    "dock.view3d_geometry": {
+     "visible": false,
+     "w": 353,
+     "h": 933,
+     "floating": false
+    }
+   }
+  },
+  "Solving": {
+   "file": "layout_solving.png",
+   "tabbars": [
+    {
+     "at": [
+      -840,
+      -528
+     ],
+     "size": [
+      340,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Footage",
+       "width": 67,
+       "needs": 59,
+       "truncated": false
+      }
+     ],
+     "elide": "ElideRight"
+    },
+    {
+     "at": [
+      0,
+      1030
+     ],
+     "size": [
+      1920,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Log",
+       "width": 44,
+       "needs": 36,
+       "truncated": false
+      },
+      {
+       "text": "Graph Editor",
+       "width": 90,
+       "needs": 82,
+       "truncated": false
+      },
+      {
+       "text": "Timeline",
+       "width": 70,
+       "needs": 62,
+       "truncated": false
+      }
+     ],
+     "elide": "ElideRight"
+    },
+    {
+     "at": [
+      1580,
+      864
+     ],
+     "size": [
+      340,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Attributes",
+       "width": 45,
+       "needs": 68,
+       "truncated": true
+      },
+      {
+       "text": "Lens Calibration",
+       "width": 45,
+       "needs": 101,
+       "truncated": true
+      },
+      {
+       "text": "Lens Editor",
+       "width": 45,
+       "needs": 74,
+       "truncated": true
+      },
+      {
+       "text": "Pivot Editor",
+       "width": 43,
+       "needs": 77,
+       "truncated": true
+      },
+      {
+       "text": "Constraints",
+       "width": 48,
+       "needs": 76,
+       "truncated": true
+      },
+      {
+       "text": "Survey",
+       "width": 46,
+       "needs": 51,
+       "truncated": true
+      },
+      {
+       "text": "Solver",
+       "width": 46,
+       "needs": 48,
+       "truncated": true
+      },
+      {
+       "text": "Outliers",
+       "width": 49,
+       "needs": 57,
+       "truncated": true
+      }
+     ],
+     "elide": "ElideRight"
+    },
+    {
+     "at": [
+      0,
+      864
+     ],
+     "size": [
+      280,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Object Browser",
+       "width": 104,
+       "needs": 96,
+       "truncated": false
+      },
+      {
+       "text": "Points",
+       "width": 57,
+       "needs": 49,
+       "truncated": false
+      }
+     ],
+     "elide": "ElideRight"
+    }
+   ],
+   "docks": {
+    "dock.browser": {
+     "visible": true,
+     "w": 280,
+     "h": 819,
+     "floating": false
+    },
+    "dock.attributes": {
+     "visible": true,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.footage": {
+     "visible": true,
+     "w": 340,
+     "h": 689,
+     "floating": false
+    },
+    "dock.image_controls": {
+     "visible": false,
+     "w": 329,
+     "h": 468,
+     "floating": false
+    },
+    "dock.log": {
+     "visible": true,
+     "w": 225,
+     "h": 132,
+     "floating": false
+    },
+    "dock.graph_editor": {
+     "visible": true,
+     "w": 225,
+     "h": 152,
+     "floating": false
+    },
+    "dock.timeline": {
+     "visible": true,
+     "w": 1920,
+     "h": 132,
+     "floating": false
+    },
+    "dock.lens_calibration": {
+     "visible": true,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.lens_editor": {
+     "visible": true,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.script_editor": {
+     "visible": false,
+     "w": 524,
+     "h": 104,
+     "floating": false
+    },
+    "dock.pivot_editor": {
+     "visible": true,
+     "w": 329,
+     "h": 468,
+     "floating": false
+    },
+    "dock.solve_constraints": {
+     "visible": true,
+     "w": 578,
+     "h": 686,
+     "floating": false
+    },
+    "dock.solve_survey": {
+     "visible": true,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.solve": {
+     "visible": true,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.solve_outliers": {
+     "visible": true,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.track_settings": {
+     "visible": false,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.track_points": {
+     "visible": true,
+     "w": 280,
+     "h": 819,
+     "floating": false
+    },
+    "dock.track_zoom": {
+     "visible": false,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.track_strip": {
+     "visible": false,
+     "w": 225,
+     "h": 132,
+     "floating": false
+    },
+    "dock.view3d_geometry": {
+     "visible": false,
+     "w": 353,
+     "h": 933,
+     "floating": false
+    }
+   }
+  },
+  "Lineup": {
+   "file": "layout_lineup.png",
+   "tabbars": [
+    {
+     "at": [
+      1580,
+      864
+     ],
+     "size": [
+      340,
+      28
+     ],
+     "tabs": [
+      {
+       "text": "Attributes",
+       "width": 54,
+       "needs": 68,
+       "truncated": true
+      },
+      {
+       "text": "Image Controls",
+       "width": 84,
+       "needs": 97,
+       "truncated": true
+      },
+      {
+       "text": "Lens Calibration",
+       "width": 87,
+       "needs": 101,
+       "truncated": true
+      },
+      {
+       "text": "Lens Editor",
+       "width": 61,
+       "needs": 74,
+       "truncated": true
+      },
+      {
+       "text": "Geometry",
+       "width": 54,
+       "needs": 68,
+       "truncated": true
+      }
+     ],
+     "elide": "ElideRight"
+    },
+    {
+     "at": [
+      -600,
+      -530
+     ],
+     "size": [
+      100,
+      30
+     ],
+     "tabs": [
+      {
+       "text": "Timeline",
+       "width": 70,
+       "needs": 62,
+       "truncated": false
+      }
+     ],
+     "elide": "ElideRight"
+    }
+   ],
+   "docks": {
+    "dock.browser": {
+     "visible": false,
+     "w": 280,
+     "h": 171,
+     "floating": false
+    },
+    "dock.attributes": {
+     "visible": true,
+     "w": 340,
+     "h": 819,
+     "floating": false
+    },
+    "dock.footage": {
+     "visible": false,
+     "w": 340,
+     "h": 616,
+     "floating": false
+    },
+    "dock.image_controls": {
+     "visible": true,
+     "w": 340,
+     "h": 743,
+     "floating": false
+    },
+    "dock.log": {
+     "visible": false,
+     "w": 225,
+     "h": 160,
+     "floating": false
+    },
+    "dock.graph_editor": {
+     "visible": false,
+     "w": 225,
+     "h": 160,
+     "floating": false
+    },
+    "dock.timeline": {
+     "visible": true,
+     "w": 1920,
+     "h": 160,
+     "floating": false
+    },
+    "dock.lens_calibration": {
+     "visible": true,
+     "w": 340,
+     "h": 743,
+     "floating": false
+    },
+    "dock.lens_editor": {
+     "visible": true,
+     "w": 340,
+     "h": 819,
+     "floating": false
+    },
+    "dock.script_editor": {
+     "visible": false,
+     "w": 524,
+     "h": 104,
+     "floating": false
+    },
+    "dock.pivot_editor": {
+     "visible": false,
+     "w": 340,
+     "h": 743,
+     "floating": false
+    },
+    "dock.solve_constraints": {
+     "visible": false,
+     "w": 578,
+     "h": 686,
+     "floating": false
+    },
+    "dock.solve_survey": {
+     "visible": false,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.solve": {
+     "visible": false,
+     "w": 329,
+     "h": 104,
+     "floating": false
+    },
+    "dock.solve_outliers": {
+     "visible": false,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.track_settings": {
+     "visible": false,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.track_points": {
+     "visible": false,
+     "w": 280,
+     "h": 847,
+     "floating": false
+    },
+    "dock.track_zoom": {
+     "visible": false,
+     "w": 340,
+     "h": 124,
+     "floating": false
+    },
+    "dock.track_strip": {
+     "visible": false,
+     "w": 225,
+     "h": 132,
+     "floating": false
+    },
+    "dock.view3d_geometry": {
+     "visible": true,
+     "w": 353,
+     "h": 933,
+     "floating": false
+    }
+   }
+  }
+ },
+ "panels": {
+  "dock.browser": {
+   "file": "panel_browser.png",
+   "title": "Object Browser",
+   "w": 280,
+   "h": 819,
+   "min_hint": [
+    70,
+    94
+   ]
+  },
+  "dock.attributes": {
+   "file": "panel_attributes.png",
+   "title": "Attributes",
+   "w": 340,
+   "h": 819,
+   "min_hint": [
+    200,
+    124
+   ]
+  },
+  "dock.footage": {
+   "file": "panel_footage.png",
+   "title": "Footage",
+   "w": 340,
+   "h": 819,
+   "min_hint": [
+    318,
+    468
+   ]
+  },
+  "dock.image_controls": {
+   "file": "panel_image_controls.png",
+   "title": "Image Controls",
+   "w": 340,
+   "h": 273,
+   "min_hint": [
+    201,
+    273
+   ]
+  },
+  "dock.log": {
+   "file": "panel_log.png",
+   "title": "Log",
+   "w": 1920,
+   "h": 132,
+   "min_hint": [
+    80,
+    124
+   ]
+  },
+  "dock.graph_editor": {
+   "file": "panel_graph_editor.png",
+   "title": "Graph Editor",
+   "w": 1920,
+   "h": 132,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.timeline": {
+   "file": "panel_timeline.png",
+   "title": "Timeline",
+   "w": 1920,
+   "h": 132,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.lens_calibration": {
+   "file": "panel_lens_calibration.png",
+   "title": "Lens Calibration",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.lens_editor": {
+   "file": "panel_lens_editor.png",
+   "title": "Lens Editor",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.script_editor": {
+   "file": "panel_script_editor.png",
+   "title": "Script Editor",
+   "w": 1920,
+   "h": 132,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.pivot_editor": {
+   "file": "panel_pivot_editor.png",
+   "title": "Pivot Editor",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.solve_constraints": {
+   "file": "panel_solve_constraints.png",
+   "title": "Constraints",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.solve_survey": {
+   "file": "panel_solve_survey.png",
+   "title": "Survey",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.solve": {
+   "file": "panel_solve.png",
+   "title": "Solver",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.solve_outliers": {
+   "file": "panel_solve_outliers.png",
+   "title": "Outliers",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.track_settings": {
+   "file": "panel_track_settings.png",
+   "title": "Tracking",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.track_points": {
+   "file": "panel_track_points.png",
+   "title": "Points",
+   "w": 280,
+   "h": 819,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.track_zoom": {
+   "file": "panel_track_zoom.png",
+   "title": "Pattern Zoom",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.track_strip": {
+   "file": "panel_track_strip.png",
+   "title": "Track Frames",
+   "w": 1920,
+   "h": 132,
+   "min_hint": [
+    120,
+    104
+   ]
+  },
+  "dock.view3d_geometry": {
+   "file": "panel_view3d_geometry.png",
+   "title": "Geometry",
+   "w": 340,
+   "h": 540,
+   "min_hint": [
+    120,
+    104
+   ]
+  }
+ }
+}
