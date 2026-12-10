@@ -22,8 +22,8 @@ from dataclasses import dataclass
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QActionGroup, QColor, QPen
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QInputDialog, QMenu, QMessageBox)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+                               QInputDialog, QLineEdit, QMenu, QMessageBox)
 
 from rexjaw.core.commands import AddNode, RemoveNode, SetLocked
 from rexjaw.core.scene import Point, Track2D, point_color
@@ -58,6 +58,8 @@ class MTOptions:
     """The Manual Tracking window's toggles (View and Options menus, side buttons)."""
 
     show_fov: bool = False
+    rshutter: bool = False             # View > Show Rolling Shutter/Time Shift
+    ictrl_boxes: bool = False          # Options > Apply ICtrls to Tracking Boxes Only
     show_fov_mask: bool = False
     curves: str = "short"              # Show Tracking Curves: none | short (+/- 10 frames) | long
     motion_vectors: bool = False
@@ -87,6 +89,7 @@ class MTOptions:
     force_center_3d: bool = False
     track_points: str = "selected"     # Track Points: obsolete (All Obsolete Ones) | selected
     extrapolate: str = "current"       # Extrapolate Tracking Position: current | neighbors
+    gauge_auto: bool = False           # Gauge Markers Automatically (marker / corner points snap when put down)
     fast: bool = False
     full_frame: bool = False
     nudge_px: float = 1.0
@@ -225,22 +228,22 @@ class ManualTracking(ControlWindow):
         for k, text in (("auto_extend", "Auto Extend"), ("buffer", "Buffer Track"), ("create_key", "Create Key"),
                         ("deform", "Deform Track"), ("import_keys", "Import Keys"), ("remove_key", "Remove Key"),
                         ("restore", "Restore Track")):
-            self._add(f"mt.deform.{k}", text, **s)
+            self._add(f"mt.deform.{k}", text, lambda k=k: self.deform_track(k), **s)
         self._add("mt.point_defaults", "Define Point Defaults...", self.point_defaults, **s)
         self._add("mt.distortion_values", "Display Distortion Values...", self.distortion_values, **s)
-        self._add("mt.edit_tracks", "Edit 2D Tracks Tool...", **s)
+        self._add("mt.edit_tracks", "Edit 2D Tracks Tool...", self.edit_tracks, **s)
         self._add("mt.anim_img_ctrls", "Image Controls Animation Tool...", **s)
-        self._add("mt.insert_track", "Insert Track", **s)
+        self._add("mt.insert_track", "Insert Track", self.insert_track, **s)
         self._add("mt.toggle_lock", "Toggle Lock Selected Points Only", self.toggle_lock, **s)
         self._add("mt.unlock_all", "Unlock All Points...", self.unlock_all, **s)
         for k, text, d in NUDGE:
             self._add(f"mt.nudge.{k}", f"Nudge Point {text}", lambda d=d: self.nudge(*d), **s)
         self._add("mt.nudge_settings", "Nudge Tool Settings...", self.nudge_settings, **s)
-        self._add("mt.push_points", "Push Points Tool...", **s)
-        self._add("mt.reel_in", "Reel in Points...", **s)
-        self._add("mt.reel_in_frame", "Reel in Points Current Frame", **s)
-        self._add("mt.reverse_reel", "Reverse Reel in Points...", **s)
-        self._add("mt.reverse_curves", "Reverse Tracking Curves", **s)
+        self._add("mt.push_points", "Push Points Tool...", self.push_points_tool, **s)
+        self._add("mt.reel_in", "Reel in Points...", self.reel_in, **s)
+        self._add("mt.reel_in_frame", "Reel in Points Current Frame", self.reel_in_frame, **s)
+        self._add("mt.reverse_reel", "Reverse Reel in Points...", self.reverse_reel, **s)
+        self._add("mt.reverse_curves", "Reverse Tracking Curves", self.reverse_curves, **s)
         self._add("mt.set_fov", "Set FOV...", lambda: self.edit_fov("fov"), **s)
         self._add("mt.set_fov_mask", "Set FOV Crop Mask...", lambda: self.edit_fov("fov_mask"), **s)
         self._add("mt.transform_tracks", "Transform 2D Tracks...", self.transform_tracks, **s)
@@ -251,7 +254,7 @@ class ManualTracking(ControlWindow):
         self._choice("mt.curves.", "curves", (("none", "None"), ("short", "+/- 10 Frames"), ("long", "All Frames")),
                      self._apply_curves)
         self._toggle("mt.motion_vectors", "Show Motion Vectors", "motion_vectors")
-        self._add("mt.rshutter", "Show Rolling Shutter/Time Shift", checkable=True)
+        self._toggle("mt.rshutter", "Show Rolling Shutter/Time Shift", "rshutter", self._changed)
         self._toggle("mt.invalid_points", "Show Invalid Points", "invalid_points")
         self._choice("mt.infos.", "infos", (("all", "All"), ("selected", "Selected"), ("none", "None")))
         for k, text in (("deviation", "Show Tracking Deviation"), ("names", "Show Point Names"),
@@ -293,20 +296,21 @@ class ManualTracking(ControlWindow):
         self._choice("mt.center.", "auto_center", (("off", "Off"), ("2d", "2D Tracking Point"), ("3d", "3D Point"),
                                                    ("box", "Tracking Box")), self._center_changed)
         self._toggle("mt.force_center_3d", "Force Center 3D if 2D Invisible", "force_center_3d", self._center)
-        self._add("mt.gauge_auto", "Gauge Markers Automatically", checkable=True)
+        self._toggle("mt.gauge_auto", "Gauge Markers Automatically", "gauge_auto")
         self._choice("mt.track_points.", "track_points", (("obsolete", "All Obsolete Ones"),
                                                           ("selected", "Only Selected Ones")))
         self._choice("mt.extrap.", "extrapolate", (("current", "Using Current Point Only"),
-                                                   ("neighbors", "Using Neighboring Points", False)))
-        self._add("mt.ictrl_boxes", "Apply ICtrls to Tracking Boxes Only", checkable=True)
+                                                   ("neighbors", "Using Neighboring Points")))
+        self._toggle("mt.ictrl_boxes", "Apply ICtrls to Tracking Boxes Only", "ictrl_boxes",
+                     lambda: self.w._toggle_image_controls() if hasattr(self.w, "_toggle_image_controls") else None)
 
         # Tracking (orange: 3DE's scripts)
         self._add("mt.align_explicit", "Align Point To Explicit Frame...", self.align_explicit, **s)
         self._add("mt.align_key", "Align Point To Previous/Next Keyframe", self.align_key, **s)
-        self._add("mt.align_ref", "Align Point To Reference Pattern...", **s)
+        self._add("mt.align_ref", "Align Point To Reference Pattern...", self.align_to_reference, **s)
         self._add("mt.marker_size", "Display Marker Size...", self.marker_size, **s)
-        self._add("mt.stereo_match", "Match Point To Other Stereo Camera", **s)
-        self._add("mt.stereo_track", "Track Homologous Stereo Points...", **s)
+        self._add("mt.stereo_match", "Match Point To Other Stereo Camera", self.stereo_match, **s)
+        self._add("mt.stereo_track", "Track Homologous Stereo Points...", self.stereo_track, **s)
 
         # side buttons
         self._add("mt.track", "Track", self.track)
@@ -616,6 +620,349 @@ class ManualTracking(ControlWindow):
                 cmds += D.set_key_cmds(self.project, p, cam.id, f, (xy[0] + dx * step, xy[1] + dy * step), "Nudge")
         self.ctl.batch("Nudge point", cmds)
 
+    # ----------------------------------------------------- 3DE edit scripts
+
+    def _form(self, title: str, rows) -> dict | None:
+        """A small requester: rows are (key, label, kind, default, extra);
+        kind "float" / "int" (extra = (lo, hi)), "choice" (extra = items),
+        "bool", "text". Returns the values or None when cancelled."""
+        d = QDialog(self.w)
+        d.setWindowTitle(title)
+        form = QFormLayout(d)
+        get = {}
+        for key, label, kind, default, extra in rows:
+            if kind in ("float", "int"):
+                sp = QDoubleSpinBox()
+                sp.setRange(*extra)
+                sp.setDecimals(3 if kind == "float" else 0)
+                sp.setValue(default)
+                get[key] = (lambda sp=sp, k=kind: sp.value() if k == "float" else int(round(sp.value())))
+                form.addRow(label, sp)
+            elif kind == "choice":
+                cb = QComboBox()
+                for value, text in extra:
+                    cb.addItem(text, value)
+                cb.setCurrentIndex(max(0, cb.findData(default)))
+                get[key] = cb.currentData
+                form.addRow(label, cb)
+            elif kind == "bool":
+                ck = QCheckBox()
+                ck.setChecked(bool(default))
+                get[key] = ck.isChecked
+                form.addRow(label, ck)
+            else:
+                le = QLineEdit(str(default))
+                get[key] = le.text
+                form.addRow(label, le)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        form.addRow(bb)
+        if d.exec() != QDialog.Accepted:
+            return None
+        return {k: fn() for k, fn in get.items()}
+
+    def _cam_points(self, what: str, n: int = 1):
+        pts = self._need(n, what)
+        cam = self.w.active_camera()
+        if pts is None or cam is None:
+            return None, None
+        return pts, cam
+
+    def reverse_curves(self) -> bool:
+        from rexjaw.core.track.edit_scripts import reverse_cmds
+
+        pts, cam = self._cam_points("Reverse Tracking Curves")
+        if pts is None:
+            return False
+        cmds = reverse_cmds(self.project, pts, cam)
+        if cmds:
+            self.ctl.batch("Reverse tracking curves", cmds)
+        return bool(cmds)
+
+    def reel_in(self, values: dict | None = None) -> int:
+        """Reel in Points...: 2D tracks replaced by the backprojected 3D points."""
+        from rexjaw.core.track.edit_scripts import reel_in_cmds
+
+        pts, cam = self._cam_points("Reel in Points")
+        if pts is None:
+            return 0
+        a, b = self.w.playback.first, self.w.playback.last
+        if values is None:
+            values = self._form("Reel in Points", (
+                ("mode", "Mode of Operation", "choice", "overwrite",
+                 (("overwrite", "Overwrite Existing Points"), ("new", "Create New Points"))),
+                ("distort", "Apply Lens Distortion", "bool", True, None),
+                ("apply", "Apply to", "choice", "tracked",
+                 (("tracked", "Tracked Frames Only"), ("all", "All Frames"), ("playback", "Playback Range"),
+                  ("range", "Frame Range"))),
+                ("range", "Frame Range", "text", f"{cam.first_frame} {cam.last_frame}", None),
+                ("crop", "Overscan Crop (%)", "float", 110.0, (100.0, 400.0))))
+            if values is None:
+                return 0
+        apply = values.get("apply", "all")
+        if apply == "playback":
+            frames = range(int(a), int(b) + 1)
+        elif apply == "range":
+            lo, hi = (int(x) for x in str(values.get("range", "")).split()[:2])
+            frames = range(lo, hi + 1)
+        else:
+            frames = range(cam.first_frame, cam.last_frame + 1)
+        cmds, new = reel_in_cmds(self.project, pts, cam, frames, values.get("mode", "overwrite"),
+                                 values.get("distort", True), values.get("crop", 110.0) / 100.0,
+                                 tracked_only=apply == "tracked")
+        if cmds:
+            self.ctl.batch("Reel in points", cmds)
+        if not cmds:
+            self.ctl.message("Reel in Points: the selected points are not calculated.")
+        return len(new) or sum(1 for c in cmds if c.__class__.__name__ == "SetTrack")
+
+    # ------------------------------------------------- cross-image matching
+
+    def _view(self, cam, frame: int):
+        from rexjaw.core.track.image import FrameView
+
+        try:
+            img = self.w.plates.frame_blocking(cam, int(frame), 1)
+        except Exception:
+            img = None
+        return None if img is None else FrameView(img, self.ctl.display_lut(cam))
+
+    def align_to_reference(self, source: tuple[str, int] | None = None) -> bool:
+        """Align Point To Reference Pattern...: the selected point at this
+        frame is matched to its pattern at a keyframe of another camera
+        (a sequence or a reference camera)."""
+        from rexjaw.core.track import cross_match as X
+
+        pts, cam = self._cam_points("Align Point To Reference Pattern")
+        if pts is None:
+            return False
+        p, f = pts[0], int(self.w.playback.frame)
+        keys = X.reference_keys(p, cam.id)
+        if not keys:
+            self.ctl.message("Align Point To Reference Pattern: the point has no keyframe in another camera.")
+            return False
+        if source is None:
+            items = [(f"{cid}|{fr}", f"{self.project.find(cid).name}: frame {fr}") for cid, fr in keys]
+            v = self._form("Align Point To Reference Pattern", (("src", "Reference", "choice", items[0][0], items),))
+            if v is None:
+                return False
+            cid, fr = str(v["src"]).split("|")
+            source = (cid, int(fr))
+        ref_cam = self.project.find(source[0])
+        ref_xy = p.tracks[ref_cam.id].at(int(source[1]))
+        guess = p.tracks[cam.id].at(f) if cam.id in p.tracks and p.tracks[cam.id].at(f) is not None else None
+        if guess is None:
+            guess = X.stereo_guess(self.project, p, ref_cam, cam, f, ref_xy)
+        src, dst = self._view(ref_cam, int(source[1])), self._view(cam, f)
+        if src is None or dst is None or ref_xy is None:
+            self.ctl.message("Align Point To Reference Pattern: footage missing.")
+            return False
+        st = X.match_into(self.project, p.id, cam, src, ref_xy, dst, guess)
+        if st is None:
+            self.ctl.message(f"Align Point To Reference Pattern: {p.name} not found near its position.")
+            return False
+        self.ctl.batch("Align point to reference pattern", X.key_cmds(self.project, p, cam.id, {f: st},
+                                                                      "Align point to reference pattern"))
+        return True
+
+    def _partner(self, what: str):
+        cam = self.w.active_camera()
+        partner = self.project.try_find(getattr(cam, "stereo_partner_id", "")) if cam is not None else None
+        if partner is None:
+            self.ctl.message(f"{what}: the camera has no stereo partner (Attribute Editor > Camera).")
+        return partner
+
+    def stereo_match(self) -> int:
+        """Match Point To Other Stereo Camera: the selected points at this
+        frame, found in the other camera of the stereo pair."""
+        from rexjaw.core.track import cross_match as X
+
+        pts, cam = self._cam_points("Match Point To Other Stereo Camera")
+        partner = self._partner("Match Point To Other Stereo Camera") if pts is not None else None
+        if partner is None:
+            return 0
+        f = int(self.w.playback.frame)
+        src, dst = self._view(cam, f), self._view(partner, f)
+        if src is None or dst is None:
+            self.ctl.message("Match Point To Other Stereo Camera: footage missing.")
+            return 0
+        cmds, n = [], 0
+        for p in pts:
+            xy = p.tracks.get(cam.id).at(f) if cam.id in p.tracks else None
+            if xy is None:
+                continue
+            st = X.match_into(self.project, p.id, cam, src, xy, dst, X.stereo_guess(self.project, p, cam, partner, f, xy))
+            if st is not None:
+                cmds += X.key_cmds(self.project, p, partner.id, {f: st}, "Match point to other stereo camera")
+                n += 1
+        if cmds:
+            self.ctl.batch("Match points to other stereo camera", cmds)
+        self.ctl.message(f"Matched {n} of {len(pts)} point(s) in {partner.name}")
+        return n
+
+    def stereo_track(self) -> int:
+        """Track Homologous Stereo Points...: every tracked frame of the
+        selected points matched into the other stereo camera."""
+        from rexjaw.core.track import cross_match as X
+
+        pts, cam = self._cam_points("Track Homologous Stereo Points")
+        partner = self._partner("Track Homologous Stereo Points") if pts is not None else None
+        if partner is None:
+            return 0
+        cmds, n = [], 0
+        for p in pts:
+            t = p.tracks.get(cam.id)
+            if t is None:
+                continue
+            res = X.track_stereo(self.project, p, cam, partner, t.frames[t.valid],
+                                 lambda f: self._view(cam, f), lambda f: self._view(partner, f))
+            cmds += X.key_cmds(self.project, p, partner.id, res, "Track homologous stereo points")
+            n += len(res)
+        if cmds:
+            self.ctl.batch("Track homologous stereo points", cmds)
+        self.ctl.message(f"Tracked {n} frame(s) in {partner.name}")
+        return n
+
+    def push_points(self, direction: str, factor: float = 0.01, pivot: str = "camera") -> int:
+        """Push the selected survey points: away from / towards the pivot
+        (the camera or the first selected point), or up / down / left /
+        right in the camera's screen, by factor times their distance."""
+        from rexjaw.core.track.edit_scripts import push_points_cmds
+
+        pts, cam = self._cam_points("Push Points Tool")
+        if pts is None:
+            return 0
+        cmds = push_points_cmds(self.project, cam, int(self.w.playback.frame), pts, direction, factor, pivot)
+        if cmds:
+            self.ctl.batch("Push points", cmds)
+        else:
+            self.ctl.message("Push Points Tool: select surveyed or calculated points.")
+        return len(cmds)
+
+    def push_points_tool(self) -> None:
+        from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton
+
+        d = QDialog(self.w)
+        d.setWindowTitle("Push Points Tool")
+        g = QGridLayout(d)
+        factor = QDoubleSpinBox()
+        factor.setRange(0.0001, 0.1)
+        factor.setDecimals(4)
+        factor.setSingleStep(0.001)
+        factor.setValue(0.01)
+        mode = QComboBox()
+        mode.addItem("Camera Position", "camera")
+        mode.addItem("Point Position", "point")
+        for k, (text, dirn) in enumerate((("AWAY", "away"), ("TOWARDS", "towards"), ("UP", "up"),
+                                          ("DOWN", "down"), ("LEFT", "left"), ("RIGHT", "right"))):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _c=False, dd=dirn: self.push_points(dd, factor.value(), mode.currentData()))
+            g.addWidget(b, k // 2, k % 2)
+        g.addWidget(QLabel("Push Factor"), 3, 0)
+        g.addWidget(factor, 3, 1)
+        g.addWidget(QLabel("Pivot Mode"), 4, 0)
+        g.addWidget(mode, 4, 1)
+        d.setAttribute(Qt.WA_DeleteOnClose, True)
+        d.show()
+        self._push_dialog = d
+
+    def reel_in_frame(self) -> int:
+        return self.reel_in({"mode": "overwrite", "distort": True, "apply": "range",
+                             "range": f"{int(self.w.playback.frame)} {int(self.w.playback.frame)}", "crop": 400.0})
+
+    def reverse_reel(self, values: dict | None = None) -> int:
+        """Reverse Reel in Points...: 3D positions from the tracked rays."""
+        from rexjaw.core.track.edit_scripts import reverse_reel_in_cmds
+
+        pts, cam = self._cam_points("Reverse Reel in Points")
+        if pts is None:
+            return 0
+        f = int(self.w.playback.frame)
+        if values is None:
+            values = self._form("Reverse Reel in Points", (
+                ("range", "Frame Range", "text", f"{f} {f}", None),
+                ("distort", "Remove Lens Distortion", "bool", True, None)))
+            if values is None:
+                return 0
+        lo, hi = (int(x) for x in str(values["range"]).split()[:2])
+        cmds, failed = reverse_reel_in_cmds(self.project, pts, cam, lo, hi, values.get("distort", True))
+        if cmds:
+            self.ctl.batch("Reverse reel in points", cmds)
+        if failed:
+            self.ctl.message("Reverse Reel in Points: no tracked frames for " + ", ".join(failed))
+        return len(pts) - len(failed)
+
+    def insert_track(self) -> bool:
+        """Insert Track: the first selected point's missing frames filled from
+        the second selected point's track, joined by an offset."""
+        from rexjaw.core.track.edit_scripts import insert_track
+
+        pts, cam = self._cam_points("Insert Track", 2)
+        if pts is None:
+            return False
+        tgt, src = pts[0], pts[1]
+        ts, tt = src.tracks.get(cam.id), tgt.tracks.get(cam.id)
+        if ts is None:
+            self.ctl.message("Insert Track: the second point has no track in this camera.")
+            return False
+        new = insert_track(tt if tt is not None else Track2D(), ts)
+        if tt is not None and new == tt:
+            return False
+        self.ctl.batch("Insert track", D.track_edit_cmds(self.project, tgt, cam.id, new, label="Insert track"))
+        return True
+
+    def deform_track(self, step: str) -> bool:
+        """Deform Track entries: buffer, keys, deform, auto extend, restore."""
+        from rexjaw.core.track import edit_scripts as ES
+
+        pts, cam = self._cam_points("Deform Track")
+        if pts is None:
+            return False
+        f = int(self.w.playback.frame)
+        cmds = {"buffer": lambda: ES.buffer_track_cmds(self.project, pts, cam),
+                "restore": lambda: ES.restore_track_cmds(self.project, pts, cam),
+                "create_key": lambda: ES.set_key_cmds(self.project, pts, cam, f),
+                "remove_key": lambda: ES.remove_key_cmds(self.project, pts, cam, f),
+                "import_keys": lambda: ES.import_keys_cmds(self.project, pts, cam),
+                "deform": lambda: ES.deform_cmds(self.project, pts, cam),
+                "auto_extend": lambda: ES.deform_cmds(self.project, pts, cam, extend=True)}[step]()
+        if not cmds:
+            self.ctl.message("Deform Track: use Buffer Track first, then Create Key on the frames you fixed."
+                             if step != "buffer" else "Deform Track: the selected points have no track here.")
+            return False
+        self.ctl.batch(self.reg[f"mt.deform.{step}"].text().split("\t")[0], cmds)
+        return True
+
+    def edit_tracks(self, values: dict | None = None) -> bool:
+        """Edit 2D Tracks Tool...: move and/or smooth the selected tracks in a range."""
+        from rexjaw.core.track.edit_scripts import edit_track
+
+        pts, cam = self._cam_points("Edit 2D Tracks Tool")
+        if pts is None:
+            return False
+        if values is None:
+            f = int(self.w.playback.frame)
+            values = self._form("Edit 2D Tracks Tool", (
+                ("first", "First Frame", "int", f, (-1e7, 1e7)), ("last", "Last Frame", "int", f, (-1e7, 1e7)),
+                ("dx", "Move X (px)", "float", 0.0, (-1e5, 1e5)), ("dy", "Move Y (px)", "float", 0.0, (-1e5, 1e5)),
+                ("fade", "Fade In/Out (frames)", "int", 0, (0, 10000)),
+                ("smooth", "Smooth (frames each side)", "int", 0, (0, 1000))))
+            if values is None:
+                return False
+        cmds = []
+        for p in pts:
+            t = p.tracks.get(cam.id)
+            if t is None:
+                continue
+            e = edit_track(t, int(values["first"]), int(values["last"]), values.get("dx", 0.0),
+                           values.get("dy", 0.0), int(values.get("smooth", 0)), int(values.get("fade", 0)))
+            if e != t:
+                cmds += D.track_edit_cmds(self.project, p, cam.id, e, label="Edit 2D tracks")
+        if cmds:
+            self.ctl.batch("Edit 2D tracks", cmds)
+        return bool(cmds)
+
     def transform_tracks(self, values: dict | None = None) -> bool:
         """Transform 2D Tracks...: move, scale and turn the selected points' 2D
         tracks (in the current camera) about the plate centre."""
@@ -827,6 +1174,21 @@ class ManualTracking(ControlWindow):
         xy = self.align(p, f, f)
         if xy is not None and not D.is_locked(p):
             self.ctl.batch("Gauge marker", D.set_key_cmds(self.project, p, cam.id, f, xy, "Gauge marker"))
+
+    def auto_gauge(self, p: Point) -> bool:
+        """Gauge Markers Automatically: a marker or corner point put down by
+        hand snaps onto its feature on this frame."""
+        cam = self.ctl.camera()
+        if not self.o.gauge_auto or cam is None or D.is_locked(p):
+            return False
+        if D.settings_for(self.project, p.id).mode == "pattern":
+            return False
+        f = self.ctl.frame
+        xy = self.align(p, f, f)
+        if xy is None:
+            return False
+        self.ctl.batch("Gauge marker", D.set_key_cmds(self.project, p, cam.id, f, xy, "Gauge marker"))
+        return True
 
     def _apply_fast(self) -> None:
         self.ctl.follow = not self.o.fast

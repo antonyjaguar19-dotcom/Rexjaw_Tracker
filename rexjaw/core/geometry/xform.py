@@ -248,3 +248,30 @@ def mesh_to_world(project, mesh, frame: float) -> np.ndarray:
         if g is not None and g.KIND == "group":
             return group_to_world(project, g, frame) @ m
     return m
+
+
+def rolling_shutter_project(project, camera, frame: float, X, width: int | None = None,
+                            height: int | None = None, iterations: int = 6):
+    """Plate pixels of world points as a rolling-shutter camera sees them: a
+    row y is exposed at frame + readout * (y / height - 0.5), so each point is
+    projected again at the time of the row it lands on (as the solver models
+    it). Returns (pixels, in front). Points of an object group are taken as
+    they are at `frame`."""
+    X = np.asarray(X, np.float64).reshape(-1, 3)
+    view = camera_view(project, camera, frame, width, height)
+    px, front = view.project(X)
+    rs = float(getattr(camera, "rs_readout", 0.0)) if getattr(camera, "rolling_shutter", False) else 0.0
+    if rs <= 0 or not len(X):
+        return px, front
+    H = float(view.height)
+    t = np.full(len(X), float(frame))
+    for _ in range(iterations):
+        t_new = float(frame) + rs * (np.nan_to_num(px[:, 1], nan=H / 2) / H - 0.5)
+        if np.allclose(t_new, t, atol=1e-6):
+            break
+        t = t_new
+        for tt in np.unique(np.round(t, 4)):
+            k = np.isclose(np.round(t, 4), tt)
+            v = camera_view(project, camera, float(tt), width, height)
+            px[k], front[k] = v.project(X[k])
+    return px, front

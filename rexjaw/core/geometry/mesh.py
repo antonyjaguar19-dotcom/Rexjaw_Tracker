@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-PRIMITIVES = ("plane", "cube", "cylinder", "sphere")
+PRIMITIVES = ("plane", "cube", "cylinder", "sphere", "cone")
 
 # Default primitive sizes in scene units (cm by default) and their editable
 # parameters, in the order the Geometry panel shows them.
@@ -19,6 +19,7 @@ PRIMITIVE_PARAMS: dict[str, dict[str, float]] = {
     "plane": {"width": 100.0, "depth": 100.0, "divisions": 1},
     "cube": {"size_x": 100.0, "size_y": 100.0, "size_z": 100.0},
     "cylinder": {"radius": 50.0, "height": 100.0, "segments": 24},
+    "cone": {"radius": 50.0, "height": 100.0, "segments": 24},
     "sphere": {"radius": 50.0, "segments": 24, "rings": 12},
 }
 INT_PARAMS = {"divisions", "segments", "rings"}
@@ -151,4 +152,12 @@ def make_primitive(kind: str, params: dict | None = None) -> MeshData:
         for i in range(seg):
             polys.append([ring(rings - 1, i), bottom, ring(rings - 1, i + 1)])
         return MeshData.from_polygons(np.array(verts), polys, "sphere")
+    if kind == "cone":
+        n, r, h = int(max(3, p["segments"])), p["radius"], p["height"] / 2
+        a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        ring = np.stack([r * np.cos(a), np.full(n, -h), -r * np.sin(a)], 1)
+        v = np.concatenate([ring, [(0.0, h, 0.0)]])
+        polys = [[i, (i + 1) % n, n] for i in range(n)]
+        polys.append(list(range(n))[::-1])              # bottom, facing -Y
+        return MeshData.from_polygons(v, polys, "cone")
     raise ValueError(f"unknown primitive {kind!r}; choose one of {PRIMITIVES}")

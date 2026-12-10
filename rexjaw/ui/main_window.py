@@ -1444,8 +1444,13 @@ class MainWindow(QMainWindow):
             self.status_pixel.setText(f"x {x:.1f}  y {y:.1f}   {vals}")
 
     def _set_view_controls(self, values: dict) -> None:
-        """Image controls only change what is shown, so they can be switched off (I)."""
-        self.viewport.set_controls(values if self.reg["view.image_controls"].isChecked() else {})
+        """Image controls only change what is shown, so they can be switched off (I).
+        With Manual Tracking's Apply ICtrls to Tracking Boxes Only the plate is
+        shown as it is; the tracking boxes (zoom views, tracker) still use them."""
+        mt = getattr(self, "manual_tracking", None)
+        boxes_only = bool(getattr(getattr(mt, "o", None), "ictrl_boxes", False))
+        on = self.reg["view.image_controls"].isChecked() and not boxes_only
+        self.viewport.set_controls(values if on else {})
 
     def _toggle_image_controls(self) -> None:
         self._set_view_controls(self.image_controls.values())

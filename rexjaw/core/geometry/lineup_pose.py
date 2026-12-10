@@ -657,3 +657,40 @@ def held_gesture(project, cam, frame: float, group, new_C: np.ndarray, view, dep
     p, _z = _project(H, X, view.fx, view.fy, view.cx, view.cy)
     rms = float(np.sqrt(np.mean(np.sum((p - uv) ** 2, 1))))
     return pose, rms, len(hard)
+
+
+# ------------------------------------------------------------ object z distance
+
+
+def object_z_distance(project, cam, group, frame: float) -> float:
+    """Distance of an object point group's pivot from the camera along its
+    view axis at the frame (3DE's Object PGroup Z Distance)."""
+    C = T.camera_to_world(cam, float(frame))
+    P = xform.pivot_world(project, group, float(frame))
+    pc = T.invert(C) @ P
+    return float(-pc[2, 3])
+
+
+def object_z_scale_commands(project, cam, group, s: float) -> list[Command]:
+    """Scale an object point group about the camera by `s`: its points (rest
+    space) and its path in camera space grow by s, so every point still
+    projects where it did on every frame; only its distance changes."""
+    from rexjaw.core.commands import SetAttr, SetResult
+
+    s = float(s)
+    if s <= 0 or s == 1.0 or group.kind != "object":
+        return []
+    frames = _frames(group if xform.has_motion(group) else cam, 0)
+    worlds = []
+    for f in frames:
+        C = T.camera_to_world(cam, float(f))
+        H = T.invert(C) @ T.group_to_world(project, group, float(f))
+        H[:3, 3] *= s
+        worlds.append(C @ H)
+    out: list[Command] = _channel_commands(group, frames, _group_rows(project, group, frames, worlds))
+    for p in group.points:
+        if p.solved:
+            out.append(SetResult(p.id, "pos", tuple(float(v) * s for v in p.pos)))
+        if p.survey != "free":
+            out.append(SetAttr(p.id, "survey_pos", tuple(float(v) * s for v in p.survey_pos)))
+    return out

@@ -193,3 +193,71 @@ def transform_tracks(project: Project, point_ids, camera_id: str, dx: float = 0.
         s.xy = (s.xy - c) @ R.T + c + np.array([dx, dy], np.float64)
         cmds.append(SetTrack(pt.id, camera_id, s, "Transform 2D tracks"))
     return cmds
+
+
+def frame_to_reference(project: Project, cam_id: str, frame: int, image_path: str
+                       ) -> tuple[list[Command], Camera]:
+    """Copy Current Frame to Reference Frame: a reference camera holding one
+    frame of a sequence camera: that frame's image, the camera's pose and
+    focal there, and every point's 2D position on it (keyed)."""
+    from rexjaw.core.scene import Curve
+
+    cam = project.find(cam_id)
+    new = copy.deepcopy(cam)
+    new.id = new_id()
+    new.name = project.unique_name("camera", f"{cam.name}_ref{int(frame)}")
+    new.kind = "reference"
+    new.footage = image_path
+    new.first_frame = new.last_frame = 1
+    new.stereo_partner_id = ""
+    new.curves = {ch: Curve(np.array([1]), np.array([c.evaluate(float(frame))]), c.interp)
+                  for ch, c in cam.curves.items() if len(c)}
+    cmds: list[Command] = [AddNode(new)]
+    for g in project.groups:
+        for pt in g.points:
+            t = pt.tracks.get(cam.id)
+            xy = t.at(int(frame)) if t is not None else None
+            if xy is not None:
+                cmds.append(SetTrack(pt.id, new.id, Track2D([1], [xy], [True], [True]), "Copy track"))
+    return cmds, new
+
+
+def reference_cameras_cmds(project: Project, paths, lens_id: str = "", template: Camera | None = None,
+                           fill: list | None = None) -> tuple[list[Command], list[Camera]]:
+    """Import Multiple Reference Frames / Import Reference Camera Footage: one
+    reference camera per image. Reference cameras in `fill` (with no footage
+    yet) get the first images; new cameras take the rest. The plate size is
+    read from each image when it can be."""
+    from rexjaw.core.image_io import probe
+
+    cmds: list[Command] = []
+    made: list[Camera] = []
+    fill = list(fill or [])
+    for path in paths:
+        try:
+            info = probe(str(path))
+            size = (int(info.width), int(info.height))
+        except Exception:
+            size = (0, 0)
+        if fill:
+            cam = fill.pop(0)
+            cmds.append(SetAttr(cam.id, "footage", str(path)))
+            if size[0]:
+                cmds += [SetAttr(cam.id, "width", size[0]), SetAttr(cam.id, "height", size[1])]
+            made.append(cam)
+            continue
+        cam = copy.deepcopy(template) if template is not None else Camera()
+        cam.id = new_id()
+        cam.curves = {}
+        cam.kind = "reference"
+        cam.stereo_partner_id = ""
+        cam.footage = str(path)
+        cam.first_frame = cam.last_frame = 1
+        cam.lens_id = lens_id or cam.lens_id
+        stem = re.sub(r"[^\w]+", "_", str(path).replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
+        cam.name = project.unique_name("camera", stem or "reference")
+        if size[0]:
+            cam.width, cam.height = size
+        cmds.append(AddNode(cam))
+        made.append(cam)
+    return cmds, made

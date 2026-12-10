@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
-from rexjaw.core.commands import SetAttr
+from rexjaw.core.commands import SetAttr, SetData
 from rexjaw.core.geometry import model_tools as MT
 from rexjaw.core.geometry import orient, xform
 from rexjaw.core.solve import transforms as T
@@ -53,6 +53,8 @@ class OrientationOptions:
     manip: str = "none"                # 3D Manipulator: none | translate | rotate | scale
     manip_size: float = 1.0
     local: bool = False
+    allow_geo: bool = True             # Options > Allow Selection of Geo Objects
+    allow_constraints: bool = True     # Options > Allow Selection of Constraints
 
 
 class OrientationWindow(ControlWindow):
@@ -73,6 +75,7 @@ class OrientationWindow(ControlWindow):
             prev = getattr(self.ctx, "display_filter", None)
             self.ctx.display_filter = lambda: self._filter() or (prev() if prev is not None else None)
             self.ctx.changed.connect(self._from_context)
+            self._apply_selection()
         window.playback.frame_changed.connect(self._keep_centered)
 
     # ------------------------------------------------------------- context
@@ -141,15 +144,15 @@ class OrientationWindow(ControlWindow):
         self._add("or.manip_bigger", "Increase", lambda: self.manip_size(1.25))
         self._add("or.manip_smaller", "Decrease", lambda: self.manip_size(0.8))
         self._add("or.manip_reset", "Reset", lambda: self.manip_size(0.0))
-        self._add("or.bake_scene", "Bake Scene", **s)
+        self._add("or.bake_scene", "Bake Scene", self.bake_scene, **s)
         self._add("or.to_surveyed", "Convert To Surveyed", self.convert_to_surveyed, **s)
         self._add("or.copy_mocap", "Copy Mocap Animation Data...", **s)
         self._add("or.distance", "Display Distance", self.display_distance, **s)
         self._add("or.dup_survey", "Duplicate Survey Points", self.duplicate_survey, **s)
         self._add("or.mocap_motion", "Extract Overall Motion of Mocap PGroup", **s)
-        self._add("or.transform_survey", "Transform Survey Points...", **s)
+        self._add("or.transform_survey", "Transform Survey Points...", self.transform_survey, **s)
         # 3D Models
-        self._add("or.cone", "Cone")
+        self._add("or.cone", "Cone", lambda: self.reg["view3d.add_cone"].trigger())
         self._add("or.skinning", "Advanced Skinning...")
         self._add("or.blocking", "Blocking Objects...")
         self._add("or.delete_models", "Delete...", self.delete_models)
@@ -157,33 +160,39 @@ class OrientationWindow(ControlWindow):
         self._add("or.align_global", "Align To Global Space", self.align_global)
         self._add("or.setup_uv", "Setup UV Coordinates...")
         self._add("or.lambertizer", "Lambertizer...")
-        self._add("or.refine", "Refine Polygons...")
+        self._add("or.refine", "Refine Polygons...", self.refine)
         self._add("or.uv_map", "Generate UV Texture Map...")
-        for aid, text in (("or.align_model_model", "Align 3D Model to 3D Model..."),
-                          ("or.align_model_points", "Align Model to Points"),
-                          ("or.attach_pair", "Attach 3D Model to Point Pair"),
-                          ("or.decimate", "Decimate 3D Model..."), ("or.merge_models", "Merge 3D Models"),
-                          ("or.pivot_origin", "Move 3D Model Pivot to Origin"),
-                          ("or.pivot_point", "Move 3D Model Pivot to Point"), ("or.subdivide", "Subdivide Point Mesh")):
-            self._add(aid, text, **s)
+        for aid, text, slot in (("or.align_model_model", "Align 3D Model to 3D Model...", self.align_model_model),
+                                ("or.align_model_points", "Align Model to Points", self.align_model_points),
+                                ("or.attach_pair", "Attach 3D Model to Point Pair", self.attach_pair),
+                                ("or.decimate", "Decimate 3D Model...", self.decimate),
+                                ("or.merge_models", "Merge 3D Models", self.merge_models),
+                                ("or.pivot_origin", "Move 3D Model Pivot to Origin", self.pivot_origin),
+                                ("or.pivot_point", "Move 3D Model Pivot to Point", self.pivot_point),
+                                ("or.subdivide", "Subdivide Point Mesh", self.subdivide)):
+            self._add(aid, text, slot, **s)
         self._add("or.export_obj", "Export 3D Models as OBJ...", self.export_obj, **s)
         self._add("or.reload_models", "Reload 3D Models...", self.reload_models, **s)
         # Geo
-        for aid, text in (("or.geo_strip", "Line Strip"), ("or.geo_loop", "Line Loop"), ("or.geo_locators", "Locators"),
-                          ("or.geo_delete", "Delete..."), ("or.geo_select_all", "Select All")):
-            self._add(aid, text)
-        for aid, text in (("or.geo_to_model", "Convert To 3D Model..."), ("or.geo_export", "Export OBJ..."),
-                          ("or.geo_attrs", "Geo Line Attributes..."), ("or.geo_down", "Scale Down Locators..."),
-                          ("or.geo_up", "Scale Up Locators..."), ("or.geo_cross", "Cross Locators...")):
-            self._add(aid, text, **s)
+        self._add("or.geo_strip", "Line Strip", lambda: self.create_geo("strip"))
+        self._add("or.geo_loop", "Line Loop", lambda: self.create_geo("loop"))
+        self._add("or.geo_locators", "Locators", lambda: self.create_geo("locators"))
+        self._add("or.geo_delete", "Delete...", self.delete_geo)
+        self._add("or.geo_select_all", "Select All", self.select_all_geo)
+        self._add("or.geo_to_model", "Convert To 3D Model...", self.geo_to_model, **s)
+        self._add("or.geo_export", "Export OBJ...", self.geo_export, **s)
+        self._add("or.geo_attrs", "Geo Line Attributes...", self.geo_attrs, **s)
+        self._add("or.geo_down", "Scale Down Locators...", lambda: self.scale_locators(None, False), **s)
+        self._add("or.geo_up", "Scale Up Locators...", lambda: self.scale_locators(None, True), **s)
+        self._add("or.geo_cross", "Cross Locators...", self.cross_locators, **s)
         # Constraints
         self._add("or.constr_delete", "Delete...", self.delete_constraints)
         self._add("or.constr_select_all", "Select All", self.select_constraints)
         self._add("or.constr_distance", "Create Distance Constraint...", lambda: self.create_constraint("distance"))
         self._add("or.constr_plane", "Create Plane Constraint...", lambda: self.create_constraint("plane"))
         self._add("or.plane_add", "Add Points to Plane Constraint", lambda: self.plane_points(True), **s)
-        self._add("or.plane_align", "Align Plane Constraint to Selected Points", **s)
-        self._add("or.constr_attrs", "Constraint Attributes...", **s)
+        self._add("or.plane_align", "Align Plane Constraint to Selected Points", self.align_plane_constraint, **s)
+        self._add("or.constr_attrs", "Constraint Attributes...", self.constraint_attrs, **s)
         self._add("or.plane_remove", "Remove Points from Plane Constraint", lambda: self.plane_points(False), **s)
         self._add("or.select_linked", "Select Linked Points", self.select_linked, **s)
         # View
@@ -192,7 +201,7 @@ class OrientationWindow(ControlWindow):
         self._add("or.center_selected", "Center On Selected Objects", self.center_selected)
         self._choice("or.center_view.", "center_view", (("none", "None"),
                                                         ("selected", "Keep Centered On Selected Objects"),
-                                                        ("parent", "Parent To Current Object Point Group", False)),
+                                                        ("parent", "Parent To Current Object Point Group")),
                      self._keep_centered)
         for k, text in (("camera", "Look Through Current Camera"), ("front", "Front View"), ("side", "Side View"),
                         ("top", "Top View"), ("perspective", "Perspective View")):
@@ -203,7 +212,7 @@ class OrientationWindow(ControlWindow):
                                                 ("seq", "Sequence Cameras Only"), ("all", "All Cameras")))
         three = (("none", "None"), ("current", "Current Camera Only"), ("all", "All"))
         self._choice("or.cpaths.", "camera_paths", three)
-        self._choice("or.iplanes.", "imageplanes", [(k, t, False) for k, t in three])
+        self._choice("or.iplanes.", "imageplanes", three)
         groups = (("none", "None"), ("current", "Current Point Group Only"), ("all", "All"))
         self._choice("or.pgroups.", "pgroups", groups)
         self._choice("or.pgpaths.", "pg_paths", groups)
@@ -213,15 +222,15 @@ class OrientationWindow(ControlWindow):
                                                                         ("selected", "Selected Points Only"),
                                                                         ("all", "All"))])
         self._choice("or.models.", "models", groups)
-        self._choice("or.geo.", "geo", [(k, t, False) for k, t in groups])
+        self._choice("or.geo.", "geo", groups)
         self._toggle("or.constraints", "Show Constraints", "constraints")
         self._add("or.remove_rshutter", "Remove Rolling Shutter", checkable=True)
         # Options
-        self._add("or.allow_geo", "Allow Selection of Geo Objects", checkable=True)
-        self._add("or.allow_constr", "Allow Selection of Constraints", checkable=True)
+        self._toggle("or.allow_geo", "Allow Selection of Geo Objects", "allow_geo", self._apply_selection)
+        self._toggle("or.allow_constr", "Allow Selection of Constraints", "allow_constraints", self._apply_selection)
         # buttons
-        self._add("or.remove_poly", "Remove Poly", checkable=True)
-        self._add("or.local", "Local", checkable=True)
+        self._add("or.remove_poly", "Remove Poly", self.remove_poly_mode, checkable=True)
+        self._toggle("or.local", "Local", "local", self._apply_local)
 
     # --------------------------------------------------------------- menus
 
@@ -326,6 +335,30 @@ class OrientationWindow(ControlWindow):
                 self.ctx.set_scene_tool(tool)              # else the whole scene (point group orientation)
         self._sync_checks()
 
+    def remove_poly_mode(self) -> None:
+        """Remove Poly: while on, a click on a face of a points mesh removes it."""
+        from rexjaw.ui.view3d.remove_poly import RemovePolyTool
+
+        on = self.reg["or.remove_poly"].isChecked()
+        if self.ctx is None:
+            return
+        if on:
+            self.ctx.tool3d = RemovePolyTool(self.ctx)
+        elif isinstance(getattr(self.ctx, "tool3d", None), RemovePolyTool):
+            self.ctx.tool3d = None
+        self.ctx.changed.emit()
+
+    def _apply_selection(self) -> None:
+        if self.ctx is not None:
+            self.ctx.allow_geo = bool(self.o.allow_geo)
+            self.ctx.allow_constraints = bool(self.o.allow_constraints)
+
+    def _apply_local(self) -> None:
+        """Local: the move handles follow the model's own axes."""
+        if self.ctx is not None:
+            self.ctx.manip_local = bool(self.o.local)
+            self.ctx.changed.emit()
+
     def manip_size(self, factor: float) -> None:
         self.o.manip_size = 1.0 if factor == 0.0 else float(np.clip(self.o.manip_size * factor, 0.1, 10.0))
         if self.ctx is not None:
@@ -362,6 +395,312 @@ class OrientationWindow(ControlWindow):
 
     def _selected_meshes(self):
         return list(self.ctx.selected_meshes()) if self.ctx is not None else []
+
+    # ------------------------------------------------- 3D model tools
+
+    def _batch(self, label: str, cmds) -> bool:
+        if cmds:
+            self.w.session.batch(label, cmds)
+        return bool(cmds)
+
+    def _frame(self) -> float:
+        return float(self.ctx.frame) if self.ctx is not None else 0.0
+
+    def _one_model(self, what: str):
+        ms = self._selected_meshes()
+        if len(ms) != 1:
+            self.message(f"{what}: select one 3D model.")
+            return None
+        return ms[0]
+
+    def _ask(self, title: str, rows):
+        return self.mt._form(title, rows) if hasattr(self.mt, "_form") else None
+
+    def _try(self, title: str, fn) -> bool:
+        try:
+            return bool(fn())
+        except ValueError as e:
+            QMessageBox.information(self.w, title, str(e))
+            return False
+
+    def bake_scene(self) -> bool:
+        return self._batch("Bake scene", MT.bake_scene_cmds(self.project))
+
+    def transform_survey(self, values: dict | None = None) -> bool:
+        pts = [q for q in self._selected_points() if q.survey != "free"]
+        if not pts:
+            self.message("Transform Survey Points: select surveyed points.")
+            return False
+        if values is None:
+            u = self.project.units
+            values = self._ask("Transform Survey Points", (
+                ("scale", "Scale Factor X/Y/Z", "text", "1.0 1.0 1.0", None),
+                ("rotate", "Rotation X/Y/Z (degree)", "text", "0.0 0.0 0.0", None),
+                ("pivot", f"Pivot X/Y/Z ({u})", "text", "0.0 0.0 0.0", None),
+                ("offset", f"Offset X/Y/Z ({u})", "text", "0.0 0.0 0.0", None)))
+            if values is None:
+                return False
+
+        def vec(v, d):
+            try:
+                x = [float(t) for t in str(v).replace(",", " ").split()]
+                return tuple(x[:3]) if len(x) >= 3 else d
+            except ValueError:
+                return d
+        return self._batch("Transform survey points", MT.transform_survey_cmds(
+            self.project, pts, vec(values.get("scale"), (1, 1, 1)), vec(values.get("rotate"), (0, 0, 0)),
+            vec(values.get("pivot"), (0, 0, 0)), vec(values.get("offset"), (0, 0, 0))))
+
+    def align_model_points(self) -> bool:
+        m = self._one_model("Align Model to Points")
+        return m is not None and self._try("Align Model to Points", lambda: self._batch(
+            "Align model to points", MT.align_model_to_points_cmds(self.project, m, self._selected_points(),
+                                                                   self._frame())))
+
+    def attach_pair(self) -> bool:
+        m = self._one_model("Attach 3D Model to Point Pair")
+        pts = [q for q in self._selected_points() if q.solved]
+        if m is None or len(pts) != 2:
+            self.message("Attach 3D Model to Point Pair: select one 3D model and two calculated points.")
+            return False
+        return self._try("Attach 3D Model to Point Pair", lambda: self._batch(
+            "Attach model to point pair", MT.attach_to_point_pair_cmds(self.project, m, pts[0], pts[1],
+                                                                       self._frame())))
+
+    def align_model_model(self, values: dict | None = None) -> bool:
+        ms = self._selected_meshes()
+        if len(ms) != 2:
+            self.message("Align 3D Model to 3D Model: select two 3D models (the first one is moved).")
+            return False
+        if values is None:
+            values = self._ask("Align 3D Model to 3D Model", (
+                ("scale", "Allow Scaling", "bool", False, None), ("rotate", "Allow Rotation", "bool", True, None),
+                ("translate", "Allow Translation", "bool", True, None)))
+            if values is None:
+                return False
+        return self._try("Align 3D Model to 3D Model", lambda: self._batch(
+            "Align model to model", MT.align_model_to_model_cmds(
+                self.project, ms[0], ms[1], self._frame(), values.get("scale", False),
+                values.get("rotate", True), values.get("translate", True))))
+
+    def pivot_origin(self) -> bool:
+        m = self._one_model("Move 3D Model Pivot to Origin")
+        return m is not None and self._batch("Move 3D model pivot to origin", MT.bake_cmds(
+            self.project, m, label="Move 3D model pivot to origin"))
+
+    def pivot_point(self) -> bool:
+        m = self._one_model("Move 3D Model Pivot to Point")
+        pts = [q for q in self._selected_points() if q.solved]
+        if m is None or len(pts) != 1:
+            self.message("Move 3D Model Pivot to Point: select one 3D model and one calculated point.")
+            return False
+        return self._batch("Move 3D model pivot to point",
+                           MT.pivot_to_point_cmds(self.project, m, pts[0], self._frame()))
+
+    def merge_models(self) -> bool:
+        ms = self._selected_meshes()
+        if len(ms) < 2:
+            self.message("Merge 3D Models: select two or more 3D models.")
+            return False
+        cmds, new = MT.merge_cmds(self.project, ms, self.project.unique_name("mesh", "Merged Model"))
+        self.ctx.mesh_selection = []
+        self._batch("Merge 3D models", cmds)
+        self.ctx.select_meshes([new.id])
+        return True
+
+    def decimate(self, keep: float | None = None) -> bool:
+        m = self._one_model("Decimate 3D Model")
+        if m is None:
+            return False
+        if keep is None:
+            v = self._ask("Decimate 3D Model", (("keep", "Decimation (part of the vertices kept)", "float", 0.5,
+                                                  (0.001, 1.0)),))
+            if v is None:
+                return False
+            keep = v["keep"]
+        return self._batch("Decimate 3D model", MT.geometry_edit_cmds(
+            self.project, m, lambda d: MT.decimate(d, keep), "Decimate 3D model"))
+
+    def refine(self, times: int | None = None) -> bool:
+        m = self._one_model("Refine Polygons")
+        if m is None:
+            return False
+        if times is None:
+            v = self._ask("Refine Polygons", (("times", "Subdivisions", "int", 1, (1, 4)),))
+            if v is None:
+                return False
+            times = v["times"]
+        return self._batch("Refine polygons", MT.geometry_edit_cmds(
+            self.project, m, lambda d: MT.refine(d, times), "Refine polygons"))
+
+    def subdivide(self) -> bool:
+        from rexjaw.core.geometry import build
+
+        m = self._one_model("Subdivide Point Mesh")
+        pts = self._selected_points()
+        if m is None or not m.source.startswith(build.PREFIX) or len(pts) != 2:
+            self.message("Subdivide Point Mesh: select one points mesh and two of its points.")
+            return False
+
+        def run():
+            cmds, q = MT.subdivide_points_mesh_cmds(self.project, m, pts[0], pts[1])
+            return self._batch("Subdivide point mesh", cmds)
+        return self._try("Subdivide Point Mesh", run)
+
+    # ------------------------------------------------- constraints
+
+    def align_plane_constraint(self) -> bool:
+        planes = [c for c in self._selected_constraints() if c.kind == "plane"]
+        pts = [q.id for q in self._selected_points()]
+        if len(planes) != 1 or len(pts) < 3:
+            self.message("Align Plane Constraint: select one plane constraint and three or more points.")
+            return False
+        return self._batch("Align plane constraint", MT.align_plane_cmds(planes[0], pts))
+
+    def constraint_attrs(self, values: dict | None = None) -> bool:
+        """Constraint Attributes...: name, distance and active state of the selected constraints."""
+        cons = self._selected_constraints()
+        if not cons:
+            self.message("Constraint Attributes: select constraints in the Object Browser.")
+            return False
+        one = cons[0] if len(cons) == 1 else None
+        if values is None:
+            rows = [("enabled", "Constraint Active", "bool", all(c.enabled for c in cons), None)]
+            if one is not None:
+                rows.insert(0, ("name", "Name", "text", one.name, None))
+            if all(c.kind == "distance" for c in cons):
+                d = f"{one.value:.4f}" if one is not None else "as is"
+                rows.append(("value", f"Distance ({self.project.units})", "text", d, None))
+            values = self._ask("Constraint Attributes", rows)
+            if values is None:
+                return False
+        cmds = []
+        for c in cons:
+            if one is not None and values.get("name") and values["name"] != c.name:
+                cmds.append(SetAttr(c.id, "name", str(values["name"])))
+            if "enabled" in values and bool(values["enabled"]) != c.enabled:
+                cmds.append(SetAttr(c.id, "enabled", bool(values["enabled"])))
+            if c.kind == "distance" and "value" in values:
+                try:
+                    v = float(values["value"])
+                except (TypeError, ValueError):
+                    v = None
+                if v is not None and v != c.value:
+                    cmds.append(SetAttr(c.id, "value", v))
+        return self._batch("Constraint attributes", cmds)
+
+    # ------------------------------------------------- geo
+
+    def _geo_meshes(self, selected: bool = True):
+        from rexjaw.core.geometry.geo import is_geo
+
+        ms = self._selected_meshes() if selected else list(self.project.meshes)
+        return [m for m in ms if is_geo(m)]
+
+    def create_geo(self, kind: str, size: float | None = None):
+        """Line Strip / Line Loop / Locators through the selected points."""
+        from rexjaw.core.commands import AddNode
+        from rexjaw.core.geometry import build, geo
+        from rexjaw.core.scene import Mesh
+
+        ids = [q.id for q in self._selected_points()]
+        need = 1 if kind == "locators" else 2
+        if len(ids) < need:
+            self.message(f"Geo: select {need} or more points.")
+            return None
+        names = {"strip": "Line Strip", "loop": "Line Loop", "locators": "Locators"}
+        params = {"size": float(size if size is not None else 0.01 * self._scene_size())} if kind == "locators" else {}
+        m = Mesh(name=self.project.unique_name("mesh", names[kind]), source=geo.source_for(kind, ids),
+                 display="wireframe", color="#ffd84a", group_id=build.common_group(self.project, ids), params=params)
+        self._batch(f"Geo {names[kind]}", [AddNode(m)])
+        return m
+
+    def _scene_size(self) -> float:
+        _p, xyz = xform.solved_points_world(self.project, self._frame())
+        if len(xyz) < 2:
+            return 100.0
+        return float(np.linalg.norm(np.ptp(np.asarray(xyz), 0))) or 100.0
+
+    def cross_locators(self, size: float | None = None):
+        if size is None:
+            v = self._ask("Cross Locators", (("size", f"Size ({self.project.units})", "float",
+                                              round(0.01 * self._scene_size(), 3), (1e-6, 1e9)),))
+            if v is None:
+                return None
+            size = v["size"]
+        return self.create_geo("locators", size)
+
+    def scale_locators(self, factor: float | None, up: bool) -> bool:
+        from rexjaw.core.geometry.geo import parse
+
+        ms = [m for m in (self._geo_meshes() or self._geo_meshes(False)) if parse(m.source)[0] == "locators"]
+        if not ms:
+            self.message("Scale Locators: there are no locators.")
+            return False
+        if factor is None:
+            v = self._ask("Scale Up Locators" if up else "Scale Down Locators",
+                          (("f", "Factor", "float", 2.0, (1.0001, 1000.0)),))
+            if v is None:
+                return False
+            factor = v["f"]
+        k = factor if up else 1.0 / factor
+        return self._batch("Scale locators", [SetData(m.id, "params", {**m.params, "size": m.params.get("size", 5.0) * k})
+                                              for m in ms])
+
+    def delete_geo(self, ask: bool = True) -> bool:
+        ms = self._geo_meshes() or self._geo_meshes(False)
+        if not ms:
+            self.message("Delete Geo: there are no geo objects.")
+            return False
+        if ask and QMessageBox.question(self.w, "Delete Geo", f"Delete {len(ms)} geo object(s)?") != QMessageBox.Yes:
+            return False
+        self.ctx.mesh_selection = []
+        self.w.session.remove([m.id for m in ms])
+        return True
+
+    def select_all_geo(self) -> None:
+        self.ctx.select_meshes([m.id for m in self._geo_meshes(False)])
+
+    def geo_to_model(self) -> bool:
+        """Convert To 3D Model...: the selected geo objects become 3D models
+        (lines, vertices kept in the project) that no longer follow the points."""
+        from rexjaw.core.geometry.loader import geometry_of, mesh_data
+
+        ms = self._geo_meshes()
+        if not ms:
+            self.message("Convert To 3D Model: select geo objects.")
+            return False
+        cmds = []
+        for m in ms:
+            cmds += [SetData(m.id, "geometry", geometry_of(mesh_data(self.project, m, self._frame()))),
+                     SetAttr(m.id, "source", "inline:")]
+        return self._batch("Convert geo to 3D model", cmds)
+
+    def geo_export(self, path: str | None = None) -> int:
+        ms = self._geo_meshes() or self._geo_meshes(False)
+        if not ms:
+            self.message("Export OBJ: there are no geo objects.")
+            return 0
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self.w, "Export Geo as OBJ", "geo.obj", "OBJ (*.obj)")
+            if not path:
+                return 0
+        return MT.export_obj(self.project, ms, path, self._frame())
+
+    def geo_attrs(self, color: str | None = None) -> bool:
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QColorDialog
+
+        ms = self._geo_meshes()
+        if not ms:
+            self.message("Geo Line Attributes: select geo objects.")
+            return False
+        if color is None:
+            c = QColorDialog.getColor(QColor(ms[0].color), self.w, "Geo Line Colour")
+            if not c.isValid():
+                return False
+            color = c.name()
+        return self._batch("Geo line attributes", [SetAttr(m.id, "color", color) for m in ms if m.color != color])
 
     def delete_models(self, ask: bool = True) -> None:
         ms = self._selected_meshes()
@@ -508,8 +847,23 @@ class OrientationWindow(ControlWindow):
                 v.update()
 
     def _keep_centered(self, *_a) -> None:
-        if self.o.center_view == "selected" and getattr(self.w, "environment", "") == ENV:
+        if getattr(self.w, "environment", "") != ENV:
+            return
+        if self.o.center_view == "selected":
             self.center_selected()
+        elif self.o.center_view == "parent":
+            self.center_parent()
+
+    def center_parent(self) -> bool:
+        """Parent To Current Object Point Group: the view follows the object's pivot."""
+        g = self.mt.ctl.target_group()
+        if g is None or g.kind != "object" or self.ctx is None:
+            return False
+        c = xform.pivot_world(self.project, g, float(self.ctx.frame))[:3, 3]
+        for v in self._views():
+            v.vc.target = np.asarray(c, np.float64)
+            v.update()
+        return True
 
 
 def install(window):

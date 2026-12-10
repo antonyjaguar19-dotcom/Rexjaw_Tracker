@@ -73,6 +73,7 @@ class PointTracker:
     steps: list[Step] = field(default_factory=list)
     stopped: str = ""             # why the tracker stopped ("" while running)
     template_updates: int = 0
+    neighbor_step: object = None  # (2,) motion of the neighbouring points onto this frame, or None
 
     def __post_init__(self) -> None:
         s = self.settings
@@ -125,6 +126,9 @@ class PointTracker:
 
     def _predict(self) -> np.ndarray:
         h = self.hist
+        if self.neighbor_step is not None:
+            # Extrapolate Tracking Position: Using Neighboring Points
+            return h[-1] + np.asarray(self.neighbor_step, float)
         mode = self.settings.predict
         if mode == "none" or len(h) < 2:
             return h[-1].copy()

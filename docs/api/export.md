@@ -62,10 +62,12 @@ ld_profile:   Nuke: JSON file mapping our lens models to the installed
 | `houdini` | `.py` | m | Python script that builds the camera, plate background, nulls and geometry in Houdini. |
 | `maya` | `.ma` | cm | Camera with focal, filmback and image plane; locators; object groups; geometry. |
 | `nuke` | `.nk` | scene | Camera, Read, LDPK lens-distortion node, STMap undistort/redistort, points as Axis nodes. |
+| `nuke_ld` | `.nk` | scene | The LDPK plugin node of the camera's lens (undistort), nothing else. |
 | `3de` | `.rjx.json` | cm | Open JSON interchange plus a script that builds the project through 3DE's public API. |
 | `tracks` | `.txt` | scene | Plain text frame/x/y per point, bottom-left pixel origin. |
 | `tracks_ae` | `.txt` | scene | One Position keyframe file per point, pixels top-left, comp frames from 0. |
 | `tracks3de` | `.txt` | scene | All points in one file: count, then name / colour / frame count / frame x y. |
+| `tracks_nuke` | `.nk` | scene | All tracked points as the tracks of one Tracker4 node (bottom-left pixels). |
 | `usd` | `.usda` | cm | Plain text USD: cameras, point groups as locators, 3D models. |
 
 ## Functions
@@ -215,6 +217,26 @@ mapping table below (checked against an installed LDPK Nuke plugin, not yet
 against LDPK sources; see HANDOFF_pipeline.md); a studio can override any of it
 with a JSON profile (ExportOptions.ld_profile).
 
+### Nuke lens-distortion node
+
+Nuke script (.nk) with standard nodes plus a lens-distortion plugin node.
+
+Node tree written (left to right):
+
+    Read_plate -> <LD plugin node, undistort>            (plugin route)
+    Read_plate + Read_stmap_ud -> STMap_undistort         (STMap route, always)
+    Camera (Camera2, animated), one Axis2 per point (object groups as a parent
+    Axis2), Scene, ScanlineRender over the undistorted plate,
+    ScanlineRender + Read_stmap_rd -> STMap_redistort      (CG back to plate pixels)
+
+The lens-distortion node uses the node class and knob names of the LDPK Nuke
+plugin that studios install with LDPK.  Parameter knobs are derived from the
+parameter names of our lens model (`rexjaw.core.lens.get_model(name).params`),
+never hard-coded.  The class names and the context-knob names come from the
+mapping table below (checked against an installed LDPK Nuke plugin, not yet
+against LDPK sources; see HANDOFF_pipeline.md); a studio can override any of it
+with a JSON profile (ExportOptions.ld_profile).
+
 ### 3DEqualizer (JSON + import script)
 
 3DEqualizer hand-over: an open JSON interchange file plus an import script.
@@ -318,6 +340,39 @@ all points (plain numbers, no comments):
     ...
 
 ### 2D Tracks, matchmove text layout
+
+2D track exports for compositing trackers.
+
+Format "tracks" - one plain text file per point, `<stem>_<point>.txt`:
+
+    # RexJaw 2D track 1
+    # point "Point 1"
+    # camera "Camera 1"
+    # plate 1920 1080
+    # origin bottom-left, pixels (x right, y up); first pixel centre at 0.5 0.5
+    # frame x y keyed
+    1001 512.25 300.5 1
+    1002 513.0 301.25 0
+
+Bottom-left pixel origin is what Nuke's trackers and most compositors use.
+Only valid frames are written; frames are shot frames plus the frame shift.
+
+Format "tracks_ae" - After Effects keyframe data, one file per point
+(`<stem>_<point>.txt`): paste it onto a layer's Position. Pixels with the
+origin top-left (After Effects' own), frames counted from the first exported
+frame (comp frame 0).
+
+Format "tracks3de" - the common matchmove 2D interchange layout, one file for
+all points (plain numbers, no comments):
+
+    <number of points>
+    <point name>
+    <colour index, always 0>
+    <number of frames>
+    <frame> <x> <y>                (repeated; pixels, origin bottom-left)
+    ...
+
+### 2D Tracks, Nuke Tracker4 node
 
 2D track exports for compositing trackers.
 

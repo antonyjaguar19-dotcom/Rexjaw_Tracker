@@ -124,7 +124,7 @@ Other fields (edited through `Session.set_data` / `set_track`): `point_ids`, `ex
 
 ## Mesh (`mesh`)
 
-Mesh(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, source: 'str' = 'primitive:cube', display: 'str' = 'wireframe', color: 'str' = '#5ac8fa', translate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), scale: 'tuple[float, float, float]' = (1.0, 1.0, 1.0), group_id: 'str' = '', params: 'dict[str, float]' = <factory>, lineup: 'list[dict[str, Any]]' = <factory>)
+Mesh(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, source: 'str' = 'primitive:cube', display: 'str' = 'wireframe', color: 'str' = '#5ac8fa', translate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), scale: 'tuple[float, float, float]' = (1.0, 1.0, 1.0), group_id: 'str' = '', survey: 'bool' = False, params: 'dict[str, float]' = <factory>, lineup: 'list[dict[str, Any]]' = <factory>, geometry: 'dict[str, Any]' = <factory>)
 
 | Attribute | Label | Type | Unit | Group | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -136,5 +136,6 @@ Mesh(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <fact
 | `rotate` | Rotate | vec3 | deg | Transform |  |
 | `scale` | Scale | vec3 |  | Transform |  |
 | `group_id` | Attached to group | ref |  | Transform | id of a group |
+| `survey` | Contains Survey Data | bool |  | Mesh |  |
 
-Other fields (edited through `Session.set_data` / `set_track`): `params`, `lineup`
+Other fields (edited through `Session.set_data` / `set_track`): `params`, `lineup`, `geometry`

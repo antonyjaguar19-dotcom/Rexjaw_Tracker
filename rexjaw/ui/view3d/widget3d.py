@@ -312,6 +312,7 @@ class View3DWidget(QOpenGLWidget):
                 self._wire(m, mvp, wire, ec, 1.0)
             else:
                 self._wire(m, mvp, wire, edge_col, 1.5 if m.selected else 1.0)
+        self._draw_planes(dl, mvp, view)
         for ln in rest:
             r.lines(mvp, ln.seg, ln.rgba, ln.width, depth=not ln.overlay)
         if len(dl.pts):
@@ -321,6 +322,19 @@ class View3DWidget(QOpenGLWidget):
         tool = getattr(ctx, "tool3d", None)
         if tool is not None and hasattr(tool, "draw_gl"):
             tool.draw_gl(r, self)
+
+    def _draw_planes(self, dl, mvp, view) -> None:
+        """Image planes: the current camera's plate on a quad in front of it;
+        other cameras' planes as outlines."""
+        r, ctx = self.r, self.ctx
+        tris = np.array([[0, 1, 2], [0, 2, 3]])
+        for _cid, verts, active in dl.planes:
+            pview = ctx.camera_view(frame=ctx.frame) if active else None
+            if pview is not None and r.plate.upload(self._plate_image()):
+                tuv = plate_proj.texture_coords(pview, verts)
+                r.triangles(mvp, view, verts, tris, (1.0, 1.0, 1.0, 1.0), tuv, 1)
+            seg = verts[[0, 1, 1, 2, 2, 3, 3, 0]]
+            r.lines(mvp, seg, (0.75, 0.8, 0.85, 0.9) if active else (0.45, 0.55, 0.65, 0.8), 1.0)
 
     # -------------------------------------------------------------- overlay
 
@@ -369,7 +383,9 @@ class View3DWidget(QOpenGLWidget):
     # --------------------------------------------------------------- picking
 
     def pick(self, sx: float, sy: float):
-        """('point', id) | ('mesh', id, world hit) | None at a widget pixel."""
+        """('point', id) | ('mesh', id, world hit) | ('geo', id) | ('constraint', id)
+        | None at a widget pixel. Geo objects and constraints are picked on
+        their lines when 3D Orientation allows selecting them."""
         self.sync_camera()
         dl = self._last_dl or build_scene(self.ctx, self.vc)
         s = self.ctx.settings
@@ -378,6 +394,9 @@ class View3DWidget(QOpenGLWidget):
             k = raycast.nearest_vertex_screen(scr, (sx, sy), PICK_PX)
             if k >= 0:
                 return ("point", dl.pt_ids[k])
+        line_hit = self._pick_lines(dl, sx, sy)
+        if line_hit is not None:
+            return line_hit
         o, d = self.vc.ray(sx, sy)
         best = None
         for m in (dl.meshes if s.select_geo else ()):
@@ -470,6 +489,32 @@ class View3DWidget(QOpenGLWidget):
         else:
             super().mousePressEvent(e)
 
+    def _pick_lines(self, dl, sx, sy):
+        """Geo objects and constraints under the mouse (on screen, PICK_PX)."""
+        from rexjaw.core.geometry.geo import is_geo
+
+        cands = []
+        if getattr(self.ctx, "allow_geo", False):
+            for m in dl.meshes:
+                node = self.ctx.project.try_find(m.mesh_id)
+                if node is not None and is_geo(node) and len(m.edges):
+                    cands.append(("geo", m.mesh_id, m.verts[m.edges.reshape(-1)]))
+        if getattr(self.ctx, "allow_constraints", False):
+            cands += [("constraint", cid, seg) for cid, seg in dl.constraint_segs]
+        best = None
+        for kind, nid, seg in cands:
+            scr, ok = self.vc.to_screen(np.asarray(seg).reshape(-1, 3))
+            a, b = scr[0::2], scr[1::2]
+            good = np.asarray(ok)[0::2] & np.asarray(ok)[1::2]
+            ab = b - a
+            t = np.clip(np.einsum("ij,ij->i", (sx, sy) - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12),
+                        0, 1)
+            dist = np.linalg.norm(a + ab * t[:, None] - (sx, sy), axis=1)
+            dist = np.where(good, dist, np.inf)
+            if len(dist) and dist.min() <= PICK_PX and (best is None or dist.min() < best[0]):
+                best = (float(dist.min()), kind, nid)
+        return (best[1], best[2]) if best is not None else None
+
     def _click_select(self, sx, sy, add: bool) -> None:
         hit = self.pick(sx, sy)
         if hit is None:
@@ -486,6 +531,10 @@ class View3DWidget(QOpenGLWidget):
             if not add:
                 self.ctx.mesh_selection = []
             self.ctx.select_points([hit[1]], add)
+        elif hit[0] == "constraint":
+            if not add:
+                self.ctx.mesh_selection = []
+            browser.select(([*browser.selected_ids()] if add else []) + [hit[1]])
         else:
             if not add:
                 browser.select([])

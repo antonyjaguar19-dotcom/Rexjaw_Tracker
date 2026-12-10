@@ -30,7 +30,8 @@ class MeshManipulator(SceneManipulator):
         return f"{LABELS[self.mode]} model" if self.meshes() else f"{LABELS[self.mode]}: click a model"
 
     def meshes(self) -> list:
-        return self.ctx.selected_meshes()
+        """Selected models; those that contain survey data stay where they are."""
+        return [m for m in self.ctx.selected_meshes() if not getattr(m, "survey", False)]
 
     # ----------------------------------------------------------- geometry
 
@@ -38,7 +39,8 @@ class MeshManipulator(SceneManipulator):
         ms = self.meshes()
         if not ms:
             return np.zeros(3)
-        self.axes = _AX if self.mode == "move" else self._local_axes(ms[-1])
+        local = self.mode != "move" or getattr(self.ctx, "manip_local", False)   # 3D Orientation's "Local"
+        self.axes = self._local_axes(ms[-1]) if local else _AX
         return np.mean([self.ctx.mesh_world(m)[:3, 3] for m in ms], 0)
 
     def _local_axes(self, mesh) -> np.ndarray:

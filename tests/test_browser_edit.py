@@ -100,7 +100,7 @@ def test_object_browser_entries():
         for aid in ("ob.dup_camera", "ob.dup_lens", "ob.dup_group", "ob.dup_point", "ob.move_points",
                     "ob.rename", "tl.split", "tl.shift", "ob.info.calc", "ob.info.tracking", "ob.info.blend"):
             assert reg[aid].isEnabled(), aid
-        for aid in ("ob.info.infinite", "ob.info.fov", "ob.info.autotrack", "ob.copy_ref"):
+        for aid in ("ob.info.infinite", "ob.info.fov", "ob.info.autotrack"):
             assert not reg[aid].isEnabled(), aid
         a, b = list(p.points())[:2]
         w.browser.select([a.id, b.id])

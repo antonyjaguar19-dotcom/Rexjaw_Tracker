@@ -376,6 +376,64 @@ class GraphEditor(QWidget):
         return self._run("Scale values", lambda r, d, s: K.scale_values(d, s, k),
                          select_after=self.view.selection())
 
+    def patch_cvs(self) -> CommitResult:
+        """Patch CVs...: the selected keys follow a smooth curve through the
+        keys around them."""
+        sel = self.view.selection()
+        if not sel:
+            self.status_label.setText("Patch CVs: select the CVs to patch first")
+            return CommitResult()
+        return self._run("Patch CVs", lambda r, d, s: K.patch(d, s), select_after=sel)
+
+    def edit_keys(self, values: dict | None = None) -> CommitResult:
+        """Edit Curve Keys...: type the values of the selected keys.
+        values: {ChannelRef: {frame: value}} (asked for when None)."""
+        sel = self.view.selection()
+        if not sel:
+            self.status_label.setText("Edit Curve Keys: select CVs first")
+            return CommitResult()
+        p = self.session.project
+        if values is None:
+            from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QVBoxLayout
+
+            rows = []
+            for r, frames in sel.items():
+                d = read(p, r)
+                if d is None:
+                    continue
+                for f in sorted(frames):
+                    v = d.evaluate([f])[0]
+                    rows.append((r, int(f), float(v)))
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Edit Curve Keys")
+            lay = QVBoxLayout(dlg)
+            tab = QTableWidget(len(rows), 3)
+            tab.setHorizontalHeaderLabels(["Curve", "Frame", "Value"])
+            for i, (r, f, v) in enumerate(rows):
+                node = p.try_find(r.node_id)
+                for j, text in enumerate((f"{getattr(node, 'name', r.node_id)}.{r.channel}", str(f), f"{v:.6g}")):
+                    it = QTableWidgetItem(text)
+                    if j < 2:
+                        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    tab.setItem(i, j, it)
+            lay.addWidget(tab)
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.accepted.connect(dlg.accept)
+            bb.rejected.connect(dlg.reject)
+            lay.addWidget(bb)
+            if dlg.exec() != QDialog.Accepted:
+                return CommitResult()
+            values = {}
+            for i, (r, f, _v) in enumerate(rows):
+                try:
+                    values.setdefault(r, {})[f] = float(tab.item(i, 2).text())
+                except ValueError:
+                    pass
+        res = edit.run(self.session, list(values), lambda r, d: K.set_key_values(d, values[r]), "Edit curve keys")
+        self.view.reload()
+        self._report(res, "Edit curve keys")
+        return res
+
     def average(self) -> CommitResult:
         refs = [r for r in self.view.refs if r in self.view.data]
         if len(refs) != 2:

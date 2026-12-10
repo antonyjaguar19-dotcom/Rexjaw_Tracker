@@ -46,6 +46,18 @@ class DrawList:
     pt_ids: list[str] = field(default_factory=list)
     meshes: list[MeshItem] = field(default_factory=list)
     labels: list[tuple[np.ndarray, str, tuple]] = field(default_factory=list)  # world pos, text, rgba
+    constraint_segs: list[tuple[str, np.ndarray]] = field(default_factory=list)  # constraint id, (2N, 3)
+    planes: list[tuple[str, np.ndarray, bool]] = field(default_factory=list)   # image planes: camera id,
+    #                                                  (4, 3) corners (plate TL, TR, BR, BL), current camera
+
+
+def image_plane(view, depth: float) -> np.ndarray:
+    """World corners of the plate (top-left, top-right, bottom-right, bottom-left)
+    at `depth` in front of the camera."""
+    uv = np.array([(0, 0), (view.width, 0), (view.width, view.height), (0, view.height)], np.float64)
+    pc = np.stack([(uv[:, 0] - view.cx) / view.fx * depth, -(uv[:, 1] - view.cy) / view.fy * depth,
+                   np.full(4, -depth)], 1)
+    return pc @ view.cam2world[:3, :3].T + view.cam2world[:3, 3]
 
 
 def error_color(err) -> np.ndarray:
@@ -233,6 +245,11 @@ def build_scene(ctx, vcam=None) -> DrawList:
             shown = (which == "all" or (which == "current" and is_active)
                      or (which == "ref" and cam.kind == "reference") or (which == "seq" and cam.kind != "reference"))
             paths = vo.camera_paths == "all" or (vo.camera_paths == "current" and is_active)
+        planes = vo is not None and (vo.imageplanes == "all" or (vo.imageplanes == "current" and is_active))
+        if planes and (vcam is None or vcam.kind != "camera" or not is_active):
+            pview = ctx.camera_view(cam, frame)
+            if pview is not None:
+                dl.planes.append((cam.id, pv(image_plane(pview, ext * 0.25)), is_active))
         if shown and (vcam is None or vcam.kind != "camera" or not is_active):
             view = ctx.camera_view(cam, frame)
             dl.lines.append(Lines(pv(frustum_lines(view, ext * 0.08)), col, 1.5 if is_active else 1.0))
@@ -293,12 +310,18 @@ def build_scene(ctx, vcam=None) -> DrawList:
             P = pv(np.array(P))
             seg = np.repeat(P, 2, axis=0)[1:-1]
             dl.lines.append(Lines(seg, CONSTRAINT_COL, 1.5))
+            dl.constraint_segs.append((c.id, seg))
 
-    if s.show_meshes if vo is None else vo.models != "none":
+    model_mode = vo.models if vo is not None else ("all" if s.show_meshes else "none")
+    geo_mode = getattr(vo, "geo", "all") if vo is not None else model_mode
+    if model_mode != "none" or geo_mode != "none":
+        from rexjaw.core.geometry.geo import is_geo
+
         for m in proj.meshes:
             if m.display == "hidden":
                 continue
-            if vo is not None and vo.models == "current" and not in_current(m.group_id):
+            mode = geo_mode if is_geo(m) else model_mode   # Show Geo / Show 3D Models
+            if mode == "none" or (mode == "current" and vo is not None and not in_current(m.group_id)):
                 continue
             md = display_data(ctx, m, scale=10)
             if not len(md.vertices):

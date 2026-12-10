@@ -59,8 +59,9 @@ def ids_from_source(source: str) -> list[str]:
     return [s for s in source[len(PREFIX):].split(",") if s] if source.startswith(PREFIX) else []
 
 
-def points_mesh(project, source: str, frame: float = 0.0) -> MeshData:
-    """MeshData for a "points:" source, in the space described in the module doc."""
+def points_mesh(project, source: str, frame: float = 0.0, removed=None) -> MeshData:
+    """MeshData for a "points:" source, in the space described in the module doc.
+    removed: point id triples of faces taken out with Remove Poly."""
     from rexjaw.core.geometry import xform
 
     pts, groups = [], []
@@ -77,7 +78,36 @@ def points_mesh(project, source: str, frame: float = 0.0) -> MeshData:
     else:
         xyz = np.array([xform.point_world(project, p, frame, g) for p, g in zip(pts, groups)])
     tris = triangulate_points(xyz)
+    if removed:
+        gone = {tuple(sorted(t)) for t in removed}
+        ids = [p.id for p in pts]
+        tris = np.array([t for t in tris.tolist() if tuple(sorted(ids[i] for i in t)) not in gone],
+                        np.int64).reshape(-1, 3)
     return MeshData.from_polygons(xyz, tris.tolist(), "points")
+
+
+def face_ids(project, mesh, tri: int) -> list[str] | None:
+    """Point ids of face `tri` of a points mesh (as points_mesh numbers them)."""
+    from rexjaw.core.geometry.loader import mesh_data
+
+    ids = [pid for pid in ids_from_source(mesh.source)
+           if (n := project.try_find(pid)) is not None and n.KIND == "point"]
+    md = mesh_data(project, mesh)
+    if not 0 <= tri < len(md.tris):
+        return None
+    return sorted(ids[int(i)] for i in md.tris[tri])
+
+
+def remove_face_cmds(project, mesh, tri: int):
+    """Remove Poly: take one face out of a points mesh (undoable)."""
+    from rexjaw.core.commands import SetData
+
+    f = face_ids(project, mesh, tri)
+    if f is None:
+        return []
+    geo = dict(mesh.geometry or {})
+    geo["removed"] = list(geo.get("removed", [])) + [f]
+    return [SetData(mesh.id, "geometry", geo, "Remove poly")]
 
 
 def common_group(project, point_ids) -> str:

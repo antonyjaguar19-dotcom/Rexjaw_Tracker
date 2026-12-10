@@ -78,11 +78,11 @@ class Panels(ControlWindow):
         self._add("ce.unfix_v", "Unfix CVs Vertically", gfn(lambda: g.lock_frames(False)))
         self._add("ce.copy", "Clipboard - Copy Selected CVs", gfn(lambda: g.copy()), **s)
         self._add("ce.paste", "Clipboard - Paste CVs", gfn(lambda: g.paste_in_place()), **s)
-        self._add("ce.dyn_keys", "Create Dynamic Distortion Keys", **s)
-        self._add("ce.edit_keys", "Edit Curve Keys...", **s)
+        self._add("ce.dyn_keys", "Create Dynamic Distortion Keys", gfn(self.dynamic_keys), **s)
+        self._add("ce.edit_keys", "Edit Curve Keys...", gfn(lambda: g.edit_keys()), **s)
         self._add("ce.euler", "Euler Flipping Filter", gfn(self.euler_filter), **s)
         self._add("ce.filter", "Filter Curves...", gfn(lambda: g.tool_dialog("filter")), **s)
-        self._add("ce.patch", "Patch CVs...", **s)
+        self._add("ce.patch", "Patch CVs...", gfn(lambda: g.patch_cvs()), **s)
         self._alias("ce.resample", "Resample Curves...", "curves.bake", **s)
         self._add("ce.reverse", "Reverse Curves...", gfn(self.reverse_curves), **s)
         self._add("ce.transform", "Transform Curves...", gfn(lambda: g.tool_dialog("maths")), **s)
@@ -90,9 +90,10 @@ class Panels(ControlWindow):
         self._add("ce.import_csv", "Import CSV File...", gfn(self.import_csv), **s)
         self._add("ce.import", "Import Curves...", gfn(self.import_curves), **s)
         self._add("ce.show_list", "Show Curve List", gfn(self.toggle_list), checkable=True).setChecked(True)
-        for k, text in (("raw", "Show Raw Curves"), ("filtered", "Show Filtered Curves"),
-                        ("global", "Show Curves in Global Space")):
-            self._add(f"ce.rotpos_{k}", text, checkable=True)
+        for k, text in (("raw", "Show Raw Curves"), ("filtered", "Show Filtered Curves")):
+            a = self._add(f"ce.rotpos_{k}", text, gfn(lambda k=k: self._rotpos(k)), checkable=True)
+            a.setChecked(True)
+        self._add("ce.rotpos_global", "Show Curves in Global Space", checkable=True)
         self._add("ce.show_value", "Show Curve Value", gfn(lambda: self._view_flag("show_value", "ce.show_value")),
                   checkable=True)
         self._add("ce.show_tangents", "Show Tangents",
@@ -100,13 +101,18 @@ class Panels(ControlWindow):
         self._add("ce.va_grid", "Frame Entire Grid", gfn(self.frame_grid), checkable=True)
         a = self._add("ce.va_cvs", "Frame All CVs", gfn(lambda: g.view.frame_all()), checkable=True)
         a.setChecked(True)
-        self._add("ce.sync", "Synchronize With Other Panes", checkable=True)
+        sync = self._add("ce.sync", "Synchronize With Other Panes",
+                         gfn(lambda: g.tree.follow.setChecked(self.reg.actions["ce.sync"].isChecked())),
+                         checkable=True)
+        if ok:
+            sync.setChecked(g.tree.follow.isChecked())
+            g.tree.follow.toggled.connect(lambda on: sync.setChecked(on) if sync.isChecked() != on else None)
         self._add("ce.rot_consistent", "Make Rotation Curves Consistent", gfn(lambda: self.euler_filter(True)))
         self._add("ce.pos_consistent", "Make Position Curves Consistent", self.position_consistent)
         self._alias("ce.postfilter", "Apply Postfilter", "solve.filter_all", **s)
-        self._add("ce.zoom_calc", "Calculate Zoom Curve...")
-        self._add("ce.zoom_classic", "Classic 'Frame by Frame' Zoom Curve Fintuning")
-        self._add("ce.zoom_consistent", "Make 3D Rot/Pos Curves Consistent")
+        self._add("ce.zoom_calc", "Calculate Zoom Curve...", self.zoom_calc)
+        self._add("ce.zoom_classic", "Classic 'Frame by Frame' Zoom Curve Fintuning", self.zoom_classic)
+        self._add("ce.zoom_consistent", "Make 3D Rot/Pos Curves Consistent", self.rotpos_consistent)
         self._add("ce.focus_calc", "Calculate Custom Focus Curve...")
         self._add("ce.io_calc", "Calculate Interocular Distance Curve...")
         self._alias("ce.optimize", "Optimize CVs...", "curves.reduce", **s)
@@ -141,7 +147,7 @@ class Panels(ControlWindow):
         self._alias("ob.add_lens", "Add Lens...", "create.lens")
         self._alias("ob.delete", "Delete...", "edit.delete")
         self._alias("ob.to_surveyed", "Convert To Surveyed", "or.to_surveyed", **s)
-        self._add("ob.copy_ref", "Copy Current Frame to Reference Frame", **s)
+        self._add("ob.copy_ref", "Copy Current Frame to Reference Frame", self.copy_to_reference, **s)
         for aid, text, slot in (("ob.dup_camera", "Duplicate Camera...", self.dup_camera),
                                 ("ob.dup_lens", "Duplicate Lens", self.dup_lens),
                                 ("ob.dup_group", "Duplicate Point Group...", self.dup_group),
@@ -157,6 +163,14 @@ class Panels(ControlWindow):
                         ("autotrack", "Show Autotracking Flag")):
             known = k in browser.POINT_INFOS
             self._add(f"ob.info.{k}", text, (lambda k=k: self._point_info(k)) if known else None, checkable=True)
+
+    def _rotpos(self, which: str) -> None:
+        """View > 3D Rot/Pos Curves: show the raw (unfiltered) solve and/or the
+        filtered curves of cameras and object point groups."""
+        g = self.graph
+        on = self.reg.actions[f"ce.rotpos_{which}"].isChecked()
+        setattr(g.tree, "show_raw" if which == "raw" else "show_filtered", on)
+        g.tree.rebuild()
 
     def _menus(self) -> None:
         """The headers of the three panels (pane_menus builds them after the extensions)."""
@@ -410,6 +424,67 @@ class Panels(ControlWindow):
         if on:
             self.timeline.center_on(self.w.playback.frame)
 
+    def dynamic_keys(self):
+        """Create Dynamic Distortion Keys: each dynamic (focal / focus driven)
+        distortion table of the current camera's lens baked into per-frame
+        keys of its distortion curve."""
+        from rexjaw.core.curves.channels import DYNAMIC, ChannelRef
+
+        cam = self.w.active_camera()
+        lens = self.w.session.project.try_find(cam.lens_id) if cam is not None else None
+        if lens is None or not getattr(lens, "dynamic", None):
+            self.w.statusBar().showMessage("Create Dynamic Distortion Keys: the lens has no dynamic distortion", 4000)
+            return None
+        return self.graph.bake_dynamic([ChannelRef(lens.id, DYNAMIC + k) for k in sorted(lens.dynamic)])
+
+    def _solve_panel(self):
+        ext = getattr(self.w, "extensions", {}).get("solve_panel")
+        return ext.get("panel") if ext else None
+
+    def zoom_calc(self, smoothness: float | None = None, wait: bool = False) -> bool:
+        """Calculate Zoom Curve...: a refining Calc of the current camera with
+        the focal length solved on every frame (a smooth zoom curve)."""
+        panel = self._solve_panel()
+        if panel is None or self.w.active_camera() is None:
+            return False
+        if smoothness is None:
+            from PySide6.QtWidgets import QInputDialog
+
+            v, ok = QInputDialog.getDouble(self.w, "Calculate Zoom Curve", "Curve Smoothness",
+                                           float(panel.smooth.value()), 0.0, 1e6, 3)
+            if not ok:
+                return False
+            smoothness = v
+        panel.c_zoom.setChecked(True)
+        panel.smooth.setValue(float(smoothness))
+        panel.start(refine=True, wait=wait)
+        return True
+
+    def zoom_classic(self, wait: bool = False) -> bool:
+        """Classic 'Frame by Frame' Zoom Curve Finetuning: the focal length of
+        each frame refined on its own (points and smoothing held)."""
+        panel = self._solve_panel()
+        if panel is None or self.w.active_camera() is None:
+            return False
+        points = panel.c_points.isChecked()
+        smooth = panel.smooth.value()
+        panel.c_zoom.setChecked(True)
+        panel.c_points.setChecked(False)
+        panel.smooth.setValue(0.0)
+        try:
+            panel.start(refine=True, wait=wait)
+        finally:
+            panel.c_points.setChecked(points)
+            panel.smooth.setValue(smooth)
+        return True
+
+    def rotpos_consistent(self) -> None:
+        """Make 3D Rot/Pos Curves Consistent (after a zoom calc): rotation
+        curves without flips, then the position curves with them held."""
+        if self.graph is not None:
+            self.euler_filter(True)
+        self.position_consistent()
+
     def position_consistent(self) -> int:
         """Make Position Curves Consistent: the current point group's position
         curves (camera or object) recalculated with its rotations held."""
@@ -448,6 +523,20 @@ class Panels(ControlWindow):
         if select:
             self.w.browser.select([n.id for n in select])
         return True
+
+    def copy_to_reference(self) -> bool:
+        """Copy Current Frame to Reference Frame: the current frame of the
+        current sequence camera as a new reference camera."""
+        cam = self.w.active_camera()
+        if cam is None or cam.kind == "reference":
+            self.w.statusBar().showMessage("Copy Current Frame to Reference Frame: make a sequence camera current",
+                                           4000)
+            return False
+        f = int(self.w.playback.frame)
+        pi = self.w.plates.plate(cam.footage) if cam.footage else None
+        path = pi.sequence.path(f) if pi is not None and pi.sequence.has(f) else ""
+        cmds, new = BE.frame_to_reference(self.w.session.project, cam.id, f, path)
+        return self._run("Copy current frame to reference frame", cmds, [new])
 
     def dup_camera(self) -> bool:
         cam = self._current("camera")

@@ -255,6 +255,29 @@ class Geometry:
         self.ctx.select_meshes([m.id])
         return m
 
+    def import_sequence(self, path: str | None = None, unit: str | None = None):
+        """Import OBJ Sequence...: pick one file of a numbered sequence; the
+        model shows the file of the current frame (the number in the name)."""
+        import re
+
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self.w, "Import OBJ Sequence", "", "OBJ (*.obj)")
+            if not path:
+                return None
+        p = Path(path)
+        m = re.search(r"(\d+)(?!.*\d)", p.stem)
+        if m is None:
+            QMessageBox.warning(self.w, "Import OBJ Sequence", "The file name has no frame number.")
+            return None
+        pattern = str(p.with_name(p.stem[:m.start()] + "#" * len(m.group(1)) + p.stem[m.end():] + p.suffix))
+        mesh = self.import_file(path, unit)
+        if mesh is None:
+            return None
+        from rexjaw.core.commands import SetAttr
+
+        self.ctx.session.batch("Import OBJ sequence", [SetAttr(mesh.id, "source", pattern)])
+        return mesh
+
     def from_points(self):
         ids = self.ctx.selected_point_ids()
         if len(ids) < 3:
@@ -307,6 +330,8 @@ def install(window):
     imp = reg.add("view3d.import_geometry", "Geometry (OBJ, Alembic, FBX, PLY, Points)...", geo.import_file)
     window.import_menu.addAction(imp)
     panel.add_menu.addAction(imp)
+    reg.add("view3d.import_obj_sequence", "OBJ Sequence...", geo.import_sequence,
+            "An animated model: one OBJ file per frame (frame number in the file name)")
     fp = reg.add("view3d.mesh_from_points", "Mesh from selected points", geo.from_points,
                  "Build a rough mesh through the selected 3D points")
     m.addAction(fp)

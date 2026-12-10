@@ -294,20 +294,24 @@ class View3DContext(QObject):
 
     def mesh_data(self, mesh):
         """Mesh-local geometry, cached until the source or parameters change."""
-        key_src = (mesh.source, tuple(sorted(mesh.params.items())))
-        if mesh.source.startswith("points:"):
+        key_src = (mesh.source, tuple(sorted(mesh.params.items())), id(mesh.geometry))
+        if mesh.source.startswith(("points:", "geo:")):
             pts = []
             from rexjaw.core.geometry.build import ids_from_source
+            from rexjaw.core.geometry.geo import parse
 
-            for pid in ids_from_source(mesh.source):
+            ids = ids_from_source(mesh.source) if mesh.source.startswith("points:") else parse(mesh.source)[1]
+            for pid in ids:
                 n = self.project.try_find(pid)
                 if n is not None:
                     pts.append(tuple(n.pos))
             key_src = key_src + (tuple(pts),)
+        elif loader.is_sequence(mesh.source):
+            key_src = key_src + (loader.sequence_file(mesh.source, self.frame, mesh.params),)
         else:
             try:
-                key_src = key_src + (os.path.getmtime(mesh.source),) if not mesh.source.startswith("primitive:") \
-                    else key_src
+                key_src = key_src + (os.path.getmtime(mesh.source),) \
+                    if not mesh.source.startswith(("primitive:", "inline:")) else key_src
             except OSError:
                 pass
         hit = self._mesh_cache.get(mesh.id)

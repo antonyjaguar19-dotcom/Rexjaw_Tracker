@@ -67,10 +67,10 @@ class OverviewWindow(ControlWindow):
         self._toggle("ov.p3d_tracked_only", "Show Tracked 3D Points Only", "tracked3d_only")
         self._choice("ov.models.", "models", (("none", "None"), ("current", "Current Point Group Only"),
                                               ("all", "All")))
-        self._choice("ov.geo.", "geo", (("none", "None", False), ("current", "Current Point Group Only", False),
-                                        ("all", "All", False)))
+        self._choice("ov.geo.", "geo", (("none", "None"), ("current", "Current Point Group Only"), ("all", "All")),
+                     self._changed)
         self._toggle("ov.horizon", "Show Horizon Line", "horizon")
-        self._add("ov.mblur", "Render Motion Blur", checkable=True)
+        self._toggle("ov.mblur", "Render Motion Blur", "mblur", self._changed)
         self._add("ov.remove_rshutter", "Remove Rolling Shutter", checkable=True)
         self._add("ov.overscan", "Overscan", checkable=True)
         self._add("ov.foreground", "Render Foreground Mask", checkable=True)

@@ -42,6 +42,7 @@ class ControlWindow(QObject):
         self.pending: list[str] = []          # action ids shown greyed out (not in RexJaw yet)
         self._proxies: list[tuple[QAction, QAction]] = []
         self._choices: list[tuple[str, str]] = []   # (action id prefix, option field)
+        self._toggles: list[tuple[str, str]] = []   # (action id, option field)
 
     # ------------------------------------------------------------- actions
 
@@ -64,6 +65,7 @@ class ControlWindow(QObject):
     def _toggle(self, aid, text, field, slot=None, script=False) -> QAction:
         act = self._add(aid, text, lambda: self._set(field, act.isChecked(), slot), checkable=True, script=script)
         act.setChecked(bool(getattr(self.o, field)))
+        self._toggles.append((aid, field))
         return act
 
     def _choice(self, prefix, field, items, slot=None) -> QActionGroup:
@@ -93,6 +95,10 @@ class ControlWindow(QObject):
             act = a.get(prefix + str(getattr(self.o, field)))
             if act is not None and not act.isChecked():
                 act.setChecked(True)
+        for aid, field in self._toggles:      # two entries on one option (menu and button) agree
+            act = a.get(aid)
+            if act is not None and act.isChecked() != bool(getattr(self.o, field)):
+                act.setChecked(bool(getattr(self.o, field)))
 
     def _proxy(self, text: str, aid: str) -> QAction | None:
         """A menu entry with 3DE's wording for an action RexJaw already has

@@ -59,6 +59,9 @@ class ChannelTree(QWidget):
     def __init__(self, session, parent=None):
         super().__init__(parent)
         self.session = session
+        # Curve Editor > View > 3D Rot/Pos Curves: the unfiltered solve (raw:) and the filtered curves
+        self.show_raw = True
+        self.show_filtered = True
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search channels")
         self.search.setClearButtonEnabled(True)
@@ -135,6 +138,21 @@ class ChannelTree(QWidget):
         out += list(p.points())
         return out
 
+    def _rotpos(self, node, chs: list[str]) -> list[str]:
+        from rexjaw.core.curves.channels import RAW
+
+        if self.show_raw and self.show_filtered:
+            return chs
+        motion = ("tx", "ty", "tz", "rx", "ry", "rz")
+        out = []
+        for ch in chs:
+            if ch.startswith(RAW) and ch[len(RAW):] in motion and not self.show_raw:
+                continue
+            if ch in motion and node.KIND in ("camera", "group") and not self.show_filtered:
+                continue
+            out.append(ch)
+        return out
+
     def rebuild(self) -> None:
         keep = set(self.selected_refs(expand_nodes=False)) | {("n", i) for i in self._selected_node_ids()}
         expanded = {it.data(0, NODE_ROLE) for it in self._iter() if it.isExpanded() and it.data(0, NODE_ROLE)}
@@ -144,7 +162,7 @@ class ChannelTree(QWidget):
         self.tree.clear()
         p = self.session.project
         for node in self._nodes():
-            chs = node_channels(p, node)
+            chs = self._rotpos(node, node_channels(p, node))
             if not chs:
                 continue
             ni = QTreeWidgetItem([node.name, ""])

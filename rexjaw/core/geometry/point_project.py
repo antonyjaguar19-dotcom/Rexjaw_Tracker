@@ -171,3 +171,38 @@ def project_commands(project, camera, frame, meshes, point_ids, survey: bool = T
             cmds += [SetAttr(pid, "survey_pos", pos), SetAttr(pid, "survey", "exact"),
                      SetResult(pid, "survey_source", f"projected on {mesh.name} (frame {f})")]
     return cmds, missed
+
+
+def project_multi_commands(project, camera, meshes, point_ids, survey: bool = True, width=None, height=None,
+                           max_frames: int = 50):
+    """Project Points on 3D Models using multiple Frames: each point's camera
+    ray meets the models on every tracked frame (up to `max_frames`, spread
+    over the track); the hits, in the point's group space, are averaged.
+    (commands, ids of points that hit no model on any frame)."""
+    points = [project.find(i) for i in point_ids] if point_ids is not None else list(project.points())
+    frames: set[int] = set()
+    for p in points:
+        tr = p.tracks.get(camera.id)
+        if tr is not None:
+            fr = tr.frames[tr.valid]
+            if len(fr) > max_frames:
+                fr = fr[np.linspace(0, len(fr) - 1, max_frames).round().astype(int)]
+            frames.update(int(f) for f in fr)
+    acc: dict[str, list] = {}
+    for f in sorted(frames):
+        ids = [p.id for p in points if p.tracks.get(camera.id) is not None
+               and p.tracks[camera.id].at(f) is not None]
+        if not ids:
+            continue
+        found, _miss = hits(project, camera, f, meshes, ids, False, width, height)
+        for pid, (world, _mesh, ff) in found.items():
+            acc.setdefault(pid, []).append(snap._to_group(project, project.find(pid), world, ff))
+    cmds: list[Command] = []
+    missed = [p.id for p in points if p.id not in acc]
+    for pid, ps in acc.items():
+        pos = tuple(float(v) for v in np.mean(np.asarray(ps, float), 0))
+        cmds += [SetResult(pid, "pos", pos), SetResult(pid, "solved", True)]
+        if survey:
+            cmds += [SetAttr(pid, "survey_pos", pos), SetAttr(pid, "survey", "exact"),
+                     SetResult(pid, "survey_source", f"projected on 3D models ({len(ps)} frames)")]
+    return cmds, missed

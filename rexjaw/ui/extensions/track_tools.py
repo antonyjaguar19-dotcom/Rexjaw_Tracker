@@ -232,6 +232,7 @@ class PointTool(_Geo):
             return True
         if kind == "centre":
             ctl.batch("Move point", D.set_key_cmds(ctl.project, p, ctl.camera_id, ctl.frame, pv["xy"], "Move point"))
+            ctl.point_placed(p)
         elif kind == "rotate":
             ctl.set_settings([p], angle=pv["angle"])
         elif kind.startswith("pattern"):

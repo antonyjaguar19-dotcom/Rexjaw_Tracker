@@ -122,6 +122,34 @@ def test_curve_editor_entries(tmp_path):
         g.view.grab()                                                   # paints the values
         pw.frame_grid()
         assert g.view.x0 < cam.first_frame and g.view.x1 > cam.last_frame
+        # Patch CVs, Edit Curve Keys, raw / filtered curves, sync
+        for aid in ("ce.patch", "ce.edit_keys", "ce.rotpos_raw", "ce.rotpos_filtered", "ce.sync", "ce.zoom_calc",
+                    "ce.zoom_classic", "ce.zoom_consistent", "ob.copy_ref"):
+            assert w.reg[aid].isEnabled(), aid
+        ref = ChannelRef(cam.id, "ty")
+        g.view.set_channels([ref])
+        f2 = int(cam.curves["ty"].frames[2])
+        g.view.selected = {ref: {f2}}
+        g.edit_keys({ref: {f2: 123.0}})
+        assert cam.curves["ty"].evaluate(float(f2)) == 123.0
+        g.view.set_channels([ref])
+        g.view.selected = {ref: {f2}}
+        g.patch_cvs()
+        assert abs(cam.curves["ty"].evaluate(float(f2)) - 123.0) > 1.0
+        cam.curves["raw:tx"] = cam.curves["tx"].copy()
+        g.tree.rebuild()
+        w.reg["ce.rotpos_raw"].trigger()
+        assert not g.tree.show_raw
+        w.reg["ce.sync"].trigger()
+        assert g.tree.follow.isChecked() == w.reg["ce.sync"].isChecked()
+        # Create Dynamic Distortion Keys: a focal-driven table baked into per-frame keys
+        w.set_active_camera(cam.id)
+        lens = p.find(cam.lens_id)
+        k = next(iter(lens.distortion))
+        lens.dynamic = {k: {"by": "focal", "focal": [20.0, 30.0], "values": [-0.1, 0.0]}}
+        assert w.reg["ce.dyn_keys"].isEnabled()
+        pw.dynamic_keys()
+        assert f"dist:{k}" in lens.curves and len(lens.curves[f"dist:{k}"]) > 1
     finally:
         w.session.undo_stack.set_clean()
         w.close()
@@ -150,3 +178,41 @@ def test_make_position_curves_consistent(which):
         assert np.allclose(node.curves[c].values, truth[c].values, atol=1e-3), c
     for c in ("rx", "ry", "rz"):
         assert np.array_equal(node.curves[c].values, truth[c].values)
+
+
+def test_patch_cvs_and_edit_keys():
+    import numpy as np
+
+    from rexjaw.core.curves import keys as K
+    from rexjaw.core.curves.channels import ChannelData
+
+    f = np.arange(10)
+    v = (f.astype(float) - 4) ** 2
+    d = ChannelData(f, v.copy())
+    d.values[4] = 50.0                                       # a spike
+    out = K.patch(d, {4})
+    assert abs(out.values[4] - 0.0) < 1e-9                   # the parabola through its neighbours
+    assert np.allclose(np.delete(out.values, 4), np.delete(v, 4))
+    out = K.patch(d, {0})                                    # an end key: held at the nearest
+    assert out.values[0] == d.values[1]
+    e = K.set_key_values(d, {2: 7.0, 99: 1.0})
+    assert e.values[2] == 7.0 and len(e) == len(d)
+
+
+def test_frame_to_reference_camera():
+    from rexjaw.core import browser_edit as BE
+    from tests.tde_fake import shot
+
+    s = shot(object_group=False, mesh=False)
+    p = s.project
+    cam = p.cameras[0]
+    f = cam.first_frame + 2
+    cmds, new = BE.frame_to_reference(p, cam.id, f, "C:/plates/x.0003.exr")
+    s.batch("ref", cmds)
+    assert new.kind == "reference" and new.first_frame == new.last_frame == 1
+    assert new.footage.endswith("x.0003.exr")
+    pt = next(q for q in p.points() if cam.id in q.tracks and q.tracks[cam.id].at(f) is not None)
+    assert pt.tracks[new.id].at(1) == pt.tracks[cam.id].at(f)
+    for ch, c in cam.curves.items():
+        if len(c):
+            assert abs(new.curves[ch].evaluate(1.0) - c.evaluate(float(f))) < 1e-9

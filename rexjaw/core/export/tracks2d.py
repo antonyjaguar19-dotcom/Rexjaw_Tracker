@@ -194,3 +194,56 @@ register_format(ExportFormat(
 register_format(ExportFormat(
     "tracks3de", "2D Tracks, matchmove text layout", ".txt", "", write_tracks3de,
     "All points in one file: count, then name / colour / frame count / frame x y."))
+
+
+# ------------------------------------------------------- Nuke Tracker4
+
+_TRACKER4_COLUMNS = (
+    (5, 1, 20, "enable", "e"), (3, 1, 75, "name", "name"), (2, 1, 58, "track_x", "track_x"),
+    (2, 1, 58, "track_y", "track_y"), (2, 1, 63, "offset_x", "offset_x"), (2, 1, 63, "offset_y", "offset_y"),
+    (4, 1, 27, "T", "T"), (4, 1, 27, "R", "R"), (4, 1, 27, "S", "S"), (2, 0, 45, "error", "error"),
+    (1, 1, 0, "error_min", "error_min"), (1, 1, 0, "error_max", "error_max"),
+    (1, 1, 0, "pattern_x", "pattern_x"), (1, 1, 0, "pattern_y", "pattern_y"),
+    (1, 1, 0, "pattern_r", "pattern_r"), (1, 1, 0, "pattern_t", "pattern_t"),
+    (1, 1, 0, "search_x", "search_x"), (1, 1, 0, "search_y", "search_y"),
+    (1, 1, 0, "search_r", "search_r"), (1, 1, 0, "search_t", "search_t"),
+    (2, 1, 0, "key_track", "key_track"), (2, 1, 0, "key_search_x", "key_search_x"),
+    (2, 1, 0, "key_search_y", "key_search_y"), (2, 1, 0, "key_search_r", "key_search_r"),
+    (2, 1, 0, "key_search_t", "key_search_t"), (2, 1, 0, "key_track_x", "key_track_x"),
+    (2, 1, 0, "key_track_y", "key_track_y"), (2, 1, 0, "key_track_r", "key_track_r"),
+    (2, 1, 0, "key_track_t", "key_track_t"), (2, 1, 0, "key_centre_offset_x", "key_centre_offset_x"),
+    (2, 1, 0, "key_centre_offset_y", "key_centre_offset_y"))
+
+
+def _nk_curve(rows, k: int) -> str:
+    return "{curve " + " ".join(f"x{fr} {num(r[k])}" for fr, *r in rows) + "}"
+
+
+def write_tracks_nuke(snap: Snapshot, path: Path) -> ExportResult:
+    """Every tracked point of the camera as one track of a Nuke Tracker4 node
+    (pixels bottom-left, as Nuke). The table layout was checked by reading the
+    file back in Nuke 15."""
+    cam, pts = _rows(snap)
+    if not pts:
+        return ExportResult([], ["no tracked points to export"])
+    cols = "\n".join("{ %d %d %d %s %s 1 } " % c for c in _TRACKER4_COLUMNS)
+    rows = []
+    for p, r in pts:
+        name = (p.name or p.id).replace('"', "'")
+        xy = [(fr, x, y) for fr, x, y, _k in r]
+        rows.append("{ {curve K x1 1} \"%s\" %s %s {curve K x1 0} {curve K x1 0} 1 0 0 {curve x1 0} 1 0 "
+                    "-32 -32 32 32 -22 -22 22 22 %s }" % (name, _nk_curve(xy, 0), _nk_curve(xy, 1),
+                                                          " ".join(["{}"] * 11)))
+    first, last = int(snap.out_frames[0]), int(snap.out_frames[-1])
+    text = ["#! nuke", "version 12.2 v5", "Root {", " inputs 0", f" first_frame {first}", f" last_frame {last}",
+            f" format \"{cam.width} {cam.height} 0 0 {cam.width} {cam.height} {num(cam.pixel_aspect)} rexjaw_plate\"",
+            "}", "Tracker4 {", " inputs 0",
+            " tracks { { 1 31 %d } \n{ %s\n} \n{ \n%s\n} \n}" % (len(rows), cols, "\n".join(rows)),
+            f" name {re.sub(r'[^A-Za-z0-9_]', '_', cam.name) or 'Camera'}_tracks", "}"]
+    path.write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
+    return ExportResult([str(path)], [f"{len(rows)} track(s) in one Tracker4 node"])
+
+
+register_format(ExportFormat(
+    "tracks_nuke", "2D Tracks, Nuke Tracker4 node", ".nk", "", write_tracks_nuke,
+    "All tracked points as the tracks of one Tracker4 node (bottom-left pixels)."))

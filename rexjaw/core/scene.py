@@ -499,6 +499,7 @@ class Mesh(Node):
         AttrSpec("rotate", "Rotate", "vec3", "deg", "Transform", decimals=3),
         AttrSpec("scale", "Scale", "vec3", group="Transform", decimals=4),
         AttrSpec("group_id", "Attached to group", "ref", group="Transform", ref_kind="group"),
+        AttrSpec("survey", "Contains Survey Data", "bool", group="Mesh"),
     )
 
     source: str = "primitive:cube"
@@ -508,8 +509,12 @@ class Mesh(Node):
     rotate: tuple[float, float, float] = (0.0, 0.0, 0.0)
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
     group_id: str = ""
+    survey: bool = False        # "contains survey data": its vertices are measured, it is not moved
     params: dict[str, float] = field(default_factory=dict)        # primitive size etc.
     lineup: list[dict[str, Any]] = field(default_factory=list)    # lineup points on the mesh
+    # vertices kept in the project (source "inline:"): {"v": [[x, y, z]...], "t": [[a, b, c]...],
+    # "e": [[a, b]...]} - models made or baked by the 3D model tools
+    geometry: dict[str, Any] = field(default_factory=dict)
 
 
 NODE_TYPES: dict[str, type[Node]] = {
@@ -666,7 +671,8 @@ class Project(Node):
         d["groups"] = [group_dict(g) for g in self.groups]
         d["constraints"] = [nd(c) | {"point_ids": list(c.point_ids), "extra": dict(c.extra)}
                             for c in self.constraints]
-        d["meshes"] = [nd(m) | {"params": dict(m.params), "lineup": list(m.lineup)} for m in self.meshes]
+        d["meshes"] = [nd(m) | {"params": dict(m.params), "lineup": list(m.lineup)}
+                       | ({"geometry": copy.deepcopy(m.geometry)} if m.geometry else {}) for m in self.meshes]
         d["extra"] = dict(self.extra)
         return d
 
@@ -715,5 +721,6 @@ class Project(Node):
             ld_(m, d)
             m.params = {str(k): float(v) for k, v in d.get("params", {}).items()}
             m.lineup = list(d.get("lineup", []))
+            m.geometry = copy.deepcopy(dict(d.get("geometry", {})))
             proj.meshes.append(m)
         return proj

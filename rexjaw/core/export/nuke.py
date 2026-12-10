@@ -278,3 +278,26 @@ def _hash_pattern(cam: CameraExport, plate: str) -> str:
 register_format(ExportFormat(
     "nuke", "Nuke script (.nk)", ".nk", "", write_nk,
     "Camera, Read, LDPK lens-distortion node, STMap undistort/redistort, points as Axis nodes."))
+
+
+def write_ld_node(snap: Snapshot, path: Path) -> ExportResult:
+    """Export Nuke LD_3DE4 Lens Distortion Node: only the lens-distortion
+    plugin node of the first camera (undistort; switch its direction knob to
+    redistort), to paste into a script."""
+    notes: list[str] = []
+    profile = load_profile(getattr(snap.options, "ld_profile", ""))
+    c0 = snap.primary
+    fmt = f"{c0.width} {c0.height} 0 0 {c0.width} {c0.height} {num(c0.pixel_aspect)} rexjaw_plate"
+    nk = _Nk()
+    nk.out += ["#! nuke", "version 12.2 v5", f"# {HEADER_NOTE}"]
+    wrote = _lens_node(nk, c0, fmt, profile, notes, 0, 0)
+    if not wrote:
+        nk.out += [f"# {n}" for n in notes]      # nothing to paste: the file says why
+    nk.out = [" inputs 0" if line == " inputs 1" else line for line in nk.out]     # pasted on its own
+    path.write_text("\n".join(nk.out) + "\n", encoding="utf-8", newline="\n")
+    return ExportResult([str(path)], notes + ([f"{c0.name}: lens-distortion node"] if wrote else []))
+
+
+register_format(ExportFormat(
+    "nuke_ld", "Nuke lens-distortion node", ".nk", "", write_ld_node,
+    "The LDPK plugin node of the camera's lens (undistort), nothing else."))

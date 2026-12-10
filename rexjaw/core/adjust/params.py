@@ -128,12 +128,37 @@ def list_parameters(project: Project, camera_ids: Iterable[str] | None = None) -
         out.append(ParamDef(f"{c.id}:rs_readout", c.id, "rs_readout", f"{c.name} rolling-shutter readout",
                             "frame", c.rs_readout, 0.0, 1.0,
                             note="" if c.rolling_shutter else "turns rolling shutter on when applied"))
+    out += _script_parameters(project)
+    return out
+
+
+def _script_parameters(project: Project) -> list[ParamDef]:
+    """The Adjustment menu's script parameters (script_params)."""
+    from rexjaw.core.adjust import script_params as S
+
+    out: list[ParamDef] = []
+    for key in S.keys(project):
+        node_id, fld = split_key(key)
+        node = project.try_find(node_id)
+        if node is None:
+            continue
+        try:
+            v = S.get_value(project, node, fld)
+        except (KeyError, ValueError, IndexError):
+            continue
+        lab, unit = S.label(project, node, fld)
+        lo, hi = S.default_range(fld, v)
+        out.append(ParamDef(key, node_id, fld, lab, unit, v, lo, hi))
     return out
 
 
 def get_value(project: Project, key: str) -> float:
+    from rexjaw.core.adjust import script_params as S
+
     node_id, fld = split_key(key)
     node = project.find(node_id)
+    if S.is_script(fld):
+        return S.get_value(project, node, fld)
     if fld == "focal_mm":
         return float(node.focal_mm)
     if fld.startswith("dist:"):
@@ -157,9 +182,17 @@ def value_commands(project: Project, values: Mapping[str, float]) -> list[Comman
     for key, v in values.items():
         node_id, fld = split_key(key)
         by_node.setdefault(node_id, {})[fld] = float(v)
+    from rexjaw.core.adjust import script_params as S
+
     cmds: list[Command] = []
     for node_id, f in by_node.items():
         node = project.find(node_id)
+        script = {k: v for k, v in f.items() if S.is_script(k)}
+        if script:
+            cmds += S.commands(project, node, script)
+            f = {k: v for k, v in f.items() if k not in script}
+            if not f:
+                continue
         if isinstance(node, Lens):
             if "focal_mm" in f:
                 cmds.append(SetAttr(node_id, "focal_mm", f["focal_mm"]))

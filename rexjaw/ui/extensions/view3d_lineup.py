@@ -109,6 +109,9 @@ class PlateOverlay:
         self.gl_failed = False
         self.mesh_filter = None        # fn(mesh) -> bool: which models are drawn (None: all)
         self.horizon_hook = None       # fn() -> bool: draw the horizon outside the Lineup environment
+        self.cameras_hook = None       # fn() -> bool: the Lineup window's Show Cameras
+        self.mblur_hook = None         # fn() -> bool: Render Motion Blur of the plate window shown
+        self.rs_hook = None            # fn() -> bool: Show Rolling Shutter/Time Shift of the window shown
         self.flicker_timer = QTimer(window)
         self.flicker_timer.timeout.connect(self.vp.update)
         self.ctx.changed.connect(self._settings_changed)
@@ -187,7 +190,9 @@ class PlateOverlay:
             drew_gl = False
             if mode in ("shaded", "transparent", "projected") or s.compare == "difference":
                 drew_gl = self._draw_gl(p, xf, view, mode, clip)
-            if mode == "wireframe" or not drew_gl:
+            if self.mblur_hook is not None and self.mblur_hook():
+                self._draw_blur(p, xf, cam, frame)
+            elif mode == "wireframe" or not drew_gl:
                 self._draw_wire(p, xf, view)
             elif mode != "projected" and s.compare != "difference":
                 self._draw_wire(p, xf, view, alpha=0.5)
@@ -205,7 +210,9 @@ class PlateOverlay:
             self._draw_ref_lines(p, xf, view)
         if s.frame_lines and lineup_env:
             self._draw_frame(p, xf, view, cam)
-        if s.show_frustums:
+        if self.rs_hook is not None and self.rs_hook():
+            self._draw_rs(p, xf, cam, frame)
+        if s.show_frustums or (self.cameras_hook is not None and self.cameras_hook()):
             self._draw_cones(p, xf, view, cam)
         self._draw_lineup(p, xf, view, cam, frame)
         if s.compare != "off" and mode != "off":
@@ -281,6 +288,47 @@ class PlateOverlay:
         for seg, rgba, wd in layers:
             p.setPen(QPen(QColor.fromRgbF(*rgba), wd))
             p.drawLines(_qlines(seg))
+
+    RS_GAIN = 1.0
+
+    def rs_shift(self, cam, frame):
+        """(mid-frame pixels, rolling-shutter pixels) of the calculated points:
+        where each is at the middle of the frame and where the rolling shutter
+        puts it (the row it lands on is exposed earlier or later)."""
+        pts, X = xform.solved_points_world(self.ctx.project, frame)
+        if not len(X):
+            return np.zeros((0, 2)), np.zeros((0, 2))
+        w, h = self.ctx.plate_size(cam)
+        mid, ok = xform.camera_view(self.ctx.project, cam, frame, w, h).project(X)
+        rs, ok2 = xform.rolling_shutter_project(self.ctx.project, cam, frame, X, w, h)
+        k = ok & ok2 & np.isfinite(mid).all(1) & np.isfinite(rs).all(1)
+        return mid[k], rs[k]
+
+    def _draw_rs(self, p, xf, cam, frame) -> None:
+        mid, rs = self.rs_shift(cam, frame)
+        if not len(mid):
+            return
+        a, b = self.to_widget(mid, xf), self.to_widget(mid + (rs - mid) * self.RS_GAIN, xf)
+        p.save()
+        p.setPen(QPen(QColor(90, 220, 255), 1.5))
+        p.drawLines(_qlines(np.stack([a, b], 1)))
+        p.restore()
+
+    MBLUR_SAMPLES = 7
+    MBLUR_SHUTTER = 0.5                # of a frame, centred on it
+
+    def blur_views(self, cam, frame) -> list:
+        """Camera views at the sub-frame times the shutter is open."""
+        offs = np.linspace(-0.5, 0.5, self.MBLUR_SAMPLES) * self.MBLUR_SHUTTER
+        views = [self.ctx.camera_view(cam, float(frame) + float(o)) for o in offs]
+        return [v for v in views if v is not None]
+
+    def _draw_blur(self, p, xf, cam, frame) -> None:
+        """Render Motion Blur: the wireframe at the sub-frame camera poses,
+        each faint, so moving edges smear the way the plate does."""
+        views = self.blur_views(cam, frame)
+        for v in views:
+            self._draw_wire(p, xf, v, alpha=min(1.0, 2.0 / max(1, len(views))))
 
     def _wire_gl(self, p, xf, layers) -> bool:
         """All wire segments in one GL draw per mesh (QPainter needs a Python

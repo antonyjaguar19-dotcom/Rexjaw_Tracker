@@ -118,6 +118,7 @@ class TrackRun:
     cancelled: bool = False
     masks: MaskSet | None = None
     threads: int = 0
+    neighbors: bool = False       # predict each point from the motion of the others tracked with it
 
     # ----------------------------------------------------------- planning
 
@@ -244,6 +245,8 @@ class TrackRun:
                     continue
                 j.tracker.start(f, view, *j.xy)
                 running.append(j)
+            if stepping and self.neighbors:
+                _neighbor_steps(stepping)
             if stepping:
                 list(pool.map(lambda j: j.tracker.step(f, view), stepping))
                 done[0] += len(stepping)
@@ -348,6 +351,19 @@ def _blend(sf: dict[int, Step], sb: dict[int, Step], keys: list[int]) -> dict[in
             elif pick:
                 out[f] = pick[0]
     return out
+
+
+def _neighbor_steps(jobs) -> None:
+    """Give each tracker the median last motion of the other points (those that
+    moved on their last frame), or None when there are none."""
+    steps = {}
+    for j in jobs:
+        h = j.tracker.hist
+        if len(h) >= 2 and j.tracker.steps and j.tracker.steps[-1].quality > 0:
+            steps[j.point_id] = h[-1] - h[-2]
+    for j in jobs:
+        others = [v for pid, v in steps.items() if pid != j.point_id]
+        j.tracker.neighbor_step = np.median(np.array(others), 0) if others else None
 
 
 def run_tracking(session, source, camera_id: str, point_ids, direction: str, frame: int, first: int,

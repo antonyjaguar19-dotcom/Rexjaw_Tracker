@@ -321,3 +321,17 @@ def test_image_controls_change_the_tracking_image_not_the_plate():
     inv = FrameView(rgba).crop(0, 0, 4, 4, ImageRecipe("controls", "red", invert=True))
     assert np.allclose(inv, 0.5, atol=1e-3)
     assert np.array_equal(rgba, before)
+
+
+def test_extrapolate_using_neighboring_points(shot):
+    """Extrapolate Tracking Position: Using Neighboring Points still tracks the
+    shot to the gate, predicting each point from the motion of the others."""
+    s, cam, ids = _scene(shot.frames, shot.truth[:, 0])
+    run = TrackRun.prepare(s.project, cam.id, ids, "forward", 1001, 1001, 1001 + len(shot.frames) - 1)
+    run.neighbors = True
+    run.execute(ArraySource(shot.frames))
+    s.batch(run.label, run.commands(s.project))
+    errs = _errors(s, cam, ids, shot.truth, 1001)
+    assert all(len(e) == len(shot.frames) for e in errs)
+    assert max(float(np.max(e)) for e in errs) < GATE_PX
+    assert any(j.tracker.neighbor_step is not None for js in run.jobs.values() for j in js)

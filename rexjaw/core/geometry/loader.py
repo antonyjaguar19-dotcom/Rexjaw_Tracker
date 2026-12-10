@@ -103,14 +103,51 @@ def load_file(path) -> MeshData:
     return m
 
 
+def is_sequence(src: str) -> bool:
+    """A file sequence: '#' stands for the frame number's digits (OBJ Sequence)."""
+    return "#" in src.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def sequence_file(src: str, frame: float, params=None) -> str:
+    """The file of a sequence for a frame (the nearest file that exists when
+    the frame is outside it); `params["seq_offset"]` shifts the numbering."""
+    if not is_sequence(src):
+        return src
+    import os
+    import re
+
+    head, tail = src.replace("\\", "/").rsplit("/", 1) if "/" in src.replace("\\", "/") else ("", src)
+    m = re.search(r"#+", tail)
+    pad = len(m.group(0))
+    n = int(round(frame)) + int((params or {}).get("seq_offset", 0))
+
+    def name(k):
+        return (head + "/" if head else "") + tail[:m.start()] + str(k).zfill(pad) + tail[m.end():]
+    if os.path.exists(name(n)):
+        return name(n)
+    rx = re.compile(re.escape(tail[:m.start()]) + r"(\d+)" + re.escape(tail[m.end():]) + "$")
+    try:
+        have = sorted(int(mm.group(1)) for f in os.listdir(head or ".") if (mm := rx.match(f)))
+    except OSError:
+        have = []
+    if not have:
+        return name(n)
+    return name(min(have, key=lambda k: abs(k - n)))
+
+
 def mesh_data(project, mesh, frame: float = 0.0) -> MeshData:
     src = mesh.source or ""
     if src.startswith("primitive:"):
         return make_primitive(src.split(":", 1)[1], mesh.params)
     if src.startswith("points:"):
         from rexjaw.core.geometry.build import points_mesh
-        return points_mesh(project, src, frame)
-    m = load_file(src)
+        return points_mesh(project, src, frame, (mesh.geometry or {}).get("removed"))
+    if src.startswith("inline:"):
+        return inline_data(mesh)
+    if src.startswith("geo:"):
+        from rexjaw.core.geometry.geo import geo_mesh
+        return geo_mesh(project, mesh, frame)
+    m = load_file(sequence_file(src, frame, mesh.params))
     s = float(mesh.params.get("unit_scale", 1.0))
     if s != 1.0:
         # one scaled copy per file version: a lidar scan keeps its picking tables (heavy.py)
@@ -124,6 +161,31 @@ def mesh_data(project, mesh, frame: float = 0.0) -> MeshData:
             weakref.finalize(m, _scaled.pop, key, None)
         m = hit
     return m
+
+
+_inline: dict[int, tuple[dict, MeshData]] = {}
+
+
+def inline_data(mesh) -> MeshData:
+    """MeshData of a model whose vertices are kept in the project (Mesh.geometry)."""
+    g = mesh.geometry or {}
+    hit = _inline.get(id(g))
+    if hit is not None and hit[0] is g:
+        return hit[1]
+    v = np.asarray(g.get("v", []), np.float64).reshape(-1, 3)
+    t = np.asarray(g.get("t", []), np.int64).reshape(-1, 3)
+    e = np.asarray(g.get("e", []), np.int64).reshape(-1, 2)
+    m = MeshData(v, t, e, mesh.name)
+    if len(_inline) > 256:
+        _inline.clear()
+    _inline[id(g)] = (g, m)
+    return m
+
+
+def geometry_of(data: MeshData) -> dict:
+    """Mesh.geometry for MeshData (the inverse of inline_data)."""
+    return {"v": np.asarray(data.vertices, float).round(9).tolist(),
+            "t": np.asarray(data.tris, int).tolist(), "e": np.asarray(data.edges, int).tolist()}
 
 
 def try_mesh_data(project, mesh, frame: float = 0.0) -> MeshData | None:

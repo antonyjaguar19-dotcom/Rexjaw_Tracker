@@ -45,6 +45,7 @@ class LineupOptions(MTOptions):
     models: str = "all"                # View > Show 3D Models: none | current | all
     geo: str = "all"                   # View > Show Geo
     cameras: bool = False
+    mblur: bool = False                # View > Render Motion Blur (the models over the plate)
     edit_mode: str = "regular"         # Edit > Edit Mode
     rotate: str = "target"             # Options > Rotate Camera: target (around the selected point) | nodal
     translate: str = "keep"            # Options > Translate Camera
@@ -70,6 +71,9 @@ class LineupWindow(ControlWindow):
         mt.windows[ENV] = self
         if self.overlay is not None:
             self.overlay.mesh_filter = self._mesh_shown
+            self.overlay.rs_hook = lambda: bool(getattr(getattr(self.mt.active, "o", None), "rshutter", False))
+            self.overlay.mblur_hook = lambda: bool(getattr(getattr(self.mt.active, "o", None), "mblur", False))
+            self.overlay.cameras_hook = lambda: (getattr(window, "environment", "") == ENV and self.o.cameras)
         if self.ctx is not None:
             self.ctx.changed.connect(self._from_context)
         self._apply_nav()
@@ -125,13 +129,13 @@ class LineupWindow(ControlWindow):
         self._add("lu.center_models", "Center Camera On 3D Models", self.center_models)
         self._add("lu.remove_all_poses", "Remove All Stored 3D Poses", self.remove_all_poses)
         self._add("lu.remove_pose", "Remove Pose", self.remove_pose)
-        self._add("lu.project_multi", "Project Points on 3D Models using multiple Frames")
+        self._add("lu.project_multi", "Project Points on 3D Models using multiple Frames", self.project_multi)
         self._choice("lu.mode.", "edit_mode", [(k, t) for k, t, _kind in EDIT_MODES], self._apply_edit_mode)
-        self._add("lu.objectpg_z", "Object PGroup Z Distance Tool...", **s)
+        self._add("lu.objectpg_z", "Object PGroup Z Distance Tool...", self.object_z_distance, **s)
         self._add("lu.remove_calc_status", "Remove Point Calc Status", self.remove_calc_status, **s)
         self._add("lu.rotomation", "Rotomation Editor...", **s)
-        self._add("lu.toggle_survey", "Toggle 3D Model Survey Mode...", **s)
-        self._add("lu.trans_poses", "Transform 3D Camera/Object Move to Poses...", **s)
+        self._add("lu.toggle_survey", "Toggle 3D Model Survey Mode...", self.toggle_survey, **s)
+        self._add("lu.trans_poses", "Transform 3D Camera/Object Move to Poses...", self.move_to_poses, **s)
         # View
         self._toggle("lu.show_fov", "Show FOV", "show_fov")
         self._toggle("lu.show_fov_mask", "Show FOV Crop Mask", "show_fov_mask")
@@ -141,19 +145,19 @@ class LineupWindow(ControlWindow):
                                                    ("current", "Of Current Pointgroup"),
                                                    ("selected", "Selected Points Only")))
         self._toggle("lu.motion_vectors", "Show Motion Vectors", "motion_vectors")
-        self._add("lu.rshutter", "Show Rolling Shutter/Time Shift", checkable=True)
+        self._toggle("lu.rshutter", "Show Rolling Shutter/Time Shift", "rshutter", self._models_changed)
         self._choice("lu.p3d.", "points3d", (("none", "Not At All"), ("undistorted", "Without Distortion"),
                                              ("distorted", "With Distortion")))
         self._toggle("lu.p3d_perspective", "Show 3D Points Perspectively", "perspective3d")
         self._toggle("lu.p3d_tracked_only", "Show Tracked 3D Points Only", "tracked3d_only")
         self._choice("lu.models.", "models", (("none", "None"), ("current", "Current Point Group Only"),
                                               ("all", "All")), self._models_changed)
-        self._choice("lu.geo.", "geo", (("none", "None", False), ("current", "Current Point Group Only", False),
-                                        ("all", "All", False)))
-        self._add("lu.cameras", "Show Cameras", checkable=True)
+        self._choice("lu.geo.", "geo", (("none", "None"), ("current", "Current Point Group Only"), ("all", "All")),
+                     self._models_changed)
+        self._toggle("lu.cameras", "Show Cameras", "cameras", self._models_changed)
         hz = self._add("lu.horizon", "Show Horizon Line", lambda: self._set_ctx(horizon=hz.isChecked()), checkable=True)
         hz.setChecked(bool(self.ctx is None or self.ctx.settings.horizon))
-        self._add("lu.mblur", "Render Motion Blur", checkable=True)
+        self._toggle("lu.mblur", "Render Motion Blur", "mblur", self._models_changed)
         self._add("lu.remove_rshutter", "Remove Rolling Shutter", checkable=True)
         # Options
         self._choice("lu.rot.", "rotate", (("target", "Around Target Point"), ("nodal", "Nodal")), self._apply_nav)
@@ -176,8 +180,11 @@ class LineupWindow(ControlWindow):
             "models", "all" if self.reg.actions["lu.models_toggle"].isChecked() else "none", self._models_changed),
             checkable=True)
         m.setChecked(self.o.models != "none")
-        self._add("lu.geo_toggle", "Geo", checkable=True)
-        self._add("lu.mblur_toggle", "Motion Blur", checkable=True)
+        g = self._add("lu.geo_toggle", "Geo", lambda: self._set(
+            "geo", "all" if self.reg.actions["lu.geo_toggle"].isChecked() else "none", self._models_changed),
+            checkable=True)
+        g.setChecked(self.o.geo != "none")
+        self._toggle("lu.mblur_toggle", "Motion Blur", "mblur", self._models_changed)
         self._toggle("lu.full_frame", "Full Frame", "full_frame", self.mt._full_frame_changed)
 
     def _sync_checks(self) -> None:
@@ -186,6 +193,9 @@ class LineupWindow(ControlWindow):
         m = a.get("lu.models_toggle")
         if m is not None and m.isChecked() != (self.o.models != "none"):
             m.setChecked(self.o.models != "none")
+        g = a.get("lu.geo_toggle")
+        if g is not None and g.isChecked() != (self.o.geo != "none"):
+            g.setChecked(self.o.geo != "none")
         ff = a.get("lu.full_frame")
         if ff is not None and ff.isChecked() != self.o.full_frame:
             ff.setChecked(self.o.full_frame)
@@ -262,9 +272,11 @@ class LineupWindow(ControlWindow):
         self._from_context()
 
     def _mesh_shown(self, mesh) -> bool:
-        """Show 3D Models of the plate window shown (Lineup, Overview)."""
+        """Show 3D Models / Show Geo of the plate window shown (Lineup, Overview)."""
+        from rexjaw.core.geometry.geo import is_geo
+
         win = self.mt.active
-        models = getattr(getattr(win, "o", None), "models", None)
+        models = getattr(getattr(win, "o", None), "geo" if is_geo(mesh) else "models", None)
         if models is None or models == "all":
             return True
         if models == "none":
@@ -345,6 +357,82 @@ class LineupWindow(ControlWindow):
             self.message("Remove Point Calc Status: select calculated points first.")
             return
         self.w.session.batch("Remove point calc status", [SetResult(p.id, "solved", False) for p in pts])
+
+    def project_multi(self, survey: bool = True) -> int:
+        """Project Points on 3D Models using multiple Frames: the hits of each
+        point's camera ray on every tracked frame, averaged."""
+        from rexjaw.core.geometry import point_project
+
+        models = self.models
+        cam = self.camera()
+        if models is None or cam is None or not xform.has_motion(cam):
+            self.message("Project Points (multiple frames): calc the camera first.")
+            return 0
+        ids, meshes = models.targets()
+        if not ids or not meshes:
+            self.message("Project Points (multiple frames): needs tracked points and a 3D model.")
+            return 0
+        cmds, missed = point_project.project_multi_commands(self.project, cam, meshes, ids, survey,
+                                                            *self.ctx.plate_size(cam))
+        n = len(ids) - len(missed)
+        if cmds:
+            self.w.session.batch("Project points on 3D models (multiple frames)", cmds)
+        self.message(f"Projected {n} of {len(ids)} points over their tracked frames"
+                     + (f"; {len(missed)} never hit a model." if missed else "."))
+        return n
+
+    def object_z_distance(self, distance: float | None = None) -> bool:
+        """Object PGroup Z Distance Tool: set how far the current object point
+        group is from the camera at this frame. The group is scaled about the
+        camera, so it looks the same through it on every frame."""
+        g, cam = self.mt.ctl.target_group(), self.camera()
+        if g is None or g.kind != "object" or cam is None or not xform.has_motion(cam):
+            self.message("Object PGroup Z Distance: make an object point group current, and calc the camera.")
+            return False
+        f = self.mt.ctl.frame()
+        z = LP.object_z_distance(self.project, cam, g, f)
+        if distance is None:
+            vals = self.mt._form("Object PGroup Z Distance",
+                                 [("z", "Z Distance", "float", round(z, 4), (1e-4, 1e9))])
+            if vals is None:
+                return False
+            distance = float(vals["z"])
+        if z <= 1e-9 or distance <= 0:
+            self.message("Object PGroup Z Distance: the group must be in front of the camera.")
+            return False
+        cmds = LP.object_z_scale_commands(self.project, cam, g, distance / z)
+        if cmds:
+            self.w.session.batch("Object point group z distance", cmds)
+        return bool(cmds)
+
+    def toggle_survey(self) -> int:
+        from rexjaw.core.geometry.model_tools import toggle_survey_cmds
+
+        meshes = self.ctx.selected_meshes() if self.ctx is not None else []
+        if not meshes:
+            self.message("Toggle 3D Model Survey Mode: select 3D models first.")
+            return 0
+        self.w.session.batch("Toggle 3D model survey mode", toggle_survey_cmds(self.project, meshes))
+        on = sum(1 for m in meshes if m.survey)
+        self.message(f"{on} of {len(meshes)} model(s) now contain survey data")
+        return len(meshes)
+
+    def move_to_poses(self) -> int:
+        """Transform 3D Camera/Object Move to Poses: the current camera's and
+        every object point group's pose at this frame are stored (Recall Pose
+        puts them back)."""
+        cam, nav = self.camera(), self.nav
+        if cam is None or nav is None:
+            return 0
+        f = nav.frame()
+        nav.poses[cam.id] = T.camera_to_world(cam, f)
+        n = 1
+        for g in self.project.groups:
+            if g.kind == "object":
+                nav.poses[g.id] = T.group_to_world(self.project, g, f)
+                n += 1
+        self.message(f"Stored {n} pose{'s' if n != 1 else ''} (frame {f})")
+        return n
 
     def match_all(self, ask: bool = True) -> int:
         """Match Frame on every frame of the camera that has surveyed points

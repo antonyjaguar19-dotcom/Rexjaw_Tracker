@@ -175,7 +175,7 @@ LAYOUT_3DE: dict[str, tuple] = {
                             ("Survey Source", "survey_source"))),
     ),
     "mesh": (
-        ("3D Model", (("Identifier", "name"), ("Model Contains Survey Data", None, _C),
+        ("3D Model", (("Identifier", "name"), ("Model Contains Survey Data", "survey"),
                       ("Is Reference Only", None, _C), ("Inherit Positions From Regular Points", None, _C),
                       ("Performance Rendering", None, _C), ("Rendering Quality", None),
                       ("Proxy Geometry", None, _M), ("Import...", "source"))),

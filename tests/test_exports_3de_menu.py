@@ -174,3 +174,27 @@ def test_overscan_bounding_box(monkeypatch):
     finally:
         w.session.undo_stack.set_clean()
         w.close()
+
+
+def test_nuke_tracker4_and_ld_node(tmp_path):
+    import re
+
+    s = shot(object_group=False, mesh=False, distortion=True)
+    p = s.project
+    cam = p.cameras[0]
+    export_scene(p, "tracks_nuke", tmp_path / "t.nk", ExportOptions())
+    text = (tmp_path / "t.nk").read_text()
+    pts = [q for q in p.points() if cam.id in q.tracks and q.tracks[cam.id].valid.any()]
+    assert f"{{ 1 31 {len(pts)} }}" in text and text.count("{curve K x1 1}") == len(pts)
+    q = pts[0]
+    t = q.tracks[cam.id]
+    f = int(t.frames[t.valid][1])
+    row = next(line for line in text.splitlines() if f'"{q.name}"' in line)
+    xs, ys = re.findall(r"\{curve (x[^}]*)\}", row)[:2]
+    vx = dict(zip(xs.split()[0::2], map(float, xs.split()[1::2])))
+    vy = dict(zip(ys.split()[0::2], map(float, ys.split()[1::2])))
+    assert abs(vx[f"x{f}"] - t.at(f)[0]) < 1e-3 and abs(vy[f"x{f}"] - (cam.height - t.at(f)[1])) < 1e-3
+    res = export_scene(p, "nuke_ld", tmp_path / "ld.nk", ExportOptions())
+    ld = (tmp_path / "ld.nk").read_text()
+    assert res.files and "LD_3DE4_Radial_Standard_Degree_4 {" in ld and " inputs 0" in ld
+    assert "Distortion_Degree_2 0.04" in ld

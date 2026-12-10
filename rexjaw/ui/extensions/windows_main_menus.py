@@ -26,7 +26,7 @@ EXPORT_PROJECT = (("3DS MAX...", None), ("After Effects...", None), ("Alembic...
 FILE_IMPORT = (("Import 2D Tracks...", "pipeline.import_tracks3de"), ("Import 3ality Metadata", None),
                ("Import Alembic...", "view3d.import_geometry"), ("Import Distortion from STMap Sequence...", None),
                ("Import Kuper...", None), ("Import Lens...", "lens.file_import"), ("Import Matrix...", None),
-               ("Import Multiple Reference Frames...", None), ("Import OBJ Sequence...", None),
+               ("Import Multiple Reference Frames...", "pipeline.import_ref_frames"), ("Import OBJ Sequence...", "view3d.import_obj_sequence"),
                ("Import Raw LIDAR Scan...", "view3d.import_geometry"),
                ("Import Survey Textfile...", "solve.import_survey"), ("Import USD...", None),
                ("Import Zeiss Extended Metadata...", None))
@@ -36,10 +36,10 @@ FILE_EXPORT = (("Export 2D Track Plain Ascii...", "pipeline.export.tracks"),
                ("Export Convergence Distance", None), ("Export Distortion as Flame Matchbox Node", None),
                ("Export Distortion to After Effects Mesh Warp...", None), ("Export Kuper...", None),
                ("Export Lens...", "lens.file_export"), ("Export Matrix...", None),
-               ("Export Multiple Tracks To Nuke...", None),
+               ("Export Multiple Tracks To Nuke...", "pipeline.export.tracks_nuke"),
                ("Export Nuke CornerPin2D Node Stereo Stabilizing", None),
                ("Export Nuke Grid Warp Rolling Shutter & Distortion...", None),
-               ("Export Nuke LD_3DE4 Lens Distortion Node", None), ("Export Survey Textfile...", "pipeline.export_survey"))
+               ("Export Nuke LD_3DE4 Lens Distortion Node", "pipeline.export.nuke_ld"), ("Export Survey Textfile...", "pipeline.export_survey"))
 ASCII = (("Export...", None), ("Import...", "file.open_3de"), ("Merge...", None))
 CALC_SCRIPTS = (("Calc LSF - Current Point Group...", None), ("Calc LSF - Single Frame Only", None),
                 ("Calc Lens Distortion Overscan Bounding Box", "dg.overscan_box"), ("Convert To Stereo", None),
@@ -47,13 +47,16 @@ CALC_SCRIPTS = (("Calc LSF - Current Point Group...", None), ("Calc LSF - Single
                 ("Scale Stereo Project Interocular", None), ("Triangulate Mocap Points From Sync'ed Cameras", None),
                 ("Triangulate Points", "solve.triangulate_points"))
 PLAYBACK_SCRIPTS = (("Export Fast Buffer Compression File...", None),
-                    ("Import Reference Camera Footage...", None))
-ADJUST_SCRIPTS = ("Adjust 2DLUT Samples...", "Adjust Camera Path...", "Adjust Curve Vertices...",
-                  "Adjust Distance Constraint...", "Adjust Focus Curve Scale & Offset...",
-                  "Adjust I/O Curve Scale & Offset...", "Adjust Multiple Survey Points...",
-                  "Adjust Near Nodal Camera Move...", "Adjust Piggyback Cameras Constraint...",
-                  "Adjust Plane Constraint...", "Adjust Secondary Stereo Zoom Offset...",
-                  "Adjust Zoom Curve Scale & Offset...")
+                    ("Import Reference Camera Footage...", "pipeline.import_ref_footage"))
+ADJUST_SCRIPTS = (("Adjust 2DLUT Samples...", None), ("Adjust Camera Path...", "adjust.script_path"),
+                  ("Adjust Curve Vertices...", "adjust.script_cvs"),
+                  ("Adjust Distance Constraint...", "adjust.script_distance"),
+                  ("Adjust Focus Curve Scale & Offset...", None), ("Adjust I/O Curve Scale & Offset...", None),
+                  ("Adjust Multiple Survey Points...", "adjust.script_points"),
+                  ("Adjust Near Nodal Camera Move...", None), ("Adjust Piggyback Cameras Constraint...", None),
+                  ("Adjust Plane Constraint...", "adjust.script_plane"),
+                  ("Adjust Secondary Stereo Zoom Offset...", None),
+                  ("Adjust Zoom Curve Scale & Offset...", "adjust.script_zoom"))
 
 
 @dataclass
@@ -74,6 +77,20 @@ class MainMenus(ControlWindow):
         window.reg.add("solve.triangulate_points", "Triangulate Points", self.triangulate,
                        "3D positions of the selected points (or all not calculated) from their tracks, "
                        "cameras held")
+        for aid, text, which in (
+                ("adjust.script_path", "Adjust Camera Path...", "path"),
+                ("adjust.script_cvs", "Adjust Curve Vertices...", "cvs"),
+                ("adjust.script_distance", "Adjust Distance Constraint...", "distance"),
+                ("adjust.script_points", "Adjust Multiple Survey Points...", "points"),
+                ("adjust.script_plane", "Adjust Plane Constraint...", "plane"),
+                ("adjust.script_zoom", "Adjust Zoom Curve Scale & Offset...", "zoom")):
+            window.reg.add(aid, text, lambda which=which: self.adjust_script(which),
+                           "Add parameters to the parameter adjustment window")
+        window.reg.add("pipeline.import_ref_frames", "Import Multiple Reference Frames...",
+                       lambda: self.import_reference(fill=False), "One reference camera per image")
+        window.reg.add("pipeline.import_ref_footage", "Import Reference Camera Footage...",
+                       lambda: self.import_reference(fill=True),
+                       "Images for the reference cameras that have none (new reference cameras for the rest)")
         window.reg.add("pipeline.import_tracks3de", "Import 2D Tracks...", self.import_tracks,
                        "2D tracks from the matchmove text layout into the current camera")
 
@@ -103,6 +120,26 @@ class MainMenus(ControlWindow):
                                                   if failed else "")
         self.w.statusBar().showMessage(msg, 6000)
         return done
+
+    def import_reference(self, paths=None, fill: bool = False) -> int:
+        from rexjaw.core import browser_edit as BE
+
+        w = self.w
+        p = w.session.project
+        if paths is None:
+            paths, _ = QFileDialog.getOpenFileNames(w, "Reference Frames", "",
+                                                    "Images (*.exr *.dpx *.tif *.tiff *.png *.jpg *.jpeg);;"
+                                                    "All files (*)")
+            if not paths:
+                return 0
+        cur = w.active_camera()
+        lens_id = cur.lens_id if cur is not None else (p.lenses[0].id if p.lenses else "")
+        empty = [c for c in p.cameras if c.kind == "reference" and not c.footage] if fill else []
+        cmds, made = BE.reference_cameras_cmds(p, paths, lens_id, cur, empty)
+        if cmds:
+            w.session.batch("Import reference frames", cmds)
+        w.statusBar().showMessage(f"{len(made)} reference camera(s)", 5000)
+        return len(made)
 
     def import_tracks(self, path: str | None = None) -> int:
         from rexjaw.core.export.tracks2d import tracks3de_commands
@@ -190,12 +227,53 @@ class MainMenus(ControlWindow):
         # ----- Adjustment: 3DE's scripts, RexJaw's adjustment window under them
         am = w.adjust_menu
         have = self._clear(am)
-        for t in ADJUST_SCRIPTS:
-            am.addAction(self._entry("main.adjust", t, None))
+        for t, src in ADJUST_SCRIPTS:
+            am.addAction(self._entry("main.adjust", t, src))
         if have:
             am.addSeparator()
             for a in have.values():
                 am.addAction(a)
+
+    def adjust_script(self, which: str, open_window: bool = True) -> int:
+        """The Adjustment menu's scripts: parameters of the selection (or the
+        current camera) added to the parameter adjustment window."""
+        from rexjaw.core.adjust import script_params as S
+
+        w = self.w
+        p = w.session.project
+        sel = [p.try_find(i) for i in w.browser.selected_ids()]
+        sel = [n for n in sel if n is not None]
+        cam = w.active_camera()
+        if which == "points":
+            keys = S.point_keys([n for n in sel if n.KIND == "point"])
+            why = "select survey points first"
+        elif which == "distance":
+            keys = S.distance_keys([n for n in sel if n.KIND == "constraint"])
+            why = "select distance constraints first"
+        elif which == "plane":
+            keys = S.plane_keys([n for n in sel if n.KIND == "constraint"])
+            why = "select plane constraints first"
+        elif which == "zoom":
+            keys = S.zoom_keys(cam) if cam is not None else []
+            why = "make a camera current first"
+        elif which == "path":
+            keys = S.path_keys(cam) if cam is not None else []
+            why = "make a camera current first"
+        else:
+            g = getattr(getattr(w, "panel_windows", None), "graph", None)
+            keys = S.cv_keys(g.view.selection()) if g is not None else []
+            why = "select curve keys in the Curve Editor first"
+        if not keys:
+            w.statusBar().showMessage(f"Adjustment: {why}.", 5000)
+            return 0
+        cmds = S.add_cmds(p, keys)
+        if cmds:
+            w.session.batch("Add adjustment parameters", cmds)
+        ext = getattr(w, "extensions", {}).get("adjust_window")
+        if open_window and ext and "open" in ext:
+            ext["open"]()
+        w.statusBar().showMessage(f"Adjustment: {len(keys)} parameter(s) in the adjustment window", 5000)
+        return len(keys)
 
     def _insert_scripts(self, menu: QMenu, prefix: str, items, after_orange: bool = False,
                         before_id: str = "") -> None:

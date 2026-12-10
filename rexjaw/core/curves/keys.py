@@ -254,3 +254,37 @@ def paste(d: ChannelData, clip: Clip, at_frame: int | None = None) -> ChannelDat
     return rebuild(d, np.concatenate([f, fr]), np.concatenate([v, clip.values]),
                    np.concatenate([va, np.ones(n, bool)]), np.concatenate([ke, np.full(n, d.is_track)]),
                    np.concatenate([t, tt]), np.vstack([s, ss]))
+
+
+def patch(d: ChannelData, sel) -> ChannelData:
+    """Patch CVs: the selected keys are replaced by a smooth curve through the
+    unselected keys around them (cubic over up to two keys on each side,
+    linear when there are fewer). Keys at the ends of the curve are held at
+    the nearest unselected value."""
+    m = _mask(d, sel)
+    keep = ~m & d.valid
+    if not m.any() or keep.sum() == 0:
+        return d.copy()
+    out = d.copy()
+    fk, vk = d.frames[keep].astype(float), d.values[keep]
+    for i in np.flatnonzero(m):
+        f = float(d.frames[i])
+        lo, hi = fk[fk < f], fk[fk > f]
+        if not len(lo) or not len(hi):
+            out.values[i] = vk[np.argmin(np.abs(fk - f))]
+            continue
+        pick = np.r_[np.flatnonzero(fk < f)[-2:], np.flatnonzero(fk > f)[:2]]
+        x, y = fk[pick], vk[pick]
+        deg = min(3, len(x) - 1)
+        out.values[i] = float(np.polyval(np.polyfit(x - f, y, deg), 0.0))
+    return out
+
+
+def set_key_values(d: ChannelData, values: dict[int, float]) -> ChannelData:
+    """Edit Curve Keys: the keys at the given frames set to the given values."""
+    out = d.copy()
+    for f, v in values.items():
+        k = np.flatnonzero(out.frames == int(f))
+        if len(k):
+            out.values[k[0]] = float(v)
+    return out

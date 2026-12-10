@@ -174,6 +174,8 @@ class TrackController(QObject):
             return None
         first, last = frames if frames is not None else self.frame_range()
         run = TrackRun.prepare(self.project, cam.id, ids, direction, self.frame, first, last)
+        mt = getattr(self.window, "manual_tracking", None)
+        run.neighbors = mt is not None and getattr(mt.o, "extrapolate", "current") == "neighbors"
         if run.point_count == 0:
             self.message("Nothing to track. " + "; ".join(run.skipped[:4]))
             return None
@@ -354,6 +356,7 @@ class TrackController(QObject):
             cmds += D.set_key_cmds(self.project, p, cam.id, self.frame, (x, y))
             self.batch(f"Add point {p.name}", cmds)
             self.select([p.id])
+            self.point_placed(p)
             return p
         if D.is_locked(p):
             self.message(f"{p.name} is locked")
@@ -369,7 +372,14 @@ class TrackController(QObject):
                 q = D.merge_curve(D.quality_curve(p, cam.id), [self.frame], [1.0])
                 cmds = D.track_edit_cmds(self.project, p, cam.id, filled, q, "Key point")
         s.batch("Key point", cmds)
+        self.point_placed(p)
         return p
+
+    def point_placed(self, p: Point) -> None:
+        """A point was put down by hand: Gauge Markers Automatically snaps it."""
+        mt = getattr(self.window, "manual_tracking", None)
+        if mt is not None:
+            mt.auto_gauge(p)
 
     def toggle_key(self) -> None:
         cam = self.camera()
