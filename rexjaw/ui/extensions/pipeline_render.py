@@ -303,7 +303,11 @@ def open_dialog(window, kind: str = "ud") -> RenderDialog:
 def install(window):
     reg = window.reg
     menu = QMenu("&Render", window)
-    window.menuBar().insertMenu(window.window_menu.menuAction(), menu)
+    tail = getattr(window, "_file_tail", None)       # RexJaw menu, after Export Project (3DE: File)
+    if tail is not None:
+        window.file_menu.insertMenu(tail, menu)
+    else:
+        window.menuBar().insertMenu(window.env_menu.menuAction(), menu)
     window.render_menu = menu
     menu.addAction(reg.add("pipeline.render_ud", "&Undistorted Plate...", lambda: open_dialog(window, "ud"),
                            "Render the plate without lens distortion", default="Ctrl+R"))

@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from rexjaw.core.commands import Command, SetResult
-from rexjaw.core.geometry import raycast, xform
+from rexjaw.core.geometry import xform
 from rexjaw.core.geometry.loader import mesh_data
 
 
@@ -33,8 +33,11 @@ def _to_group(project, point, world, frame):
 def snap_commands(project, point_ids, mesh, frame: float, mode: str = "closest", camera=None,
                   width: int | None = None, height: int | None = None) -> tuple[list[Command], list[str]]:
     """(commands, ids of points that could not be snapped)."""
-    tris = _mesh_tris(project, mesh, frame)
-    if not len(tris):
+    from rexjaw.core.geometry import heavy
+
+    md = mesh_data(project, mesh, frame)
+    W = xform.mesh_to_world(project, mesh, frame)
+    if not len(md.tris):
         return [], list(point_ids)
     cmds: list[Command] = []
     missed: list[str] = []
@@ -52,13 +55,13 @@ def snap_commands(project, point_ids, mesh, frame: float, mode: str = "closest",
                 missed.append(pid)
                 continue
             o, d = view.ray(np.array([xy]))
-            hit = raycast.ray_triangles(o[0], d[0], tris)
+            hit = heavy.ray_hit(md, W, o[0], d[0])
             if hit is None:
                 missed.append(pid)
                 continue
             world = hit.point
         else:
-            world, _k, _w, _d = raycast.closest_point_triangles(xform.point_world(project, p, frame), tris)
+            world, _k = heavy.closest_point(md, W, xform.point_world(project, p, frame))
         cmds.append(SetResult(pid, "pos", _to_group(project, p, world, frame)))
         cmds.append(SetResult(pid, "solved", True))
     return cmds, missed

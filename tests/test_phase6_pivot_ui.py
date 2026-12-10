@@ -155,5 +155,5 @@ def test_solve_this_group_is_one_undo_step(win):
     assert s.undo_stack.depth == depth + 1 and s.undo_stack.undo_label.startswith("Solve group")
     assert pe.last_result.report.average_px < 0.5
     assert all(cam.curves[c] == cam_curves[c] for c in cam_curves)     # camera untouched
-    assert "pivot.editor" in win.reg.actions and win.reg["pivot.editor"].shortcut().toString() == "F6"
+    assert "pivot.editor" in win.reg.actions and win.reg["pivot.editor"].shortcut().toString() == "Alt+F6"
     assert win.reg["pivot.solve_group"].shortcut().toString() == "Ctrl+F6"

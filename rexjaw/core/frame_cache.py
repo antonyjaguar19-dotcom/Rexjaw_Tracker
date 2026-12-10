@@ -30,7 +30,7 @@ class FrameCache:
         self._sizes: dict[Hashable, int] = {}
         self._bytes = 0
         self._pending: dict[Hashable, Future] = {}
-        n = workers or max(2, (os.cpu_count() or 4) - 1)
+        n = self.workers = workers or max(2, (os.cpu_count() or 4) - 1)
         self._pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="rexjaw-read")
         self.errors: dict[Hashable, str] = {}
 
@@ -76,16 +76,25 @@ class FrameCache:
     def get_blocking(self, key: Hashable, timeout: float | None = None) -> "np.ndarray | None":
         return self.request(key).result(timeout)
 
-    def prefetch(self, keys: list[Hashable]) -> None:
-        """Queue keys in order; stops early once the queue would overflow the budget."""
-        budget = self.max_bytes - self.bytes_used
-        for k in keys:
-            if self.contains(k):
-                continue
+    def prefetch(self, keys: list[Hashable], frame_bytes: int = 0, max_pending: int = 0) -> None:
+        """Load keys, most wanted first, as far as the whole budget reaches.
+
+        Wanted frames that are cached already become the most recently used, so
+        making room evicts frames outside the list first. `frame_bytes` is the
+        size of one frame (0 = the average of the cached ones); `max_pending`
+        caps the loads queued at once, so a jump on the timeline never waits
+        behind a long queue (0 = no cap)."""
+        wanted = keys[: max(1, self.max_bytes // (frame_bytes or self._estimate()))]
+        with self._lock:
+            for k in reversed(wanted):
+                if k in self._items:
+                    self._items.move_to_end(k)
+            todo = [k for k in wanted if k not in self._items and k not in self._pending]
+            active = len(self._pending)
+        if max_pending:
+            todo = todo[: max(0, max_pending - active)]
+        for k in todo:
             self.request(k)
-            budget -= self._estimate()
-            if budget <= 0:
-                break
 
     def cancel_pending(self, keep: set[Hashable] | None = None) -> None:
         """Drop queued (not yet started) loads, e.g. after a jump on the timeline."""
@@ -118,6 +127,7 @@ class FrameCache:
     def _load(self, key: Hashable):
         try:
             arr = self.loader(key)
+            self.errors.pop(key, None)
         except Exception as exc:  # unreadable file: remember as missing
             self.errors[key] = str(exc)
             arr = None
@@ -155,6 +165,8 @@ class FrameCache:
             for k in [k for k in self._items if match is None or match(k)]:
                 del self._items[k]
                 self._bytes -= self._sizes.pop(k, 0)
+            for k in [k for k in self.errors if match is None or match(k)]:
+                del self.errors[k]
         self.cancel_pending()
 
     def keys(self) -> list[Hashable]:

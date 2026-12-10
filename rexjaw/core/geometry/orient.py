@@ -257,3 +257,25 @@ def apply_scene_transform(session, S: np.ndarray, label: str = "Transform scene"
     for n in notes:
         log.info("%s", n)
     return notes
+
+
+PLANE_NORMALS = {"xy": "z", "xz": "y", "yz": "x"}
+
+
+def onto_plane(p, plane: str = "xz") -> np.ndarray:
+    """Move the world (no rotation) so point p lies on a world plane: "xy", "xz" or "yz"
+    (3DE: Move 1 Point To XY / XZ / YZ Plane)."""
+    axis = "xyz".index(PLANE_NORMALS[plane])
+    t = np.zeros(3)
+    t[axis] = -float(np.asarray(p, np.float64).reshape(3)[axis])
+    return similarity(1.0, None, t)
+
+
+def align_plane(points, plane: str = "xz", up_hint=None) -> np.ndarray:
+    """Rotate the best-fit plane of 3+ points onto a world plane through the origin's
+    level ("xy", "xz" or "yz"; 3DE: Align 3 Points To / Align Multiple Points)."""
+    S = ground_plane(points, up_hint)
+    n = PLANE_NORMALS[plane]
+    if n == "y":
+        return S
+    return similarity(1.0, rotation_between((0, 1.0, 0), AXES[n]), (0, 0, 0)) @ S

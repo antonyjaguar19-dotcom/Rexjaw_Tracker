@@ -60,9 +60,17 @@ is marked with an orange dot. The playback bar stays below.
   motion trails for cameras and object pivots with a tick per frame (bigger
   every 10 frames, a cross at the current frame), meshes (wireframe, shaded,
   transparent, hidden), names, axis gizmo.
-* Through camera: the solved camera at the current frame, the plate behind it
-  **undistorted** (so the pinhole geometry lines up), 2D zoom (wheel) and pan
-  (middle drag). Alt+drag leaves the camera at its pose as a perspective view.
+* Through camera: the solved camera at the current frame, 2D zoom (wheel) and pan
+  (middle drag). By default it works like 3DE's lineup view: the plate is shown
+  as shot and the 3D (grid, points, geometry, tools) is bent by the lens. The 3D
+  is drawn off screen in ideal pixels (covering the whole undistorted plate) and
+  laid over the plate on a warp grid; `ViewCamera.to_screen` / `ray` go through
+  distort / undistort, so picking and handles line up. View > Show > "Lens
+  distortion in through-camera view" (setting `camera_distort`) switches back to
+  the undistorted plate with straight pinhole geometry.
+* Lineup environment (F5): the 2D pane also draws the 3D grid and axes through
+  the solved camera and the lens (setting `plate_grid`, View > Show > "Grid over
+  the plate (Lineup)"), clipped to 10% around the plate where the lens is valid. Alt+drag leaves the camera at its pose as a perspective view.
 * Navigation (3D panes): Alt+left drag orbit, middle drag (or Alt+middle) pan,
   wheel or Alt+right drag dolly. Left click selects a point (shared with the
   Object Browser) or a mesh; Shift adds. Right click: pane menu (geometry,
@@ -201,7 +209,8 @@ cube equals the plate under it (diff < 0.004); plate projected on the cube in a 
 * Projected plate: no occlusion test (back faces / hidden parts also receive the
   plate); distortion is applied per vertex, so very large faces on strongly
   distorted lenses are approximate inside the face (edges and the wireframe are exact).
-* Through-camera panes show the undistorted plate; the lens-exact view is the 2D pane.
+* Through-camera with the lens: the 3D is warped on a 49 x 29 grid, so very strong
+  distortion bends lines piecewise between grid nodes; 3D drawn outside the plate is not shown.
 * Alembic: Ogawa only, first sample only (no animation, no HDF5 without PyAlembic),
   no curves/points/NURBS. FBX: no animation, skin, pre/post rotation or geometric
   pivots. Units are read as stored and set in the import dialog.
@@ -212,3 +221,40 @@ cube equals the plate under it (diff < 0.004); plate projected on the cube in a 
 * Mesh rotation order is fixed at ZXY (Mesh has no rotation-order attribute).
 * Observed, not mine: the main window opens taller than the screen in this
   merge (same on `main`), from the dock minimum sizes.
+
+## Lineup (F5) like 3DE's lineup view
+
+- Bottom bar (`rexjaw/ui/extensions/view3d_lineup_bar.py`, logic in `rexjaw/core/geometry/lineup_adjust.py`): Camera Roll, Focal Length, Distortion (first parameter of the lens model). Drag to change with live preview (Shift fine, Ctrl coarse, Esc cancels), release = one undo step; double-click types a value. Roll and focal shift the whole shot (roll keeps the path shape: rotation about the camera's own view axis on every key).
+- Dashed frame lines (pinhole field of view) across the view with "W x H, [CAMERA], focal mm".
+- Ground grid runs past the plate edges. `PlateOverlay.world_to_widget` projects robustly: ideal pixels on the undistorted plate, distorted near the plate, NaN (lines) or pinhole fallback (triangle corners) where the lens model does not round-trip.
+- "Undistort Plate" button (= `view.lens_undistort`, Shift+F7) switches between plate as shot + bent geometry and undistorted (deformed) plate + straight geometry.
+- Settings: `frame_lines`, `lineup_bar` (View > Views > Split and display > Show).
+- Undistorted plate is per environment (`lens_view.install`, `per_env`): on by default in Lineup, off elsewhere; a toggle is remembered for its environment for the session.
+- The solved-point overlay (`solve_panel._overlay`) draws in undistorted pixels on the undistorted plate (3D point at its pinhole position, track through `viewport.plate_to_view`), so the red deviation line is measured in the same image as the plate shown.
+- Lineup's right column opens on the Attribute Editor (Geometry and Image Controls tabs behind it).
+
+## Lineup drags in the 2D view (3DE-style)
+
+`rexjaw/ui/extensions/view3d_lineup_nav.py` (math in `rexjaw/core/geometry/lineup_pose.py`), active only in Lineup (F5). Uses the new `Viewport2D.grabbers` hook (asked first on every press; move / release / cancel on Esc).
+
+- Shift+LMB rotate (orbit the selected point when "Pivot On Selection"), Shift+RMB pan, Shift+MMB dolly, Shift+Ctrl+LMB roll, Shift+Ctrl+RMB focal, Ctrl+LMB drag a surveyed point (camera re-solved live, other surveyed points held on their 2D tracks; 1-2 points turn the camera, 3+ full pose).
+- Live preview applies commands directly; release = one undo step; Esc cancels.
+- "Whole Shot" (default on): camera path moved rigidly (D @ C(f)); object groups moved in camera space on every key (C Δ⁻¹ C⁻¹ G). Off: keys the current frame.
+- "Move Object": target = object group of the selected points, else the first object group.
+- "Survey Lineup" / "Survey + Focal": LM pose (and focal scale with 4+ points) from surveyed points tracked at this frame.
+- Store / Recall Pose: per camera / object, in memory for the session.
+- 3DE's exact bindings could not be confirmed from public docs; the mapping follows the user's description (Shift+LMB move, Shift+RMB pan).
+
+## Projected points are survey points (3DE behaviour)
+
+- "Project Points" (lineup.project) makes the points exact survey points at the hit and records `Point.survey_source` ("projected on <model> (frame N)"); "Project Points (Solved Position Only)" (lineup.project_survey) keeps the old move-only behaviour. Extracted model points record "extracted from ...", 3DE imports "3DEqualizer survey". `SetAttr` on survey_pos clears the source (undo restores it).
+- Point Browser columns follow 3DE: Name, Status (Active/Passive), Survey (Free / Exact / Exact, projected), Mode (Pattern, Fw/Bw), Weight, In Frame, Calc ((CALC)), Error; Group, Frames, Locked, Hidden from the header menu.
+- Object Browser status: lens "focal, filmback, model", camera "solved, N frames, lens", group "kind, N points, S survey (P projected), C calc", point "active/passive, survey kind (projected), CALC px".
+
+## Viewport View button, lineup locks, scene manipulator keys, box selection, speed
+
+- **View button** (`ui/extensions/viewport_view_menu.py`): top-right of the 2D viewport and View > Viewport. Show toggles (2D tracks, projected points, camera cones, names, trails, pattern boxes, undistorted plate, distortion grid, Lineup: grid / world axes / reference lines / frame lines / mouse hints / roll-focal-distortion bar) and look (overlay display mode, wire opacity / width, grid colour / opacity, frame lines colour, reference line opacity, 3D point size). All are `View3DContext.settings` (saved in view3d.json). World axes over the plate are off by default (`plate_axes`); the ground grid is the world XZ plane at height 0 (`plate_grid`); `grid_far` off ends the grid where neighbouring lines come closer than 8 px on screen (the far lines that bunch up towards the horizon, `near_ground`); the horizon display (`horizon`, `sky_markers`, `_draw_horizon`) draws 3DE's directions at infinity across the whole view: green horizon, grey lines at 0.3-2.6 degrees below it, crosses above and dots below on an azimuth / elevation grid whose step (1-45 degrees) keeps them about 60 px apart; they move only when the camera rotates; reference lines (`ref_lines`) are the world X (red), Y (green) and Z (blue) axes through the origin, drawn long and through the lens, Lineup only.
+- **Respect Locks** (`lineup.respect_locks`, Lineup toolbar, on by default): lineup drags, Survey Lineup, Recall Pose and the roll / focal / distortion bar leave locked channels and locked frames alone (`lineup_pose.respect_locks`). With locks at the frame, gestures and survey drags solve the free channels so the plate matches as closely as possible (`virtual_constraints` + `solve_pose_locked`).
+- **Scene manipulator**: `view3d.scene_move / scene_rotate / scene_scale` (toolbar Move (W) / Rotate (E) / Scale (R) in 3D Orientation). Q / W / E / R over a 3D view drive the scene manipulator in the Orientation environment or while it is on (`View3DContext.key_tool`), else the model tool as before.
+- **Selection**: Alt+drag boxes in 3D views select models too (a vertex or face centre inside the box). `view3d.select_tracks` / `view3d.select_geo` ("Pick Tracks" / "Pick Geo" on the 3D toolbars, and the 3D view menu > Selectable) limit clicks and boxes.
+- **Speed**: PyOpenGL error checking is off (`rexjaw/ui/__init__.py`; set `REXJAW_GL_DEBUG=1` to turn it back on). Lineup wire / grid draw with one `drawLines` per layer. Trails use `transforms.cameras_to_world` / `groups_to_world` (vectorised). The Point Browser rebuilds only when shown (debounced 60 ms). The frame cache is held to half the RAM and 6 GB headroom (`core/resources.py`). Measured on Shot 13 in Lineup: frame step 157 -> 62 ms, overlay repaint 65 -> 3 ms.

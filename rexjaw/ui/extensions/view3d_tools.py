@@ -4,7 +4,7 @@ All of them re-express the solved scene in one undo step without changing
 reprojection (rexjaw.core.geometry.orient). Points come from the selection
 (Object Browser or a click in a 3D pane), at the current frame.
 
-Hotkey: W cycles the scene manipulator move -> rotate -> scale -> off.
+The scene manipulator cycles move -> rotate -> scale -> off.
 """
 from __future__ import annotations
 
@@ -144,20 +144,49 @@ def install(window):
     o = Orient(window)
     reg = window.reg
     m = window.scene_menu
-    m.addAction(reg.add("view3d.set_origin", "Set origin on point", o.set_origin,
+    em = window.edit_menu         # 3D Orientation: Edit > Move / Align
+    em.addSeparator()
+    em.addAction(reg.add("view3d.set_origin", "Move 1 Point to Origin", o.set_origin,
                         "Move the scene so the selected point (or their centre) is the origin"))
-    ax = m.addMenu("Set axis through two points")
+    ax = em.addMenu("Align 2 Points to")
     for a in ("x", "y", "z", "-x", "-y", "-z"):
-        ax.addAction(reg.add(f"view3d.set_axis_{a.replace('-', 'neg')}", f"Along {a.upper()}",
+        ax.addAction(reg.add(f"view3d.set_axis_{a.replace('-', 'neg')}", f"{a.upper()} Axis",
                              lambda a=a: o.set_axis(a)))
-    m.addAction(reg.add("view3d.ground", "Ground plane from points", o.ground,
+    em.addAction(reg.add("view3d.ground", "Align 3 Points to XZ Plane", o.ground,
                         "Make the best plane through 3+ selected points the ground (y = 0)"))
-    m.addAction(reg.add("view3d.scale", "Set scale from distance...", o.scale,
+    em.addAction(reg.add("view3d.scale", "Set Scale From Distance...", o.scale,
                         "Scale the scene so two selected points are a known distance apart"))
-    m.addAction(reg.add("view3d.transform", "Transform scene...", o.transform_dialog))
+    em.addAction(reg.add("view3d.transform", "Transform Scene...", o.transform_dialog))
     m.addAction(reg.add("view3d.manipulator", "Scene manipulator", o.cycle_manipulator,
-                        "Move, rotate or scale the whole scene in a 3D view (cycles)", default="W"))
+                        "Move, rotate or scale the whole scene in a 3D view (cycles)"))
+    sm = m.addMenu("Scene manipulator tool")
+    scene_acts = {}
+    for mode, label, key in (("move", "Move Scene", "W"), ("rotate", "Rotate Scene", "E"),
+                             ("scale", "Scale Scene", "R")):
+        a = reg.add(f"view3d.scene_{mode}", label,
+                    lambda mode=mode: ctx.set_scene_tool(None if ctx.scene_tool_mode() == mode else mode),
+                    f"{label} with the handles in a 3D view ({key} over a 3D view in 3D Orientation; Q: off)")
+        a.setCheckable(True)
+        scene_acts[mode] = a
+        sm.addAction(a)
+
+    def sync_scene_acts():
+        cur = ctx.scene_tool_mode()
+        for mode, a in scene_acts.items():
+            a.setChecked(cur == mode)
+
+    ctx.changed.connect(sync_scene_acts)
     window.view3d_orient = o
+    mm = m.addMenu("Model tool")
+    for mode, label, key in (("select", "Select", "Q"), ("move", "Move", "W"), ("rotate", "Rotate", "E"),
+                             ("scale", "Scale", "R")):
+        mm.addAction(reg.add(f"model.{mode}", f"{label} Model", lambda mode=mode: ctx.set_mesh_tool(mode),
+                             f"{label} models in a 3D view ({key} with the mouse over the view)"))
+    mm.addAction(reg.add("model.duplicate", "Duplicate Model", ctx.duplicate_meshes,
+                         "Copy the selected models (Ctrl+D over a 3D view)"))
+    mm.addAction(reg.add("model.show_hidden", "Show Hidden Models", ctx.show_hidden_meshes,
+                         "Shift+H over a 3D view"))
+    window.browser.selection_changed.connect(ctx.browser_selected)
 
     def section(menu, widget):
         sub = menu.addMenu("Orient scene")

@@ -52,7 +52,8 @@ def test_window_create_edit_undo(app, tmp_path):
 def test_layouts_switch_and_save(app):
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     win.layouts.apply("Lineup")
-    assert win.dock_browser.isHidden()
+    assert not win.dock_browser.isHidden()     # the left column stays in every environment
+    assert win.dock_log.isHidden()
     win.layouts.apply("Solving")
     assert not win.dock_log.isHidden()
     win.layouts.save_current("Mine")

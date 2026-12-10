@@ -9,7 +9,9 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPen, QPolygonF
 
+from rexjaw.core.scene import point_color
 from rexjaw.core.track import data as D
+from rexjaw.core.track import weights as Wt
 from rexjaw.core.track import masks as Mk
 from rexjaw.core.track.matcher import box_corners, box_matrix
 from rexjaw.ui.extensions.track_tools import _Geo
@@ -37,12 +39,29 @@ class TrackOverlay(_Geo):
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         p.setFont(self.font)
         self._masks(p, cam_id, frame)
+        if ctl.point_tool.band is not None:
+            x0, y0, x1, y1 = ctl.point_tool.band
+            p.setPen(QPen(QColor(235, 235, 228), 1, Qt.DashLine))
+            p.setBrush(QColor(235, 235, 228, 30))
+            p.drawRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized())
+            p.setBrush(Qt.NoBrush)
+        ctx3 = getattr(ctl.window, "view3d", None)
+        if ctx3 is not None and not ctx3.settings.show_tracks:
+            return
         selected = {pt.id for pt in ctl.selected_points()}
         tool = ctl.point_tool
         pv = tool.preview
+        mt = getattr(ctl, "mt", None)
+        o = (mt.opts or mt.o) if mt is not None else None
+        if o is not None and not getattr(o, "show_2d", True):     # Lineup: View > Show 2D Points At All
+            return
+        group = ctl.target_group() if o is not None and o.show_points == "current" else None
         rows = []   # (point, xy, valid, keyed)
         for pt in proj.points():
             if D.is_hidden(proj, pt.id):
+                continue
+            if o is not None and ((o.show_points == "selected" and pt.id not in selected)
+                                  or (group is not None and proj.group_of(pt.id) is not group)):
                 continue
             live = ctl.live.get(pt.id) if ctl.live_frame == frame else None
             if pv is not None and pv["id"] == pt.id:
@@ -59,18 +78,36 @@ class TrackOverlay(_Geo):
                 rows.append((pt, tuple(t.xy[i]), bool(t.valid[i]), bool(t.keyed[i])))
         if not rows:
             return
+        size = (cam.width, cam.height) if cam.width and cam.height else None
+        if o is not None and not o.invalid_points:      # View > Show Invalid Points
+            rows = [r for r in rows if r[2]]
+            if not rows:
+                return
+        obsolete = {}
+        if mt is not None:
+            from rexjaw.ui.extensions.track_window import obsolete_frames
+
+            obsolete = {r[0].id for r in rows if frame in obsolete_frames(proj, r[0].id, cam_id)}
+        boxes = o.tracking_boxes if o is not None else True
+        live = ctl.live if ctl.live_frame == frame else {}
         W = self.to_widget([r[1] for r in rows])
         for (pt, xy, valid, keyed), (wx, wy) in zip(rows, W):
             sel = pt.id in selected
-            col = QColor(pt.color)
+            col = QColor(point_color(pt))
             if not valid:
                 col = QColor(140, 140, 140)
+            wgt = Wt.frame_weight(pt, cam_id, frame, size) if valid else 1.0
+            if valid and wgt < 1.0:
+                # low weight on this frame: the marker fades (weight 0: barely visible)
+                col.setAlphaF(0.2 + 0.8 * max(wgt, 0.0))
             if ctl.show_trails and (sel or ctl.show_all_boxes):
                 self._trail(p, pt, cam_id, frame, col)
-            if sel or ctl.show_all_boxes:
+            if (sel and boxes) or ctl.show_all_boxes or (o is not None and o.visualize_tracking and pt.id in live):
                 self._boxes(p, pt, xy, sel)
-            pen = QPen(col, 2.0 if sel else 1.2)
-            if not valid:
+            if pt.id in obsolete:              # Set Curve > Obsolete: waiting to be tracked again
+                col = col.darker(160)
+            pen = QPen(col, (2.0 if sel else 1.2) * (0.6 if valid and wgt < 0.5 else 1.0))
+            if not valid or pt.id in obsolete:
                 pen.setStyle(Qt.DashLine)
             p.setPen(pen)
             r = 5.0 if sel else 4.0
@@ -89,18 +126,57 @@ class TrackOverlay(_Geo):
     # ---------------------------------------------------------- pieces
 
     def _label(self, pt, cam_id, frame, sel) -> str:
-        parts = [pt.name] if self.ctl.show_names or sel else []
+        mt = getattr(self.ctl, "mt", None)
+        if mt is not None:
+            return self._infos(mt.opts or mt.o, pt, cam_id, frame, sel)
+        if not (self.ctl.show_names or sel):
+            return ""
+        parts = [pt.name]
         err = pt.errors.get(cam_id)
         if err is not None and len(err):
             i = int(np.searchsorted(err.frames, frame))
             if i < len(err.frames) and err.frames[i] == frame:
                 parts.append(f"{err.values[i]:.2f}px")
         if sel:
+            w = Wt.frame_weight(pt, cam_id, frame, (self.ctl.camera().width, self.ctl.camera().height))
+            if abs(w - 1.0) > 1e-9:
+                parts.append(f"w {w:.2f}")
             q = pt.curves.get(D.quality_channel(cam_id))
             if q is not None and len(q):
                 i = int(np.searchsorted(q.frames, frame))
                 if i < len(q.frames) and q.frames[i] == frame:
                     parts.append(f"q {q.values[i]:.3f}")
+        return "  ".join(parts)
+
+    def _infos(self, o, pt, cam_id, frame, sel) -> str:
+        """3DE's point infos: Show Point Infos says for which points,
+        Configure Point Infos which pieces."""
+        mode = "all" if self.ctl.show_names else o.infos
+        if mode == "none" or (mode == "selected" and not sel):
+            return ""
+        parts = []
+        if o.info_names:
+            parts.append(pt.name)
+        if o.info_deviation:
+            err = pt.errors.get(cam_id)
+            if err is not None and len(err):
+                i = int(np.searchsorted(err.frames, frame))
+                if i < len(err.frames) and err.frames[i] == frame:
+                    parts.append(f"{err.values[i]:.2f}px")
+        if o.info_keyframe:
+            t = pt.tracks.get(cam_id)
+            i = int(np.searchsorted(t.frames, frame)) if t is not None else 0
+            if t is not None and i < len(t.frames) and t.frames[i] == frame:
+                from rexjaw.ui.extensions.track_window import obsolete_frames
+
+                parts.append("keyframe" if t.keyed[i] else "invalid" if not t.valid[i] else
+                             "obsolete" if frame in obsolete_frames(self.ctl.project, pt.id, cam_id) else "tracked")
+        if o.info_survey:
+            parts.append(f"survey: {pt.survey}")
+        if o.info_weight:
+            cam = self.ctl.camera()
+            w = Wt.frame_weight(pt, cam_id, frame, (cam.width, cam.height) if cam is not None else None)
+            parts.append(f"w {w:.2f}")
         return "  ".join(parts)
 
     def _boxes(self, p, pt, xy, sel) -> None:

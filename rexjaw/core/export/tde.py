@@ -39,6 +39,7 @@ from pathlib import Path
 
 import numpy as np
 
+from rexjaw.core.track import weights as W_
 from rexjaw.core.export import ExportFormat, ExportResult, register_format
 from rexjaw.core.export._util import HEADER_NOTE
 from rexjaw.core.export.scene_eval import Snapshot, footage_pattern
@@ -95,7 +96,7 @@ def build_data(snap: Snapshot) -> dict:
                                      round(1.0 - float(xy[1]) / cam.height, 12),
                                      "keyframe" if key else "tracked"])
                 tracks[cid] = rows
-            pts.append({"id": node.id, "name": p.name, "color": p.color, "weight": node.weight,
+            pts.append({"id": node.id, "name": p.name, "color": p.color, "weight": W_.static_weight(node, next(iter(node.tracks), "")),
                         "passive": node.passive, "solved": node.solved, "position": _r(p.local),
                         "survey": node.survey,
                         "survey_position": _r(np.asarray(node.survey_pos, float) * snap.factor),
@@ -197,6 +198,9 @@ def build(data):
                 call("setPointSurveyPosition3D", pg, pt, p["survey_position"])
             elif p.get("survey") == "approximate":
                 call("setPointSurveyMode", pg, pt, "SURVEY_APPROX")
+                call("setPointSurveyPosition3D", pg, pt, p["survey_position"])
+            elif p.get("survey") == "lineup":
+                call("setPointSurveyMode", pg, pt, "SURVEY_LINEUP")
                 call("setPointSurveyPosition3D", pg, pt, p["survey_position"])
             if p.get("solved"):
                 call("setPointCalculated3D", pg, pt, 1)

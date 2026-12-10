@@ -352,24 +352,60 @@ class Grower:
 # ------------------------------------------------------------- entry points
 
 def init_free(p: Problem, st: State, cam: int, obs, fCH, animated_focal=False, cancel=None,
-              depth_target=100.0, fG=None, max_candidates=3, min_common=12):
+              depth_target=100.0, fG=None, max_candidates=3, min_common=12, min_angle=1.0,
+              need_depth=False, roots=None):
     """Two-view start on camera ``cam`` then incremental growth.
+
+    ``roots``: two rows the artist chose to start from (3DE's rootframes); the
+    start is tried from them first, and picked automatically when they fail.
 
     Flat scenes give several valid two-view solutions; each is grown and the
     one with the lowest final error wins. Returns the Grower (state,
     registered rows, triangulated points) or None."""
     c = p.cams[cam]
-    probe = Grower(p, st, obs, fCH, cancel=cancel, animated_focal=animated_focal)
+    probe = Grower(p, st, obs, fCH, cancel=cancel, animated_focal=animated_focal, min_angle=min_angle)
     rows = [r for r in range(c.row0, c.row0 + len(c.frames)) if r in probe.by_row]
     if len(rows) < 2:
         return None
-    pair = _pick_pair(probe, rows, min_common)
+    # The best two frames can sit on one side of a stretch with few points, and
+    # growing from there covers a small part of the shot. Then start again among
+    # the frames left out, and keep the start that covers the most frames.
+    best, left = None, rows
+    if roots is not None and all(r in probe.by_row for r in roots):
+        got = _grow_from_best_pair(p, st, probe, rows, list(roots), obs, fCH, animated_focal, cancel, depth_target,
+                                   fG, max_candidates, min(min_common, FREE_MIN_POINTS), min_angle * 0.25,
+                                   need_depth)
+        if got is not None:
+            return got[1]
+    for _ in range(MAX_STARTS):
+        got = _grow_from_best_pair(p, st, probe, rows, left, obs, fCH, animated_focal, cancel, depth_target, fG,
+                                   max_candidates, min_common, min_angle, need_depth)
+        if got is None:
+            break
+        if best is None or got[0] > best[0]:
+            best = got
+        if int(best[1].reg.sum()) >= COVER_ENOUGH * len(rows):
+            break
+        left = [r for r in left if not got[1].reg[r]]
+        if len(left) <= int(best[1].reg.sum()):
+            break                          # what is left cannot beat it by itself
+    return None if best is None else best[1]
+
+
+MAX_STARTS = 4             # starts tried while the growth covers too little of the shot
+COVER_ENOUGH = 0.6
+
+
+def _grow_from_best_pair(p, st, probe, rows, pick_rows, obs, fCH, animated_focal, cancel, depth_target, fG,
+                         max_candidates, min_common, min_angle, need_depth):
+    """((frames, -error), Grower) grown over ``rows`` from the best pair in ``pick_rows``, or None."""
+    pair = _pick_pair(probe, pick_rows, min_common, need_depth)
     if pair is None:
         return None
     ra, rb, cands, pts = pair
     best = None
     for Rcv, tcv, Xcv, good, _ in cands[:max_candidates]:
-        g = Grower(p, st.copy(), obs, fCH, cancel=cancel, animated_focal=animated_focal)
+        g = Grower(p, st.copy(), obs, fCH, cancel=cancel, animated_focal=animated_focal, min_angle=min_angle)
         g.fG = fG
         _start_pair(p, g, ra, rb, Rcv, tcv, Xcv, good, pts, depth_target)
         g.bundle(20)
@@ -379,7 +415,7 @@ def init_free(p: Problem, st: State, cam: int, obs, fCH, animated_focal=False, c
         score = (int(g.reg.sum()), -e)
         if best is None or score > best[0]:
             best = (score, g)
-    return best[1]
+    return best
 
 
 def _start_pair(p, g, ra, rb, Rcv, tcv, Xcv, good, pts, depth_target):
@@ -404,7 +440,37 @@ def _start_pair(p, g, ra, rb, Rcv, tcv, Xcv, good, pts, depth_target):
     g.ref = (ra, rb)
 
 
-def _pick_pair(g: Grower, rows, min_common=12):
+FREE_MIN_POINTS = 6        # fewest points tracked together that can start a free-move solve
+FREE_WEAK_ANGLE = 0.25     # smallest parallax (degrees) the fallback start accepts
+DEPTH_PROOF_PX = 2.0       # misfit to a homography that proves the camera really moved
+
+
+def most_common_points(p: Problem, cam: int, obs) -> int:
+    """Largest number of points tracked together in two frames of a camera."""
+    c = p.cams[cam]
+    by: dict[int, set] = {}
+    for o in obs:
+        if p.o_cam[o] == cam:
+            by.setdefault(int(p.o_prow[o]), set()).add(int(p.o_pt[o]))
+    rows = [r for r in range(c.row0, c.row0 + len(c.frames)) if r in by]
+    if len(rows) > 30:
+        rows = [rows[int(i)] for i in np.linspace(0, len(rows) - 1, 30).round()]
+    return max((len(by[a] & by[b]) for i, a in enumerate(rows) for b in rows[i + 1:]), default=0)
+
+
+def _moved_in_depth(uv1, uv2) -> bool:
+    """True when no homography maps one view onto the other. A tripod shot obeys
+    one exactly (whatever the focal), so this is proof that the camera moved."""
+    import cv2
+
+    H, _ = cv2.findHomography(uv1, uv2, 0)
+    if H is None:
+        return False
+    q = cv2.perspectiveTransform(np.asarray(uv1, np.float64)[None], H)[0]
+    return bool(np.sqrt(np.mean(np.sum((q - uv2) ** 2, 1))) > DEPTH_PROOF_PX)
+
+
+def _pick_pair(g: Grower, rows, min_common=12, need_depth=False):
     p = g.p
     sample = rows if len(rows) <= 30 else [rows[int(i)] for i in np.linspace(0, len(rows) - 1, 30).round()]
     sets = {r: {int(p.o_pt[o]): o for o in g.by_row[r]} for r in sample}
@@ -426,6 +492,8 @@ def _pick_pair(g: Grower, rows, min_common=12):
     for n, a, b, common in pairs:
         oa = np.array([sets[a][i] for i in common])
         ob = np.array([sets[b][i] for i in common])
+        if need_depth and not _moved_in_depth(p.o_ideal[oa], p.o_ideal[ob]):
+            continue
         res = geo.two_view(p.o_ideal[oa], p.o_ideal[ob], row_intr(p, st, int(p.o_row[oa[0]])),
                            row_intr(p, st, int(p.o_row[ob[0]])), with_h=False)
         if res is None:

@@ -39,10 +39,12 @@ LABEL_W = 120
 RULER_H = 26
 ROW_H = 14
 GRAB_PX = 5
-VALID = QColor(87, 171, 90)
-INVALID = QColor(196, 64, 58)
-KEYED = QColor(255, 214, 102)
-SOLVE = QColor(83, 155, 245)
+# a light bar is the shot, dark on it is tracked, blue is ended (invalid), yellow a key
+UNTRACKED = QColor(176, 177, 171)
+VALID = QColor(92, 104, 112)
+INVALID = QColor(74, 122, 178)
+KEYED = QColor(240, 207, 74)
+SOLVE = QColor(150, 168, 150)
 
 
 class TimelineCanvas(QWidget):
@@ -92,7 +94,7 @@ class TimelineCanvas(QWidget):
     def paintEvent(self, _e) -> None:
         tl = self.tl
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(theme.BASE))
+        theme.paint_well(p, self.rect())
         p.setFont(QFont(self.font().family(), 8))
         fm = p.fontMetrics()
         w = self.width()
@@ -100,12 +102,12 @@ class TimelineCanvas(QWidget):
         # shot range shading
         if cam is not None:
             a, b = self.sx(cam.first_frame - 0.5), self.sx(cam.last_frame + 0.5)
-            p.fillRect(QRectF(a, RULER_H, b - a, self.height()), QColor(36, 40, 44))
+            p.fillRect(QRectF(a, RULER_H, b - a, self.height()), QColor(43, 44, 43))
         # ruler
         p.fillRect(QRectF(0, 0, w, RULER_H), QColor(theme.PANEL))
         pin, pout = tl.window.playback.first, tl.window.playback.last
         a, b = self.sx(pin - 0.5), self.sx(pout + 0.5)
-        p.fillRect(QRectF(a, 0, b - a, RULER_H), QColor(232, 163, 61, 45))
+        p.fillRect(QRectF(a, 0, b - a, RULER_H), QColor(235, 235, 228, 45))
         p.setPen(QColor(theme.MUTED))
         step = max(1.0, nice_step(tl.x1 - tl.x0, w - LABEL_W, 60))
         f = np.ceil(tl.x0 / step) * step
@@ -182,9 +184,13 @@ class TimelineCanvas(QWidget):
         trk = pt.tracks.get(cam_id)
         sel = pt.id in tl.selected_ids
         if sel:
-            p.fillRect(QRectF(0, y, self.width(), ROW_H), QColor(232, 163, 61, 28))
+            p.fillRect(QRectF(0, y, self.width(), ROW_H), QColor(235, 235, 228, 28))
         locked = is_locked(tl.window.session.project, ChannelRef(pt.id, track_channel("x", cam_id)))
         self._label(p, y, pt.name, pt.color)
+        cam = tl.camera()
+        if cam is not None:
+            xa, xb = max(LABEL_W, float(self.sx(cam.first_frame - 0.5))), float(self.sx(cam.last_frame + 0.5))
+            p.fillRect(QRectF(xa, y + 2, max(0.0, xb - xa), ROW_H - 4), UNTRACKED)
         if trk is None or not len(trk.frames):
             return
         f = trk.frames
@@ -358,6 +364,7 @@ class TimelineCanvas(QWidget):
 class Timeline(QWidget):
     def __init__(self, window, graph=None, parent=None):
         super().__init__(parent)
+        self.setProperty("hotkey_scope", "timeline")   # hotkeys of the Timeline Editor (rexjaw.ui.actions)
         self.window = window
         self.graph = graph
         self.x0, self.x1 = 0.5, 100.5

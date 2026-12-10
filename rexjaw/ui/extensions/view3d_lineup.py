@@ -23,14 +23,14 @@ import logging
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QMessageBox
 
 from rexjaw.core.commands import SetData
-from rexjaw.core.geometry import lineup, plate_proj, raycast, xform
+from rexjaw.core.geometry import heavy, lineup, plate_proj, xform
 from rexjaw.ui.view3d.context import COMPARE_MODES, OVERLAY_MODES, get_context
-from rexjaw.ui.view3d.scene_draw import frustum_lines, hex_rgba, scene_extent
+from rexjaw.ui.view3d.scene_draw import display_data, frustum_lines, grid_lines, grid_spacing, hex_rgba, scene_extent
 
 log = logging.getLogger("rexjaw.view3d")
 
@@ -43,6 +43,60 @@ def _qcol(rgba, a=None) -> QColor:
     return c
 
 
+GRID_MIN_GAP_PX = 8.0
+HORIZON_BANDS_DEG = (0.3, 0.7, 1.2, 1.8, 2.6)      # distant lines just below the horizon
+SKY_STEPS_DEG = (1, 2, 5, 10, 15, 30, 45)          # angular spacing of the sky crosses / ground dots
+SKY_MIN_GAP_PX = 60.0
+
+
+def directions(azimuth_deg, elevation_deg) -> np.ndarray:
+    """(n, 3) unit world directions (Y up) for azimuth (about Y) and elevation."""
+    az = np.radians(np.asarray(azimuth_deg, np.float64))
+    el = np.radians(np.asarray(elevation_deg, np.float64))
+    return np.stack([np.cos(el) * np.sin(az), np.sin(el), np.cos(el) * np.cos(az)], -1)
+
+
+def sky_step(px_per_deg: float) -> float:
+    """Angular spacing (degrees) of the sky / ground markers: the finest step
+    from SKY_STEPS_DEG that keeps them SKY_MIN_GAP_PX apart on screen."""
+    for st in SKY_STEPS_DEG:
+        if st * px_per_deg >= SKY_MIN_GAP_PX:
+            return float(st)
+    return float(SKY_STEPS_DEG[-1])
+
+
+def sky_markers(step_deg: float) -> tuple[np.ndarray, np.ndarray]:
+    """(sky, ground) unit directions on an azimuth / elevation grid of
+    ``step_deg``: above the horizon (crosses) and below it (dots)."""
+    el = np.arange(step_deg, 90.0 - 1e-6, step_deg)
+    az = np.arange(0.0, 360.0 - 1e-6, step_deg)
+    A, E = np.meshgrid(az, el)
+    sky = directions(A.ravel(), E.ravel())
+    return sky, sky * np.array([1.0, -1.0, 1.0])
+
+
+def near_ground(pieces, cam_pos, step: float, focal_px: float, min_px: float = GRID_MIN_GAP_PX) -> np.ndarray:
+    """Mask of (n, 2, 3) ground-plane (y = 0) grid pieces to keep when the
+    distant grid is off: towards the horizon the gap between neighbouring grid
+    lines shrinks as h * step / (h^2 + d^2) radians (camera height h, ground
+    distance d); pieces where it is under ``min_px`` screen pixels are dropped,
+    so the grid ends where it would bunch up. A camera on the plane keeps all."""
+    pieces = np.asarray(pieces, np.float64)
+    h = abs(float(cam_pos[1]))
+    if len(pieces) == 0 or h < 1e-9:
+        return np.ones(len(pieces), bool)
+    mid = pieces.mean(1)
+    d2 = (mid[:, 0] - cam_pos[0]) ** 2 + (mid[:, 2] - cam_pos[2]) ** 2
+    return focal_px * h * float(step) / (h * h + d2) >= min_px
+
+
+def _qlines(w) -> list:
+    """QLineF list of the finite (n, 2, 2) widget segments, for one drawLines call."""
+    w = np.asarray(w, np.float64).reshape(-1, 4)
+    w = w[np.all(np.isfinite(w), 1)]
+    return [QLineF(a, b, c, d) for a, b, c, d in w.tolist()]
+
+
 class PlateOverlay:
     """viewport overlay fn(painter, xf, frame)."""
 
@@ -53,6 +107,8 @@ class PlateOverlay:
         self.r = None
         self.r_ctx = None
         self.gl_failed = False
+        self.mesh_filter = None        # fn(mesh) -> bool: which models are drawn (None: all)
+        self.horizon_hook = None       # fn() -> bool: draw the horizon outside the Lineup environment
         self.flicker_timer = QTimer(window)
         self.flicker_timer.timeout.connect(self.vp.update)
         self.ctx.changed.connect(self._settings_changed)
@@ -76,6 +132,37 @@ class PlateOverlay:
     def view(self):
         return self.ctx.camera_view()
 
+    def world_to_widget(self, view, pts, xf, fallback: bool = False):
+        """(widget xy (N, 2), in front (N,)) of world points, robust far off the plate.
+
+        On the undistorted plate the view shows ideal pixels: the pinhole projection
+        is exact there. On the plate as shot the lens model only holds near the plate:
+        points whose distortion does not round-trip (beyond the fold, far outside)
+        get NaN, or with ``fallback`` their pinhole position (for triangle corners,
+        whose faces would otherwise collapse to a corner of the view)."""
+        pts = np.asarray(pts, np.float64).reshape(-1, 3)
+        ideal, front = view.project_ideal(pts)
+        if self.vp.warp is not None or not view.distorting:
+            vc = ideal.copy()
+        else:
+            # behind the camera: nothing to distort; on the plate the lens model
+            # holds, so only points off it need the round-trip check (a lidar
+            # scan has 100k+ vertices: this is most of the work)
+            vc = np.full_like(ideal, np.nan)
+            vc[front] = view.distort(ideal[front])
+            size = np.array([view.width, view.height], np.float64)
+            check = front & ~np.all((ideal >= 0) & (ideal <= size), axis=1)
+            bad = np.zeros(len(ideal), bool)
+            with np.errstate(invalid="ignore"):
+                if check.any():
+                    back = view.undistort(vc[check])
+                    bad[check] = ~(np.linalg.norm(back - ideal[check], axis=1) < 0.5)
+                bad |= front & np.any((vc < -0.5 * size) | (vc > 1.5 * size), axis=1)
+            vc[bad] = ideal[bad] if fallback else np.nan
+        vc[~front] = np.nan
+        wx, wy = xf.image_to_widget(vc[:, 0], vc[:, 1])
+        return np.stack([np.asarray(wx, np.float64), np.asarray(wy, np.float64)], 1), front
+
     # ------------------------------------------------------------ drawing
 
     def __call__(self, p, xf, frame) -> None:
@@ -85,8 +172,9 @@ class PlateOverlay:
         if cam is None or not xform.has_motion(cam):
             return
         view = ctx.camera_view(cam, frame)
+        lineup_env = getattr(self.w, "environment", "") == "Lineup"
         mode = s.overlay_mode
-        show = mode != "off" and ctx.project.meshes
+        show = mode != "off" and bool(self.meshes())
         if show and s.compare == "flicker" and int(time.monotonic() * 1000 / max(40, s.flicker_ms)) % 2:
             show = False
         clip = None
@@ -106,34 +194,268 @@ class PlateOverlay:
             p.restore()
         if s.compare == "wipe" and mode != "off":
             x = xf.ww * float(s.wipe_pos)
-            p.setPen(QPen(QColor(232, 163, 61), 1, Qt.DashLine))
+            p.setPen(QPen(QColor(235, 235, 228), 1, Qt.DashLine))
             p.drawLine(QPointF(x, 0), QPointF(x, xf.wh))
+        # grid and frame lines on top of the geometry, as in 3DE's lineup view
+        if (s.plate_grid or s.plate_axes) and lineup_env:
+            self._draw_grid(p, xf, view)
+        if ((s.horizon or s.sky_markers) and lineup_env) or (self.horizon_hook is not None and self.horizon_hook()):
+            self._draw_horizon(p, xf, view)
+        if s.ref_lines and lineup_env:
+            self._draw_ref_lines(p, xf, view)
+        if s.frame_lines and lineup_env:
+            self._draw_frame(p, xf, view, cam)
         if s.show_frustums:
             self._draw_cones(p, xf, view, cam)
         self._draw_lineup(p, xf, view, cam, frame)
         if s.compare != "off" and mode != "off":
-            p.setPen(QColor(232, 163, 61))
+            p.setPen(QColor(235, 235, 228))
             p.drawText(8, 34, f"compare: {s.compare}")
 
+    # an edge longer than this many widget pixels is drawn in pieces, so it
+    # bends with the lens; shorter ones (all of a lidar scan) are straight
+    BEND_PX = 24.0
+    BEND_PIECES = 8
+
+    def wire_segments(self, view, xf, m) -> np.ndarray:
+        """(S, 2, 2) widget segments of a mesh's wireframe over the plate.
+
+        Every vertex is projected once and shared by its edges (a dense scan has
+        hundreds of thousands); only long edges are cut into pieces to follow the
+        lens. Segments that are off the view or behind the camera are dropped."""
+        md = display_data(self.ctx, m)              # a lidar scan: its lighter copy
+        edges = np.asarray(md.edges)
+        if not len(edges) and not len(md.tris) and len(md.vertices):
+            # a point cloud: every point a dot (a one-pixel stroke)
+            wv, _front = self.world_to_widget(view, xform.apply(self.ctx.mesh_world(m), md.vertices), xf)
+            ok = np.isfinite(wv).all(1) & (wv[:, 0] >= 0) & (wv[:, 0] <= xf.ww) & (wv[:, 1] >= 0)                 & (wv[:, 1] <= xf.wh)
+            a = wv[ok]
+            return np.stack([a, a + np.array([1.2, 0.0])], 1)
+        if not len(edges):
+            return np.zeros((0, 2, 2))
+        V = xform.apply(self.ctx.mesh_world(m), md.vertices)
+        wv, _front = self.world_to_widget(view, V, xf)
+        e0, e1 = edges[:, 0], edges[:, 1]
+        fin = np.isfinite(wv).all(1)
+        a, b = wv[e0], wv[e1]                                         # (E, 2) each
+        ok = fin[e0] & fin[e1]
+        # off the view (bounding box of the edge outside the widget): dropped
+        ok &= (np.maximum(a[:, 0], b[:, 0]) >= -2) & (np.minimum(a[:, 0], b[:, 0]) <= xf.ww + 2)
+        ok &= (np.maximum(a[:, 1], b[:, 1]) >= -2) & (np.minimum(a[:, 1], b[:, 1]) <= xf.wh + 2)
+        if view.distorting and self.vp.warp is None:
+            d = b - a
+            long_ = ok & ((d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1]) > self.BEND_PX * self.BEND_PX)
+            short = ok & ~long_
+            seg = np.stack([a[short], b[short]], 1)
+            if long_.any():
+                pieces = plate_proj.edge_samples(V, edges[long_], self.BEND_PIECES)
+                pw = self.world_to_widget(view, pieces, xf)[0].reshape(-1, 2, 2)
+                seg = np.concatenate([seg, pw[np.all(np.isfinite(pw), (1, 2))]])
+            return seg
+        return np.stack([a[ok], b[ok]], 1)
+
+    def meshes(self) -> list:
+        """Models drawn over the plate (the Lineup window's Show 3D Models filter)."""
+        keep = self.mesh_filter
+        return [m for m in self.ctx.project.meshes if keep is None or keep(m)]
+
     def _draw_wire(self, p, xf, view, alpha=1.0) -> None:
-        p.setRenderHint(p.RenderHint.Antialiasing, True)
-        for m in self.ctx.project.meshes:
+        s = self.ctx.settings
+        layers = []
+        for m in self.meshes():
             if m.display == "hidden":
                 continue
-            md = self.ctx.mesh_data(m)
-            if not len(md.edges):
-                continue
-            V = xform.apply(self.ctx.mesh_world(m), md.vertices)
-            seg = plate_proj.wire_on_plate(view, V, md.edges)
+            seg = self.wire_segments(view, xf, m)
             if not len(seg):
                 continue
-            w = self.to_widget(seg.reshape(-1, 2), xf).reshape(-1, 2, 2)
             sel = m.id in self.ctx.mesh_selection
-            col = _SEL if sel else _qcol(hex_rgba(m.color), alpha)
-            p.setPen(QPen(col, 1.5 if sel else 1.0))
-            lines = [(QPointF(a[0], a[1]), QPointF(b[0], b[1])) for a, b in w if np.all(np.isfinite([a, b]))]
-            for a, b in lines:
-                p.drawLine(a, b)
+            rgba = (1.0, 0.64, 0.24, 1.0) if sel else hex_rgba(m.color)[:3] + (
+                alpha * max(0.0, min(1.0, float(s.wire_opacity))),)
+            wd = max(0.5, float(s.wire_width))
+            layers.append((seg, rgba, wd * 1.5 if sel else wd))
+        if not layers:
+            return
+        if self._wire_gl(p, xf, layers):
+            return
+        p.setRenderHint(p.RenderHint.Antialiasing, True)
+        for seg, rgba, wd in layers:
+            p.setPen(QPen(QColor.fromRgbF(*rgba), wd))
+            p.drawLines(_qlines(seg))
+
+    def _wire_gl(self, p, xf, layers) -> bool:
+        """All wire segments in one GL draw per mesh (QPainter needs a Python
+        object per line: seconds per frame for a lidar scan)."""
+        if self.gl_failed or not getattr(self.vp, "_gl_ok", False):
+            return False
+        try:
+            from OpenGL import GL
+        except ImportError:
+            return False
+        p.beginNativePainting()
+        r = None
+        ok = True
+        try:
+            r = self._renderer()
+            r.begin()
+            dpr = self.vp.devicePixelRatioF()
+            ww, wh = float(xf.ww), float(xf.wh)
+            GL.glViewport(0, 0, int(ww * dpr), int(wh * dpr))
+            clip = p.clipBoundingRect() if p.hasClipping() else None
+            if clip is not None and not clip.isEmpty():
+                GL.glEnable(GL.GL_SCISSOR_TEST)
+                GL.glScissor(int(clip.x() * dpr), int((wh - clip.bottom()) * dpr),
+                             int(clip.width() * dpr), int(clip.height() * dpr))
+            # widget pixels -> clip space
+            mvp = np.array([[2.0 / ww, 0, 0, -1.0], [0, -2.0 / wh, 0, 1.0], [0, 0, 1, 0], [0, 0, 0, 1]], np.float64)
+            for seg, rgba, wd in layers:
+                pts = np.zeros((len(seg) * 2, 3), np.float32)
+                pts[:, :2] = seg.reshape(-1, 2)
+                r.lines(mvp, pts, rgba, wd * dpr, depth=False)
+        except Exception:
+            log.exception("Plate overlay GL wireframe failed; using QPainter")
+            self.gl_failed = True
+            ok = False
+        finally:
+            try:
+                GL.glDisable(GL.GL_SCISSOR_TEST)
+                if r is not None:
+                    r.end()
+                from rexjaw.ui.viewport import restore_qt_gl_state
+
+                restore_qt_gl_state()
+            except Exception:
+                pass
+            p.endNativePainting()
+        return ok
+
+    def _draw_grid(self, p, xf, view) -> None:
+        """The 3D views' ground grid and axes through the solved camera (as in 3DE's
+        lineup view). On the plate as shot the lines bend with the lens; on the
+        undistorted plate they are straight. They run on past the plate edges."""
+        s = self.ctx.settings
+        ext = scene_extent(self.ctx)
+        layers = []
+        if s.show_grid and s.plate_grid:
+            step = grid_spacing(ext)
+            minor, _ = grid_lines(step, 10, "xz")
+            gc = QColor(s.grid_color)
+            gc.setAlphaF(max(0.0, min(1.0, float(s.grid_opacity))))
+            layers.append((minor, gc, 1.0, True))
+        if s.plate_axes:
+            L = grid_spacing(ext) * 2
+            for d, col in (((L, 0, 0), QColor(230, 77, 77)), ((0, L, 0), QColor(102, 217, 89)),
+                           ((0, 0, L), QColor(89, 140, 255))):
+                layers.append((np.array([(0.0, 0.0, 0.0), d]), col, 2.0, False))
+        if not layers:
+            return
+        diag = float(np.hypot(xf.ww, xf.wh))
+        p.save()
+        p.setRenderHint(p.RenderHint.Antialiasing, True)
+        for seg3, col, width, ground in layers:
+            edges = np.arange(len(seg3)).reshape(-1, 2)
+            # long lines: sample finely so they bend with the lens and clip at the camera
+            pts = plate_proj.edge_samples(seg3, edges, 48)
+            if ground and not s.grid_far:
+                pts = pts[near_ground(pts, view.cam2world[:3, 3], step, float(view.fx) * float(xf.zoom))]
+            w = self.world_to_widget(view, pts, xf)[0].reshape(-1, 2, 2)
+            ok = np.all(np.isfinite(w), (1, 2))
+            ok &= np.linalg.norm(w[:, 1] - w[:, 0], axis=1) < 0.25 * diag   # pieces crossing the camera plane
+            p.setPen(QPen(col, width))
+            p.drawLines(_qlines(w[ok]))
+        p.restore()
+
+    def _draw_horizon(self, p, xf, view) -> None:
+        """3DE's horizon display: directions at infinity seen through the camera,
+        so they move only when the camera turns, never when it travels. The
+        horizon (green), distant lines bunched just below it, crosses on the sky
+        and dots on the ground, every few degrees. They run across the whole
+        view, far past the plate."""
+        s = self.ctx.settings
+        C = view.cam2world[:3, 3]
+        R = max(scene_extent(self.ctx), 1.0) * 1e5          # "at infinity", still exact in float64
+        diag = float(np.hypot(xf.ww, xf.wh))
+
+        def to_widget(dirs):
+            return self.world_to_widget(view, C + np.asarray(dirs).reshape(-1, 3) * R, xf)[0]
+
+        def ring(el_deg, col, width):
+            az = np.linspace(0.0, 360.0, 1441)
+            w = to_widget(directions(az, np.full_like(az, el_deg)))
+            seg = np.stack([w[:-1], w[1:]], 1)
+            ok = np.all(np.isfinite(seg), (1, 2)) & (np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) < 0.25 * diag)
+            p.setPen(QPen(col, width))
+            p.drawLines(_qlines(seg[ok]))
+
+        p.save()
+        p.setRenderHint(p.RenderHint.Antialiasing, True)
+        if s.horizon:
+            for k, el in enumerate(HORIZON_BANDS_DEG):
+                ring(-el, QColor(150, 150, 150, max(60, 170 - 25 * k)), 1.0)
+            ring(0.0, QColor(70, 215, 70), 2.0)
+        if s.sky_markers:
+            px_per_deg = float(view.fx) * float(xf.zoom) * np.pi / 180.0
+            sky, ground = sky_markers(sky_step(px_per_deg))
+            ws = to_widget(sky)
+            ws = ws[np.all(np.isfinite(ws), 1)]
+            r = 5.0
+            cross = np.concatenate([np.stack([ws - [r, 0], ws + [r, 0]], 1),
+                                    np.stack([ws - [0, r], ws + [0, r]], 1)])
+            p.setPen(QPen(QColor(205, 205, 205, 120), 1.0))
+            p.drawLines(_qlines(cross))
+            wg = to_widget(ground)
+            wg = wg[np.all(np.isfinite(wg), 1)]
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(205, 205, 205, 130))
+            for x, y in wg.tolist():
+                p.drawEllipse(QPointF(x, y), 1.8, 1.8)
+        p.restore()
+
+    def _draw_ref_lines(self, p, xf, view) -> None:
+        """World reference lines through the origin, seen through the camera:
+        the X axis in red, the Y axis in green (vertical) and the Z axis in blue,
+        long enough to cross the whole view and bent by the lens like the grid."""
+        s = self.ctx.settings
+        L = max(scene_extent(self.ctx), 1e-6) * 200.0
+        # dense near the origin, sparse far out: segments stay short on screen
+        t = np.geomspace(1e-4, 1.0, 400) * L
+        t = np.r_[-t[::-1], 0.0, t]
+        a = max(0.0, min(1.0, float(s.ref_opacity)))
+        diag = float(np.hypot(xf.ww, xf.wh))
+        p.save()
+        p.setRenderHint(p.RenderHint.Antialiasing, True)
+        for axis, col in ((0, QColor(255, 50, 50)), (1, QColor(70, 235, 70)), (2, QColor(70, 130, 255))):
+            pts = np.zeros((len(t), 3))
+            pts[:, axis] = t
+            seg = np.stack([pts[:-1], pts[1:]], 1)
+            w = self.world_to_widget(view, seg.reshape(-1, 3), xf)[0].reshape(-1, 2, 2)
+            ok = np.all(np.isfinite(w), (1, 2))
+            ok &= np.linalg.norm(w[:, 1] - w[:, 0], axis=1) < 0.25 * diag   # pieces crossing the camera plane
+            col.setAlphaF(a)
+            p.setPen(QPen(col, 2.5))        # wider than the grid: the X axis lies in the grid plane
+            p.drawLines(_qlines(w[ok]))
+        p.restore()
+
+    def _draw_frame(self, p, xf, view, cam) -> None:
+        """3DE-style frame lines: the camera's field of view (the pinhole image
+        rectangle) as dashed lines across the view, with size, camera and focal.
+        On the undistorted plate the plate's own edge (curved) shows how the lens
+        deforms it against these straight lines."""
+        x0, y0 = xf.image_to_widget(0.0, 0.0)
+        x1, y1 = xf.image_to_widget(float(view.width), float(view.height))
+        p.save()
+        fc = QColor(self.ctx.settings.frame_color)
+        fc.setAlpha(210)
+        p.setPen(QPen(fc, 1, Qt.DashLine))
+        for x in (x0, x1):
+            p.drawLine(QPointF(x, 0), QPointF(x, xf.wh))
+        for y in (y0, y1):
+            p.drawLine(QPointF(0, y), QPointF(xf.ww, y))
+        focal = xform.focal_mm(cam, xform.lens_of(self.ctx.project, cam), float(view.frame))
+        text = f"{view.width} x {view.height}, [{cam.name.upper()}], {focal:.2f} mm"
+        p.setPen(QColor(self.ctx.settings.frame_color))
+        fm = p.fontMetrics()
+        p.drawText(QPointF(x1 - fm.horizontalAdvance(text) - 4, y0 - 5), text)
+        p.restore()
 
     def _draw_cones(self, p, xf, view, cam) -> None:
         ext = scene_extent(self.ctx)
@@ -229,19 +551,20 @@ class PlateOverlay:
             x1, y1 = xf.image_to_widget(xf.img_w, xf.img_h)
             extra = {"viewport_px": (ww * dpr, wh * dpr),
                      "plate_rect": (x0 * dpr, y0 * dpr, x1 * dpr, y1 * dpr), "gain": 4.0}
-            for m in ctx.project.meshes:
+            for m in self.meshes():
                 if m.display == "hidden":
                     continue
-                md = ctx.mesh_data(m)
+                md = display_data(ctx, m)           # a lidar scan: its lighter copy
                 if not len(md.tris):
                     continue
                 V = xform.apply(ctx.mesh_world(m), md.vertices)
-                px, depth, front = plate_proj.project_vertices(view, V)
-                keep = front[md.tris].all(1)
+                _px, depth, front = plate_proj.project_vertices(view, V)
+                w, _f = self.world_to_widget(view, V, xf, fallback=True)
+                keep = front[md.tris].all(1) & np.all(np.isfinite(w[md.tris]), (1, 2))
                 tris = md.tris[keep]
                 if not len(tris):
                     continue
-                w = self.to_widget(np.where(np.isfinite(px), px, 0), xf)
+                w = np.where(np.isfinite(w), w, 0)
                 F = ww / 2.0
                 d = np.where(front, depth, 1.0)
                 P = np.stack([(w[:, 0] - ww / 2) * d / F, -(w[:, 1] - wh / 2) * d / F, -d], 1)
@@ -300,9 +623,7 @@ class LineupPick3D:
         mesh = self.lu.ctx.project.find(hit[1])
         W = self.lu.ctx.mesh_world(mesh)
         md = self.lu.ctx.mesh_data(mesh)
-        V = xform.apply(W, md.vertices)
-        scr, _ok = view.vc.to_screen(V)
-        k = raycast.nearest_vertex_screen(scr, (sx, sy), 12.0)
+        k, _d = heavy.nearest_vertex(md, W, view.vc.to_screen, (sx, sy), 12.0)
         if k >= 0:
             self.lu.start_pick(mesh, md.vertices[k], k)
         else:
@@ -402,11 +723,8 @@ class Lineup:
             md = self.ctx.mesh_data(m)
             if not len(md.vertices):
                 continue
-            V = xform.apply(self.ctx.mesh_world(m), md.vertices)
-            px, front = view.project(V)
-            k = raycast.nearest_vertex_screen(np.where(front[:, None], px, np.nan), xy, tol)
+            k, d = heavy.nearest_vertex(md, self.ctx.mesh_world(m), view.project, xy, tol)
             if k >= 0:
-                d = float(np.linalg.norm(px[k] - xy))
                 if best is None or d < best[0]:
                     best = (d, m, md.vertices[k], k)
         if best is None:

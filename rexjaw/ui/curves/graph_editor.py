@@ -56,6 +56,7 @@ class GraphEditor(QWidget):
 
     def __init__(self, session, frame_source=lambda: 1, parent=None):
         super().__init__(parent)
+        self.setProperty("hotkey_scope", "curves")     # hotkeys of the Curve Editor (rexjaw.ui.actions)
         self.session = session
         self.frame_source = frame_source
         self.clipboard: list[K.Clip] = []
@@ -165,21 +166,68 @@ class GraphEditor(QWidget):
         self.status_label.setStyleSheet(f"color: {theme.MUTED};")
         mrow.addWidget(self.status_label)
 
+        # 3DE: the curves left, the channel list on the right with View All under it
+        self.b_view_all = _btn("View All", "Frame every curve shown", self.view.frame_all)
+        self.tree.layout().addWidget(self.b_view_all)
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(self.tree)
-        split.addWidget(self.view)
-        split.setStretchFactor(1, 1)
-        split.setSizes([240, 700])
+        if theme.studio():
+            split.addWidget(self.view)
+            split.addWidget(self.tree)
+            split.setStretchFactor(0, 1)
+            split.setSizes([700, 240])
+        else:
+            split.addWidget(self.tree)
+            split.addWidget(self.view)
+            split.setStretchFactor(1, 1)
+            split.setSizes([240, 700])
+        # the tool rows sit in widgets: 3DE's Curve Editor shows none of them
+        # (set_tool_rows), its Edit menu opens them as dialogs (tool_dialog)
+        self.top_bar, self.filter_bar, self.maths_bar = QWidget(), QWidget(), QWidget()
+        for w, row in ((self.top_bar, top), (self.filter_bar, frow), (self.maths_bar, mrow)):
+            w.setLayout(row)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
-        lay.addLayout(top)
+        lay.addWidget(self.top_bar)
         lay.addWidget(split, 1)
-        lay.addLayout(frow)
-        lay.addLayout(mrow)
+        lay.addWidget(self.filter_bar)
+        lay.addWidget(self.maths_bar)
+        self._dialogs: dict[str, QDialog] = {}
         self._filter_changed()
         self._mode_changed()
         session.subscribe(self.refresh)
+
+    # ------------------------------------------------------------- 3DE look
+
+    def set_tool_rows(self, visible: bool) -> None:
+        """Show or hide RexJaw's tool rows (3DE's Curve Editor has none)."""
+        for w in (self.top_bar, self.filter_bar, self.maths_bar):
+            if w.parent() is self:
+                w.setVisible(visible)
+
+    def tool_dialog(self, which: str) -> QDialog:
+        """One tool row in a small window of its own ("filter": Filter Curves...,
+        "maths": Transform Curves...); it goes back when the window closes."""
+        bar = {"filter": self.filter_bar, "maths": self.maths_bar}[which]
+        d = self._dialogs.get(which)
+        if d is None:
+            d = QDialog(self)
+            d.setWindowTitle({"filter": "Filter Curves", "maths": "Transform Curves"}[which])
+            QVBoxLayout(d)
+            self._dialogs[which] = d
+
+            def back(_r=0, bar=bar, d=d):
+                d.layout().removeWidget(bar)
+                bar.setParent(self)
+                self.layout().addWidget(bar)
+                bar.setVisible(self.top_bar.isVisible())
+
+            d.finished.connect(back)
+        d.layout().addWidget(bar)
+        bar.show()
+        d.show()
+        d.raise_()
+        return d
 
     # ------------------------------------------------------------------ state
 
@@ -219,6 +267,8 @@ class GraphEditor(QWidget):
         pts = [n for n in (p.try_find(i) for i in dict.fromkeys(ids)) if isinstance(n, Point)]
         if not pts:
             pts = [n for n in (p.try_find(i) for i in self.tree.browser_ids) if isinstance(n, Point)]
+        if not pts:
+            pts = [pt for pt in p.points() if pt.solved]
         refs = [ChannelRef(pt.id, error_channel(c)) for pt in pts for c in pt.errors]
         self.view.deviation_refs = refs
         for r in refs:
@@ -462,9 +512,38 @@ class GraphEditor(QWidget):
     # ------------------------------------------------------------- locks, menus
 
     def lock_targets(self, locked: bool) -> int:
+        """Ctrl+L / Ctrl+Shift+L: with keys selected on camera / object channels,
+        lock (unlock) those frames; otherwise lock the selected channels."""
+        n = self.lock_frames(locked)
+        if n:
+            return n
         n = self.tree.lock_selected(locked)
         self.status_label.setText(f"{'Locked' if locked else 'Unlocked'} {n} channel{'s' if n != 1 else ''}")
         return n
+
+    def lock_frames(self, locked: bool) -> int:
+        """Lock / unlock the frames of the selected keys (camera and object
+        channels only, see core/curves/frame_locks.py). Returns frames changed."""
+        from rexjaw.core.curves import frame_locks as FL
+
+        sel = self.view.selection()
+        by_node: dict[str, dict] = {}
+        nf = 0
+        for ref, frames in sel.items():
+            node = self.session.project.try_find(ref.node_id)
+            if node is None or not FL.lockable(node, ref.channel) or not frames:
+                continue
+            by_node.setdefault(node.id, {})[ref.channel] = sorted(frames)
+            nf += len(frames)
+        cmds = []
+        for nid, items in by_node.items():
+            cmds += FL.set_many_cmds(self.session.project.find(nid), items, locked)
+        if not cmds:
+            return 0
+        self.session.batch("Lock frames" if locked else "Unlock frames", cmds)
+        self.status_label.setText(f"{'Locked' if locked else 'Unlocked'} {nf} key frame{'s' if nf != 1 else ''}"
+                                  " (Calc and post filters keep locked frames)")
+        return nf
 
     def _view_menu(self, gpos) -> None:
         m = QMenu(self)
@@ -478,6 +557,9 @@ class GraphEditor(QWidget):
         m.addAction("Copy", self.copy)
         m.addAction("Paste at current frame", self.paste_at_frame)
         m.addAction("Paste in place", self.paste_in_place)
+        m.addSeparator()
+        m.addAction("Lock frames of selected keys", lambda: self.lock_frames(True))
+        m.addAction("Unlock frames of selected keys", lambda: self.lock_frames(False))
         m.addSeparator()
         m.addAction("Select all keys", self.view.select_all)
         m.addAction("Clear key selection", self.view.clear_selection)

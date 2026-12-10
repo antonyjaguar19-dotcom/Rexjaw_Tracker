@@ -73,6 +73,12 @@ class ViewCamera:
     shot: CameraView | None = None
     film_zoom: float = 1.0
     film_pan: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    # through-camera with the lens (3DE lineup style): the raw plate, and the 3D
+    # bent by the lens; screen mapping and picking go through distort/undistort.
+    lens_distort: bool = False
+    # set only while the 3D is drawn off screen in ideal (undistorted) plate
+    # pixels: the (x0, y0, x1, y1) ideal rect the offscreen target covers
+    fbo_ideal: tuple[float, float, float, float] | None = None
 
     # ------------------------------------------------------------- matrices
 
@@ -118,10 +124,39 @@ class ViewCamera:
         cy = self.height / 2 + self.film_pan[1]
         return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
 
+    @property
+    def distorting(self) -> bool:
+        """Through-camera with the lens applied (the plate is shown as shot)."""
+        return (self.kind == "camera" and self.shot is not None and self.lens_distort
+                and self.shot.distorting)
+
+    def plate_to_widget(self, px) -> np.ndarray:
+        """Plate pixels (full res, top-left origin) to widget pixels."""
+        x0, y0, x1, y1 = self.plate_rect()
+        px = np.asarray(px, np.float64).reshape(-1, 2)
+        return np.stack([x0 + px[:, 0] / self.shot.width * (x1 - x0),
+                         y0 + px[:, 1] / self.shot.height * (y1 - y0)], 1)
+
+    def widget_to_plate(self, xy) -> np.ndarray:
+        x0, y0, x1, y1 = self.plate_rect()
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        return np.stack([(xy[:, 0] - x0) / max(1e-9, x1 - x0) * self.shot.width,
+                         (xy[:, 1] - y0) / max(1e-9, y1 - y0) * self.shot.height], 1)
+
     def proj_matrix(self) -> np.ndarray:
         near, far = self.clip()
         if self.kind in _ORTHO:
             return ortho(self.ortho_half, self.aspect, near, far)
+        if self.kind == "camera" and self.shot is not None and self.fbo_ideal is not None:
+            # offscreen: the ideal plate rect fbo_ideal fills the whole target
+            p = self.shot.gl_projection(max(near, 0.1), far)
+            W, H = float(self.shot.width), float(self.shot.height)
+            ix0, iy0, ix1, iy1 = self.fbo_ideal
+            iw, ih = max(1e-9, ix1 - ix0), max(1e-9, iy1 - iy0)
+            a = np.array([[W / iw, 0, 0, W / iw - 1 - 2 * ix0 / iw],
+                          [0, H / ih, 0, 1 - H / ih + 2 * iy0 / ih],
+                          [0, 0, 1, 0], [0, 0, 0, 1]], np.float64)
+            return a @ p
         if self.kind == "camera" and self.shot is not None:
             p = self.shot.gl_projection(max(near, 0.1), far)
             # map plate NDC into the plate rect inside the widget
@@ -149,10 +184,14 @@ class ViewCamera:
         y = (1 - h[:, 1] / ws) * 0.5 * self.height
         out = np.stack([x, y], 1)
         out[~ok] = np.nan
+        if self.distorting and self.fbo_ideal is None and ok.any():
+            out[ok] = self.plate_to_widget(self.shot.distort(self.widget_to_plate(out[ok])))
         return out, ok
 
     def ray(self, sx: float, sy: float) -> tuple[np.ndarray, np.ndarray]:
         """World ray (origin, unit direction) through a widget pixel."""
+        if self.distorting and self.fbo_ideal is None:
+            sx, sy = self.plate_to_widget(self.shot.undistort(self.widget_to_plate([(sx, sy)])))[0]
         inv = np.linalg.inv(self.mvp())
         nx, ny = 2 * sx / self.width - 1, 1 - 2 * sy / self.height
         a = inv @ np.array([nx, ny, -1.0, 1.0])

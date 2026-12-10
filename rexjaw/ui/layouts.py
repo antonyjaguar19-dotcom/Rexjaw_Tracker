@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QMainWindow
 
 from rexjaw.core.config import config_dir
 
-BUILT_IN = ("Tracking", "Solving", "Lineup")
+BUILT_IN = ("Default", "Tracking", "Overview", "Tracking Only", "Autotracking", "Timeline", "Lens", "Motion Curves",
+            "Orientation", "Lineup", "Solving")
+STATE_VERSION = 6   # window states saved by an earlier arrangement no longer fit
 
 
 class LayoutManager:
@@ -44,14 +46,18 @@ class LayoutManager:
         return list(BUILT_IN) + extra
 
     def apply(self, name: str) -> None:
-        state = self.saved.get(name)
-        if state and self.window.restoreState(QByteArray(base64.b64decode(state))):
+        if self.restore(name):
             return
         if name in BUILT_IN:
             self.arrange_builtin(name)
 
+    def restore(self, name: str) -> bool:
+        """Restore a saved state; False when there is none or it is from the old UI."""
+        state = self.saved.get(name)
+        return bool(state) and self.window.restoreState(QByteArray(base64.b64decode(state)), STATE_VERSION)
+
     def save_current(self, name: str) -> None:
-        raw = bytes(self.window.saveState().data())
+        raw = bytes(self.window.saveState(STATE_VERSION).data())
         self.saved[name] = base64.b64encode(raw).decode("ascii")
         self._write()
 

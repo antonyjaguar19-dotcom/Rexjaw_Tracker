@@ -7,6 +7,7 @@ from rexjaw.core.project_io import load_project
 from rexjaw.core.scene import Track2D
 from rexjaw.core.track import data as D
 from rexjaw.core.track import masks as Mk
+from rexjaw.core.track import weights as W
 from rexjaw.core.track.weights import fade_values, frame_weight
 
 
@@ -69,12 +70,13 @@ def test_fade_values_and_weight_curve(scene):
     assert w[:4].tolist() == pytest.approx([0.25, 0.5, 0.75, 1.0])
     assert w[9] == pytest.approx(1 / 3) and w[8] == pytest.approx(2 / 3)
     assert w[10] == pytest.approx(0.25)    # the gap starts a new run
-    s.batch("fade", D.set_point_settings_cmds(s.project, [p.id], fade_in=4, fade_out=4))
-    # weights re-bake whenever the track is edited through the tracking tools
+    # fade lengths switch timeline weight blending on for every camera of the point;
+    # the weights follow track edits by themselves (nothing is baked)
+    s.batch("fade", D.weight_cmds(p, 4, 4))
     s.batch("v", D.set_valid_cmds(s.project, p, cam.id, [10], False))
-    wc = p.curves[D.weight_channel(cam.id)]
-    assert wc.evaluate(1) == pytest.approx(0.2) and wc.evaluate(10) == 0.0
-    s.set_attr(p.id, "weight", 2.0)
+    assert D.weight_channel(cam.id) not in p.curves
+    assert frame_weight(p, cam.id, 1) == pytest.approx(0.2) and frame_weight(p, cam.id, 10) == 0.0
+    s.batch("w", W.settings_cmds(p, [cam.id], weight=2.0))
     assert frame_weight(p, cam.id, 5) == pytest.approx(2.0)
     assert frame_weight(p, cam.id, 9) == pytest.approx(2.0 * 0.2)   # end of the run 1..9
     assert frame_weight(p, cam.id, 10) == 0.0

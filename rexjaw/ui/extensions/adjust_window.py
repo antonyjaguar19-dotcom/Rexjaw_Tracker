@@ -19,15 +19,17 @@ import threading
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QProgressBar, QPushButton, QSpinBox,
-                               QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QSplitter, QTabBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from rexjaw.ui import theme
 from rexjaw.core.adjust import params as P
 from rexjaw.core.adjust.search import MODE_LABELS, MODES, AdjustSettings, ParamRange, Trial
 
 log = logging.getLogger("rexjaw.adjust")
 
+LIVE_ROWS = 100      # rows shown while a search runs
 PARAM_COLS = ("On", "Parameter", "Current", "Start", "Min", "Max", "Steps")
 
 
@@ -62,7 +64,7 @@ class ErrorChart(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(46, 10, -10, -24)
-        p.fillRect(self.rect(), QColor("#1e2124"))
+        theme.paint_well(p, self.rect(), "#242524")
         p.setPen(QPen(QColor("#555b61")))
         p.drawRect(r)
         p.setPen(QColor("#c8ccd0"))
@@ -102,7 +104,7 @@ class ErrorChart(QWidget):
             p.setBrush(QBrush(QColor("#ffcc00")))
             p.setPen(QPen(QColor("#ffcc00"), 1))
             p.drawEllipse(q, 5, 5)
-        p.setPen(QColor("#8b9197"))
+        p.setPen(QColor("#9b9c96"))
         f = QFont(p.font())
         f.setPointSizeF(max(6.0, f.pointSizeF() - 1))
         p.setFont(f)
@@ -128,6 +130,8 @@ class AdjustWindow(QWidget):
         self.bridge.progress.connect(self._progress)
         self.bridge.finished.connect(self._finished)
 
+        # Laid out as 3DE's window: the error graph on top, the parameters under
+        # it, Advanced Options folded below, the buttons along the bottom.
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
         self.cameras = QComboBox()
@@ -139,14 +143,18 @@ class AdjustWindow(QWidget):
         top.addWidget(self.cameras)
         top.addWidget(self.b_reload)
         top.addStretch(1)
-        lay.addLayout(top)
 
+        # Lens / Camera tabs, and the two buttons most shots need
+        self.tabs = QTabBar()
+        for label in ("All", "Lens", "Camera"):
+            self.tabs.addTab(label)
+        self.tabs.currentChanged.connect(lambda _i: self._filter_tab())
         self.table = QTableWidget(0, len(PARAM_COLS))
         self.table.setHorizontalHeaderLabels(PARAM_COLS)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
-        lay.addWidget(self.table, 2)
+        self.table.itemChanged.connect(lambda _it: self._update_estimate())
 
         form = QFormLayout()
         row = QHBoxLayout()
@@ -169,7 +177,7 @@ class AdjustWindow(QWidget):
         row = QHBoxLayout()
         self.refine = QCheckBox("Start each trial from the current solve")
         self.refine.setChecked(True)
-        self.use_panel = QCheckBox("Use the Solver panel's settings")
+        self.use_panel = QCheckBox("Use the Calc Settings")
         self.use_panel.setChecked(True)
         self.use_panel.setToolTip("Camera motion, frame range, robust loss, iterations... from the Solver panel")
         self.workers = QSpinBox()
@@ -180,59 +188,109 @@ class AdjustWindow(QWidget):
         row.addWidget(QLabel("Processes"))
         row.addWidget(self.workers)
         form.addRow("Trials", row)
-        lay.addLayout(form)
 
-        row = QHBoxLayout()
-        self.b_start = QPushButton("Start")
+        self.b_brute = QPushButton("Brute Force All")
+        self.b_brute.setToolTip("Try every value between Min and Max of the ticked parameters (the focal length "
+                                "when none is ticked)")
+        self.b_brute.clicked.connect(self.brute_force_all)
+        self.b_adjust = QPushButton("Adaptive All")
+        self.b_adjust.setToolTip("Start from the project's current values and let the solver fine-tune the ticked "
+                                 "parameters. A search result counts only once you press Use Result.")
+        self.b_adjust.clicked.connect(self.adjust)
+        self.b_start = QPushButton("Adjust...")
+        self.b_start.setObjectName("bigButton")
+        self.b_start.setToolTip("Run the search set in Advanced Options on the ticked parameters")
         self.b_start.clicked.connect(self.start)
         self.b_cancel = QPushButton("Cancel")
         self.b_cancel.setEnabled(False)
         self.b_cancel.clicked.connect(self.cancel)
         self.b_measure = QPushButton("Measure current error")
         self.b_measure.clicked.connect(self.measure)
+        self.b_none = QPushButton("- All")
+        self.b_none.setToolTip("Untick every parameter")
+        self.b_none.clicked.connect(lambda: self.tick_all(False))
+        self.b_every = QPushButton("+ All")
+        self.b_every.setToolTip("Tick every parameter shown")
+        self.b_every.clicked.connect(lambda: self.tick_all(True))
         self.estimate = QLabel("")
-        row.addWidget(self.b_start)
-        row.addWidget(self.b_cancel)
-        row.addWidget(self.b_measure)
-        row.addWidget(self.estimate, 1)
-        lay.addLayout(row)
         self.bar = QProgressBar()
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        lay.addWidget(self.bar)
-        lay.addWidget(self.status)
 
-        split = QSplitter(Qt.Horizontal)
         self.results = QTableWidget(0, 3)
+        self.results.setHorizontalHeaderLabels(["#", "Stage", "Error (px)"])
         self.results.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.results.setSelectionMode(QAbstractItemView.SingleSelection)
         self.results.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.results.verticalHeader().hide()
-        split.addWidget(self.results)
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
         self.chart_param = QComboBox()
         self.chart_param.currentIndexChanged.connect(lambda _i: self._update_chart())
-        rl.addWidget(self.chart_param)
         self.chart = ErrorChart()
-        rl.addWidget(self.chart, 1)
         self.uncertainty = QLabel("")
         self.uncertainty.setWordWrap(True)
-        rl.addWidget(self.uncertainty)
-        split.addWidget(right)
-        split.setSizes([520, 480])
-        lay.addWidget(split, 3)
-
-        row = QHBoxLayout()
-        self.b_apply_best = QPushButton("Apply best")
+        self.b_clear = QPushButton("Clear")
+        self.b_clear.setToolTip("Forget the trials shown")
+        self.b_clear.clicked.connect(self.clear_results)
+        self.b_apply_best = QPushButton("Use Result")
         self.b_apply_best.clicked.connect(self.apply_best)
-        self.b_apply_row = QPushButton("Apply selected")
+        self.b_apply_row = QPushButton("Use Selected Row")
         self.b_apply_row.clicked.connect(self.apply_selected)
         for b in (self.b_apply_best, self.b_apply_row):
             b.setEnabled(False)
+
+        # ---- top: the graph (and the trials beside it)
+        graph = QWidget()
+        gl = QVBoxLayout(graph)
+        gl.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addWidget(self.chart_param)
+        row.addStretch(1)
+        gl.addLayout(row)
+        gl.addWidget(self.chart, 1)
+        row = QHBoxLayout()
+        row.addWidget(self.uncertainty, 1)
+        row.addWidget(self.b_clear)
+        gl.addLayout(row)
+        upper = QSplitter(Qt.Horizontal)
+        upper.addWidget(graph)
+        upper.addWidget(self.results)
+        upper.setSizes([680, 320])
+        # ---- the parameters
+        params = QWidget()
+        pl = QVBoxLayout(params)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addLayout(top)
+        pl.addWidget(self.tabs)
+        pl.addWidget(self.table, 1)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(upper)
+        split.addWidget(params)
+        split.setSizes([380, 300])
+        lay.addWidget(split, 1)
+        # ---- Advanced Options (folded, as in 3DE)
+        from rexjaw.ui.fold import FoldSection
+
+        adv = FoldSection("Advanced Options", open_=False)
+        box = QWidget()
+        box.setLayout(form)
+        adv.row("", box)
+        row = QHBoxLayout()
+        row.addWidget(self.b_measure)
+        row.addWidget(self.estimate, 1)
+        holder = QWidget()
+        holder.setLayout(row)
+        adv.row("", holder)
+        self.advanced = adv
+        lay.addWidget(adv)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.status)
+        # ---- the buttons along the bottom
+        row = QHBoxLayout()
+        for b in (self.b_brute, self.b_adjust, self.b_none, self.b_every):
             row.addWidget(b)
         row.addStretch(1)
+        for b in (self.b_apply_row, self.b_apply_best, self.b_cancel, self.b_start):
+            row.addWidget(b)
         lay.addLayout(row)
 
         self.timer = QTimer(self)
@@ -250,6 +308,7 @@ class AdjustWindow(QWidget):
         """Rebuild the parameter list from the project (keeps ticks and ranges by key)."""
         old = {r.key: r for r in self.ranges(all_rows=True)} if self.table.rowCount() else {}
         self.defs = P.list_parameters(self.session.project, self.camera_ids())
+        self.table.blockSignals(True)
         self.table.setRowCount(len(self.defs))
         for i, d in enumerate(self.defs):
             prev = old.get(d.key)
@@ -261,7 +320,7 @@ class AdjustWindow(QWidget):
             name.setFlags(Qt.ItemIsEnabled)
             if d.note:
                 name.setToolTip(d.note)
-                name.setForeground(QBrush(QColor("#ff9500" if d.animated else "#8b9197")))
+                name.setForeground(QBrush(QColor("#ff9500" if d.animated else "#9b9c96")))
             self.table.setItem(i, 1, name)
             cur = QTableWidgetItem(f"{d.current:.6g}")
             cur.setFlags(Qt.ItemIsEnabled)
@@ -280,8 +339,63 @@ class AdjustWindow(QWidget):
             st.setValue(prev.steps if prev else 11)
             st.valueChanged.connect(lambda _v: self._update_estimate())
             self.table.setCellWidget(i, 6, st)
-        self.table.itemChanged.connect(lambda _it: self._update_estimate())
+        self.table.blockSignals(False)
+        self._filter_tab()
         self._update_estimate()
+
+    def tick_all(self, on: bool) -> None:
+        """3DE's + All / - All: tick (or untick) every parameter shown."""
+        self.table.blockSignals(True)
+        for i, d in enumerate(self.defs):
+            it = self.table.item(i, 0)
+            if it is not None and not d.animated and (not on or not self.table.isRowHidden(i)):
+                it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.table.blockSignals(False)
+        self._update_estimate()
+
+    def clear_results(self) -> None:
+        """Clear: forget the trials (nothing in the project changes)."""
+        if self.running:
+            return
+        self.result = None
+        self.results.setRowCount(0)
+        self.chart_param.clear()
+        self.chart.set_data([], [])
+        self.uncertainty.setText("")
+        for b in (self.b_apply_best, self.b_apply_row):
+            b.setEnabled(False)
+
+    def _filter_tab(self) -> None:
+        kind = {1: "lens", 2: "camera"}.get(self.tabs.currentIndex())
+        for i, d in enumerate(self.defs):
+            node = self.session.project.try_find(d.node_id)
+            self.table.setRowHidden(i, kind is not None and (node is None or node.KIND != kind))
+
+    def _tick_default(self) -> None:
+        """With nothing ticked, search the focal length of the first lens."""
+        if self.ranges():
+            return
+        for d in self.defs:
+            if d.field == "focal_mm" and not d.animated:
+                self.set_param(d.key, True)
+                return
+
+    def brute_force_all(self) -> None:
+        self._tick_default()
+        self.mode.setCurrentIndex(self.mode.findData("brute"))
+        self.start()
+
+    def adjust(self) -> None:
+        """Fine-tune from the project's current values. A finished search is not
+        used until Use Result puts it in the project (as in 3DE)."""
+        self._tick_default()
+        self.reload()                       # current values as the project has them now
+        for r in self.ranges():
+            d = next((d for d in self.defs if d.key == r.key), None)
+            if d is not None:
+                self.set_param(r.key, True, start=d.current)
+        self.mode.setCurrentIndex(self.mode.findData("straight"))
+        self.start()
 
     def row_of(self, key: str) -> int:
         for i, d in enumerate(self.defs):
@@ -369,7 +483,8 @@ class AdjustWindow(QWidget):
         self._stop.clear()
         self.result = None
         self._live = []
-        self.b_start.setEnabled(False)
+        for b in (self.b_start, self.b_brute, self.b_adjust):
+            b.setEnabled(False)
         self.b_cancel.setEnabled(True)
         self.b_apply_best.setEnabled(False)
         self.b_apply_row.setEnabled(False)
@@ -391,7 +506,6 @@ class AdjustWindow(QWidget):
         self.thread.start()
         self.timer.start()
         if wait:
-            from PySide6.QtWidgets import QApplication
             while self.running:
                 self.thread.join(0.02)
                 QApplication.processEvents()
@@ -412,14 +526,15 @@ class AdjustWindow(QWidget):
         if self._dirty_results and self.running:
             from rexjaw.core.adjust.search import AdjustResult
             self._dirty_results = False
-            self._show(AdjustResult(self._settings, list(self._live)))
+            self._show(AdjustResult(self._settings, list(self._live)), limit=LIVE_ROWS)
 
     def _finished(self, res, err) -> None:
         if self.thread is not None:
             self.thread.join()
         self.thread = None
         self.timer.stop()
-        self.b_start.setEnabled(True)
+        for b in (self.b_start, self.b_brute, self.b_adjust):
+            b.setEnabled(True)
         self.b_cancel.setEnabled(False)
         self.bar.setRange(0, 1)
         self.bar.setValue(1 if res is not None and not res.cancelled else 0)
@@ -451,9 +566,10 @@ class AdjustWindow(QWidget):
                 return d.label
         return key
 
-    def _show(self, res) -> None:
+    def _show(self, res, limit: int = 0) -> None:
+        """`limit`: only the best rows (while a search runs; the full list comes at the end)."""
         keys = res.keys
-        self._rows: list[Trial] = res.ranked()
+        self._rows: list[Trial] = res.ranked()[:limit or None]
         self.results.setColumnCount(3 + len(keys))
         self.results.setHorizontalHeaderLabels(["#", "Stage"] + [self._label(k) for k in keys] + ["Error (px)"])
         self.results.setRowCount(len(self._rows))
@@ -554,6 +670,14 @@ class AdjustWindow(QWidget):
         super().closeEvent(ev)
 
 
+def _prewarm() -> None:
+    try:
+        from rexjaw.core.adjust import pool
+        pool.prewarm()
+    except Exception:
+        log.exception("Could not start the adjustment workers early")
+
+
 def install(window):
     holder: dict = {}
 
@@ -566,6 +690,8 @@ def install(window):
         w.show()
         w.raise_()
         w.activateWindow()
+        if QApplication.platformName() != "offscreen":   # start the workers now, so the first search starts at once
+            threading.Thread(target=_prewarm, name="adjust-prewarm", daemon=True).start()
         return w
 
     window.solve_menu.addSeparator()

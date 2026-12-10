@@ -1,13 +1,16 @@
 """Viewport tools for tracking: the point tool and the occlusion mask tool.
 
 Point tool (default tool of the 2D viewport):
-  * click on the plate: new point in the selected group, keyed on this frame
-  * Ctrl+click: move the selected point's key on this frame to the click
-  * click a point marker: select it (Ctrl+click on a marker adds it)
+  * Ctrl+click on the plate: new point in the selected group, keyed on this frame; on the
+    first frame of the range it sets the direction to forward, on the last to backward
+  * Ctrl+Shift+click: new point that tracks backwards only
+  * Alt+click a point: select it; Alt+drag: select every point in the rectangle
+    (Alt+Shift adds to the selection); Alt+click on empty plate clears it
+  * click a point marker: select it too
   * drag the selected point's centre: move its position on this frame (keyed)
   * drag a corner of the inner (pattern) or outer (search) box: resize it
   * drag the knob above the pattern box: rotate both boxes
-  * manual keyframe mode (Shift+K): every click keys the selected point and
+  * manual keyframe mode (Shift+K): every click (or Ctrl+click) keys the selected point and
     steps one frame; frames between keys are interpolated
 
 Mask tool (M): click to add polygon corners, double-click or Enter to close,
@@ -63,6 +66,8 @@ class PointTool(_Geo):
     def __init__(self, ctl):
         super().__init__(ctl)
         self.drag: dict | None = None
+        self.band: tuple | None = None     # (x0, y0, x1, y1) widget px while Alt+dragging
+        self._band_add = False
         self.preview: dict | None = None   # {"id", "xy", "pattern", "search", "angle"} while dragging
 
     # ---------------------------------------------------------- geometry
@@ -120,20 +125,29 @@ class PointTool(_Geo):
     # ------------------------------------------------------------- events
 
     def press(self, e, ix, iy) -> bool:
-        if e.button() != Qt.LeftButton or e.modifiers() & Qt.ShiftModifier:
+        ctrl = bool(e.modifiers() & Qt.ControlModifier)
+        shift = bool(e.modifiers() & Qt.ShiftModifier)
+        if e.button() != Qt.LeftButton or (shift and not ctrl):
             return False
         ctl = self.ctl
         if ctl.camera() is None:
             return False
         wx, wy = _pos(e)
         px, py = self.to_plate(ix, iy)
-        ctrl = bool(e.modifiers() & Qt.ControlModifier)
         cur = ctl.current_point()
         if ctl.manual_mode and cur is not None:
             ctl.place(px, py)
             ctl.window.playback.step(1)
             return True
-        if cur is not None and not ctrl:
+        if ctrl:      # always a new point, however close to another one
+            ctl.place(px, py, new_point=True)
+            first, last = ctl.frame_range()
+            if shift:
+                ctl.set_direction("backward")
+            elif first < last and ctl.frame in (first, last):     # only one way to go
+                ctl.set_direction("forward" if ctl.frame == first else "backward")
+            return True
+        if cur is not None:
             h = self._hit_handle(cur, wx, wy)
             if h is not None and not D.is_locked(cur):
                 s = D.settings_for(ctl.project, cur.id)
@@ -144,19 +158,47 @@ class PointTool(_Geo):
                 return True
         hit = self._hit_point(wx, wy)
         if hit is not None:
-            ids = [p.id for p in ctl.selected_points()]
-            if ctrl:
-                ids = [i for i in ids if i != hit.id] if hit.id in ids else ids + [hit.id]
-                ctl.select(ids)
-            else:
-                ctl.select([hit.id])
+            ctl.select([hit.id])
             return True
-        if ctrl:
-            if cur is not None:
-                ctl.place(px, py)
-            return True
-        ctl.place(px, py, new_point=True)
+        ctl.message("Ctrl+click makes a point. Alt+drag selects points.", 3000)
         return True
+
+    # Alt+left selects (the viewport calls these; other tools leave Alt+left to pan)
+    def alt_press(self, e) -> bool:
+        if self.ctl.camera() is None:
+            return False
+        x, y = _pos(e)
+        self.band = (x, y, x, y)
+        self._band_add = bool(e.modifiers() & Qt.ShiftModifier)
+        return True
+
+    def alt_move(self, e) -> None:
+        if self.band is not None:
+            self.band = (*self.band[:2], *_pos(e))
+
+    def alt_release(self, e) -> None:
+        if self.band is None:
+            return
+        x0, y0 = self.band[:2]
+        x1, y1 = _pos(e)
+        self.band = None
+        if math.hypot(x1 - x0, y1 - y0) < 4:
+            hit = self._hit_point(x1, y1)
+            ids = [] if hit is None else [hit.id]
+        else:
+            ids = self._points_in(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        if self._band_add:
+            have = [p.id for p in self.ctl.selected_points()]
+            ids = have + [i for i in ids if i not in have]
+        self.ctl.select(ids)
+
+    def _points_in(self, x0, y0, x1, y1) -> list[str]:
+        cam_id, frame, proj = self.ctl.camera_id, self.ctl.frame, self.ctl.project
+        pts = [(p, p.tracks[cam_id].at(frame)) for p in proj.points()
+               if cam_id in p.tracks and not D.is_hidden(proj, p.id)]
+        pts = [(p, xy) for p, xy in pts if xy is not None]
+        w = self.to_widget([xy for _p, xy in pts])
+        return [p.id for (p, _xy), (a, b) in zip(pts, w) if x0 <= a <= x1 and y0 <= b <= y1]
 
     def move(self, e, ix, iy) -> bool:
         if self.drag is None:

@@ -25,7 +25,7 @@ Other fields (edited through `Session.set_data` / `set_track`): `distortion`, `d
 
 ## Camera (`camera`)
 
-Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, kind: 'str' = 'sequence', lens_id: 'str' = '', rotation_order: 'str' = 'ZXY', stereo_partner_id: 'str' = '', footage: 'str' = '', input_colorspace: 'str' = '', width: 'int' = 0, height: 'int' = 0, layer: 'str' = '', first_frame: 'int' = 1, last_frame: 'int' = 100, fps: 'float' = 24.0, frame_offset: 'int' = 0, sync_rate: 'float' = 1.0, interocular: 'float' = 6.5, convergence: 'float' = 0.0, filmback: 'tuple[float, float]' = (36.0, 24.0), pixel_aspect: 'float' = 1.0, rolling_shutter: 'bool' = False, rs_readout: 'float' = 0.0, ic_exposure: 'float' = 0.0, ic_gamma: 'float' = 1.0, ic_contrast: 'float' = 1.0, ic_saturation: 'float' = 1.0, ic_sharpen: 'float' = 0.0, ic_channel: 'str' = 'rgb', ic_invert: 'bool' = False)
+Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, kind: 'str' = 'sequence', lens_id: 'str' = '', rotation_order: 'str' = 'ZXY', stereo_partner_id: 'str' = '', footage: 'str' = '', input_colorspace: 'str' = '', width: 'int' = 0, height: 'int' = 0, layer: 'str' = '', first_frame: 'int' = 1, last_frame: 'int' = 100, fps: 'float' = 24.0, frame_offset: 'int' = 0, sync_rate: 'float' = 1.0, interocular: 'float' = 6.5, convergence: 'float' = 0.0, filmback: 'tuple[float, float]' = (36.0, 24.0), pixel_aspect: 'float' = 1.0, rolling_shutter: 'bool' = False, rs_readout: 'float' = 0.0, ic_exposure: 'float' = 0.0, ic_gamma: 'float' = 1.0, ic_contrast: 'float' = 1.0, ic_saturation: 'float' = 1.0, ic_sharpen: 'float' = 0.0, ic_channel: 'str' = 'rgb', ic_invert: 'bool' = False, rootframe_a: 'int' = -2147483648, rootframe_b: 'int' = -2147483648, postfilter: 'dict' = <factory>, locked_frames: 'dict' = <factory>)
 
 | Attribute | Label | Type | Unit | Group | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -36,7 +36,7 @@ Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <fa
 | `stereo_partner_id` | Stereo partner | ref |  | Camera | id of a camera |
 | `interocular` | Interocular | float |  | Stereo | range -1000000.0 .. 1000000.0 |
 | `convergence` | Convergence | float | deg | Stereo | range -90 .. 90 |
-| `footage` | Footage | str |  | Footage |  |
+| `footage` | Live action footage | str |  | Footage |  |
 | `input_colorspace` | Colour space | colorspace |  | Footage |  |
 | `width` | Plate width | int | px | Footage | range 0 .. 100000 |
 | `height` | Plate height | int | px | Footage | range 0 .. 100000 |
@@ -57,10 +57,14 @@ Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <fa
 | `ic_sharpen` | Sharpen | float |  | Image controls | range 0.0 .. 5 |
 | `ic_channel` | Channel | enum |  | Image controls | one of rgb, red, green, blue, alpha, luma |
 | `ic_invert` | Invert | bool |  | Image controls |  |
+| `rootframe_a` | Rootframe A | int |  | Calc |  |
+| `rootframe_b` | Rootframe B | int |  | Calc |  |
+
+Other fields (edited through `Session.set_data` / `set_track`): `postfilter`, `locked_frames`
 
 ## PointGroup (`group`)
 
-PointGroup(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, kind: 'str' = 'object', camera_id: 'str' = '', pivot_pos: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), pivot_rot: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotation_order: 'str' = 'ZXY', pivot_parent_id: 'str' = '', solve_channels: 'str' = 'tx ty tz rx ry rz', points: 'list[Point]' = <factory>)
+PointGroup(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, kind: 'str' = 'object', camera_id: 'str' = '', pivot_pos: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), pivot_rot: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotation_order: 'str' = 'ZXY', pivot_parent_id: 'str' = '', solve_channels: 'str' = 'tx ty tz rx ry rz', points: 'list[Point]' = <factory>, postfilter: 'dict' = <factory>, locked_frames: 'dict' = <factory>)
 
 | Attribute | Label | Type | Unit | Group | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -73,11 +77,11 @@ PointGroup(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' =
 | `pivot_parent_id` | Pivot parent | ref |  | Pivot | id of a group |
 | `solve_channels` | Solved channels | str |  | Pivot |  |
 
-Other fields (edited through `Session.set_data` / `set_track`): `points`
+Other fields (edited through `Session.set_data` / `set_track`): `points`, `postfilter`, `locked_frames`
 
 ## Point (`point`)
 
-Point(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, color: 'str' = '#ffcc33', weight: 'float' = 1.0, passive: 'bool' = False, survey: 'str' = 'free', survey_pos: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), survey_weight: 'float' = 1.0, pos: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), solved: 'bool' = False, error_px: 'float' = 0.0, tracks: 'dict[str, Track2D]' = <factory>, errors: 'dict[str, Curve]' = <factory>)
+Point(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, color: 'str' = '#ffcc33', weight: 'float' = 1.0, passive: 'bool' = False, survey: 'str' = 'free', survey_pos: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), survey_weight: 'float' = 1.0, survey_source: 'str' = '', pos: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), solved: 'bool' = False, error_px: 'float' = 0.0, tracks: 'dict[str, Track2D]' = <factory>, errors: 'dict[str, Curve]' = <factory>, weighting: 'dict' = <factory>)
 
 | Attribute | Label | Type | Unit | Group | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -85,14 +89,15 @@ Point(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <fac
 | `color` | Colour | color |  | Display |  |
 | `weight` | Weight | float |  | Solve | range 0.0 .. 100.0 |
 | `passive` | Passive | bool |  | Solve |  |
-| `survey` | Survey | enum |  | Survey | one of free, approximate, exact |
+| `survey` | Survey | enum |  | Survey | one of free, approximate, exact, lineup |
 | `survey_pos` | Survey position | vec3 |  | Survey |  |
 | `survey_weight` | Survey weight | float |  | Survey | range 0.0 .. 1000000.0 |
+| `survey_source` | Survey from | str |  | Survey | result (read-only) |
 | `pos` | Solved position | vec3 |  | Result | result (read-only) |
 | `solved` | Solved | bool |  | Result | result (read-only) |
 | `error_px` | Average error | float | px | Result | result (read-only) |
 
-Other fields (edited through `Session.set_data` / `set_track`): `tracks`, `errors`
+Other fields (edited through `Session.set_data` / `set_track`): `tracks`, `errors`, `weighting`
 
 ## Constraint (`constraint`)
 

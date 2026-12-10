@@ -1,34 +1,213 @@
-"""Attribute editor: every value of the selected nodes, built from their AttrSpecs."""
+"""Attribute editor: every value of the selected nodes, built from their AttrSpecs.
+
+As in 3DE, tabs along the bottom pick what it shows: Project, Camera, Point
+Group, Point, 3D Model, Lens. Selecting something brings its tab to the front;
+clicking a tab shows the last thing of that kind that was selected (or the
+current camera, its lens, ...) without changing the selection."""
 from __future__ import annotations
 
 import logging
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QPlainTextEdit,
     QScrollArea,
     QSpinBox,
+    QSplitter,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
 
 from rexjaw.api import Session
 from rexjaw.core.scene import AttrSpec, Node
+from rexjaw.ui import theme
+from rexjaw.ui.fold import head_icon
 
 log = logging.getLogger("rexjaw.ui")
 
 _BIG = 1e9
+
+# (node kind, tab label), in 3DE's order
+TABS: tuple[tuple[str, str], ...] = (("project", "Project"), ("camera", "Camera"), ("group", "Point Group"),
+                                     ("point", "Point"), ("mesh", "3D Model"), ("lens", "Lens"))
+LABEL_WIDTH = 190      # the label column, the same in every section
+COMBO_WIDTH = 230      # 3DE's choice menus are short, not as wide as the editor
+
+# 3DE's sections and names for RexJaw's attributes: kind -> attr -> (section, label).
+# "General" is the first section, named after the tab ("Point Group").
+NAMES_3DE: dict[str, dict[str, tuple[str, str]]] = {
+    "project": {"units": ("General", "Scene Units")},
+    "point": {
+        "color": ("General", "Color"),
+        "passive": ("3D Calculation", "Calculation"),
+        "survey": ("3D Calculation", "Survey Type"),
+        "survey_pos": ("3D Calculation", "Position XYZ"),
+        "survey_weight": ("3D Calculation", "Approx. Survey Weight"),
+        "survey_source": ("3D Calculation", "Survey Source"),
+        "pos": ("Calculated Result", "Position XYZ"),
+        "solved": ("Calculated Result", "Calculated"),
+        "error_px": ("Calculated Result", "Average Deviation"),
+    },
+    "group": {
+        "kind": ("General", "Point Group Type"),
+        "camera_id": ("General", "Camera"),
+        "pivot_pos": ("Pivot Point", "Position XYZ"),
+        "pivot_rot": ("Pivot Point", "Rotation XYZ"),
+        "rotation_order": ("Pivot Point", "Rotation Order"),
+        "pivot_parent_id": ("Pivot Point", "Parent Point Group"),
+        "solve_channels": ("Pivot Point", "Calculated Channels"),
+    },
+    "mesh": {
+        "source": ("General", "Model File"),
+        "display": ("General", "Display Mode"),
+        "color": ("General", "Color"),
+        "translate": ("Position", "Position XYZ"),
+        "rotate": ("Position", "Rotation XYZ"),
+        "scale": ("Position", "Scale XYZ"),
+        "group_id": ("Position", "Point Group"),
+    },
+}
+# what 3DE writes in its choice menus
+CHOICES_3DE: dict[str, dict[str, str]] = {
+    "survey": {"free": "Survey Free", "approximate": "Approximately Surveyed", "exact": "Exactly Surveyed",
+               "lineup": "Lineup Only"},
+    "kind": {"camera": "Camera", "object": "Object", "mocap": "Mocap"},
+    "display": {"wireframe": "Wireframe", "shaded": "Shaded", "transparent": "Transparent", "hidden": "Hidden"},
+}
+# on/off attributes 3DE shows as a two-entry menu: (off text, on text)
+BOOL_MENUS = {("point", "passive"): ("Active - Calculate All", "Passive - Don't Calculate")}
+# 3DE's sections and rows of every tab, in its order: kind -> ((section, rows), ...).
+# A row is (3DE label, attribute | None[, look]): None is a row RexJaw has not got
+# yet, shown greyed ("Not in RexJaw yet"); look "chk" / "menu" / "btn" draws it as
+# 3DE does (a toggle, a choice menu, a button such as "Near Point..."). "-" is the
+# line after which a section lists RexJaw's own rows (3DE label None: RexJaw's
+# label). The footage's row has 3DE's Browse... button for a label. A section with no RexJaw row
+# starts folded. RexJaw attributes listed nowhere come after, in their own sections.
+_C, _M, _B = "chk", "menu", "btn"
+LAYOUT_3DE: dict[str, tuple] = {
+    "project": (
+        ("Calculation Settings", (("Point Finetuning", None), ("Minimum End Finetuning", None),
+                                  ("Maximum End Finetuning", None), ("Max. Zoom Curve End Finetuning", None))),
+        ("3D Rendering Settings", (("Grid Size", None), ("Near Clipping Plane (F1/F5)", None),
+                                   ("Far Clipping Plane (F1/F5)", None), ("Near Clipping Plane (F6)", None),
+                                   ("Far Clipping Plane (F6)", None), ("Motionblur Rendering Samples", None),
+                                   ("Line Rendering Width", None), ("Show Vertical Horizon Lines", None, _C),
+                                   ("Show Horizon Crosses", None, _C))),
+    ),
+    "camera": (
+        ("Camera", (("Camera Enabled", None, _C), ("Identifier", "name"), ("Camera Type", "kind"),
+                    ("Weight", None), ("Frame Range Calculation", None, _C), ("Frame Range", None), "-",
+                    (None, "rotation_order"))),
+        ("Live Action Footage", (("Proxy Footage", None, _M), ("Browse...", "footage"), ("Pattern", None),
+                                 ("Start", "first_frame"), ("End", "last_frame"), ("Step", None),
+                                 ("First Frame is Frame", None), ("Rate FPS", "fps"), ("Shutter Angle", None),
+                                 ("Image Type", None, _M), ("OpenEXR Import", None, _M), ("SXR Import", None, _M),
+                                 ("Resolution", ("width", "height")), "-", (None, "layer"))),
+        ("8 Bit Color Conversion", (("Black/White", None), ("Gamma", None), ("Softclip", None), "-",
+                                    (None, "input_colorspace"))),
+        ("Long-Lat Conversion", (("Long-Lat Conversion", None, _C), ("Resolution", None),
+                                 ("Horizontal Angle (Focal Length)", None))),
+        ("Lens", (("Lens...", "lens_id"), ("Focal Length", None, _M), ("Focus Distance", None, _M), "-",
+                  (None, "filmback"), (None, "pixel_aspect"))),
+        ("Distortion Grid", (("Grid Color", None, _M), ("Number of Columns", None), ("Number of Rows", None),
+                             ("Matrix Snapping Mode", None, _M), ("Snapping Noise Limit", None))),
+        ("Camera Constraints", (("Positional Camera Constraint", None, _M), ("Constraint Orientation", None, _M),
+                                ("Force Camera Path to Y", None, _C), ("Lock X Position Channel", None, _C),
+                                ("Lock Y Position Channel", None, _C), ("Lock Z Position Channel", None, _C),
+                                ("Lock X Rotation Channel", None, _C), ("Lock Y Rotation Channel", None, _C),
+                                ("Lock Z Rotation Channel", None, _C))),
+        ("Autotracking Settings", (("Active Points/Frame", None), ("Minimum Track Length", None),
+                                   ("Search Interval", None), ("Search Area Size (%)", None),
+                                   ("Pattern Size (%)", None), ("Minimum Distance (%)", None),
+                                   ("Tracking Sensitivity", None), ("Compensate Luminance Changes", None, _C))),
+        ("Autotracking Masks", (("Spline Mask Enabled", None, _C), ("Invert Spline Mask", None, _C),
+                                ("Image Mask Enabled", None, _C), ("Invert Image Mask", None, _C),
+                                ("Browse...", None, _B), ("Pattern", None), ("Start", None), ("End", None),
+                                ("Step", None), ("Image Type", None, _M))),
+        ("Synchronization", (("Camera is", None, _M), ("Constraints", None, _M), ("Mirror Points", None, _C),
+                             ("Adjust Timeshift", None, _C), ("Timeshift", "frame_offset"), "-",
+                             (None, "sync_rate"))),
+        ("Stereoscopic", (("Camera is", None, _M), ("Rotation Policy", None, _M), ("Orientation", None, _M),
+                          ("Interocular Distance", "interocular"), ("Vertical Shift", None),
+                          ("Depth Shift", None), "-", (None, "stereo_partner_id"), (None, "convergence"))),
+        ("Rolling Shutter Compensation", (("Rolling Shutter Enabled", "rolling_shutter"),
+                                          ("Framewise Time Shift", "rs_readout"), ("Adjust", None, _C),
+                                          ("(Visualisation Only) Content Distance", None))),
+        ("Image Controls", (("Image Controls", None, _M),)),
+    ),
+    "group": (
+        ("Point Group", (("Point Group Enabled", None, _C), ("Identifier", "name"), ("Point Group Type", "kind"),
+                         ("Autom. Determine Rootframes", None, _C),
+                         ("Affect Calculation of Synced Cameras", None, _C), "-", (None, "camera_id"))),
+        ("Postfilter", (("Postfilter Mode", None, _M), ("Position", None))),
+        ("Invert Point Cloud", (("Invert Point Cloud Hint Enabled", None, _C), ("Near Point...", None, _B),
+                                ("Far Point...", None, _B))),
+        ("Motion Capturing", (("Overall Motion Extraction", None, _M), ("Point #1...", None, _B),
+                              ("Point #2...", None, _B), ("Point #3...", None, _B))),
+    ),
+    "point": (
+        ("Point", (("Identifier", "name"), ("Color", "color"), ("3D Point Color", None, _M),
+                   ("Hide From Display Area", None, _C))),
+        ("2D Tracking", (("Trackingmode", None, _M), ("Direction", None, _M), ("RGB Weights", None),
+                         ("Blurring", None, _M), ("Deep Tracking", None),
+                         ("Compensate Luminance Changes", None, _C), ("Reference Pattern", None, _M),
+                         ("Rotate Reference Pattern", None, _C), ("Scale Reference Pattern", None, _C),
+                         ("Create Keyframes While Tracking", None, _C), ("Sensitivity", None),
+                         ("Stop Low Quality Tracking", None, _C), ("Spline Tracking Boxes", None, _C))),
+        ("3D Calculation", (("Calculation", "passive"), ("Triangulation Behaviour", None, _M),
+                            ("Survey Type", "survey"), ("Position XYZ", "survey_pos"),
+                            ("Approx. Survey Radius", None), ("Infinitely Distant", None, _C),
+                            ("Valid", None, _M), ("Point Weighting", None, _M), ("Static Weight", None),
+                            ("Position Weight Blending", None, _C), ("Timeline Weight Blending", None, _C),
+                            ("Mocap Z-Depth Filter", None), "-", ("Approx. Survey Weight", "survey_weight"),
+                            ("Survey Source", "survey_source"))),
+    ),
+    "mesh": (
+        ("3D Model", (("Identifier", "name"), ("Model Contains Survey Data", None, _C),
+                      ("Is Reference Only", None, _C), ("Inherit Positions From Regular Points", None, _C),
+                      ("Performance Rendering", None, _C), ("Rendering Quality", None),
+                      ("Proxy Geometry", None, _M), ("Import...", "source"))),
+        ("Rendering", (("Show 3D Model", None, _B), ("Red", None), ("Green", None), ("Blue", None),
+                       ("Alpha", None), ("Per Vertex Colors", None, _C), ("Texture Mapping", None, _M),
+                       ("UV Map...", None), ("Show Points", None, _C), ("Show Lines", None, _C),
+                       ("Show Polygons", None, _C), ("Hidden Lines", None, _C), ("Backface Culling", None, _M),
+                       "-", ("Display Mode", "display"), ("Color", "color"))),
+        ("Point Snapping", (("Snap To Point", None, _C), ("Browse...", None, _B))),
+        ("Statistics", (("Points/Lines/Polygons", None),)),
+    ),
+    "lens": (
+        ("Lens", (("Identifier", "name"),)),
+        ("Focal Length", (("Filmback Width", None), ("Filmback Height", None), ("Focal Length", "focal_mm"),
+                          ("Film Aspect", None), ("Lens Center Offset X/Y", "center_offset"))),
+        ("Angle of View", (("Horizontal Angle", None), ("Vertical Angle", None))),
+        ("Pixel Aspect", (("Pixel Aspect", None),)),
+        ("Custom Parameters", (("Focus Distance", "focus_m"),)),
+        ("Lens Distortion", (("Lens Distortion Model", "model"), ("Dynamic Lens Distortion", None, _M), "-",
+                             ("Anamorphic Squeeze", "squeeze"))),
+    ),
+}
+# where RexJaw keeps what 3DE has in another place (the greyed row's tooltip)
+ELSEWHERE = {("lens", "Filmback Width"): "camera", ("lens", "Filmback Height"): "camera",
+             ("lens", "Pixel Aspect"): "camera"}
+TIPS = {("camera", "Pattern"): "In RexJaw the footage path holds the frame number pattern (####)"}
+NOT_YET = "Not in RexJaw yet"
+
+# 3DE's named colours (the Color menus of points and models)
+COLORS_3DE = (("Red", "#ff3333"), ("Green", "#33ff33"), ("Blue", "#3399ff"), ("Yellow", "#ffcc33"),
+              ("Black", "#000000"), ("White", "#ffffff"), ("Gray", "#888888"), ("Purple", "#cc33ff"),
+              ("Cyan", "#33ffff"), ("Magenta", "#ff33cc"), ("Orange", "#ff7f00"))
 
 
 class _Field:
@@ -56,28 +235,123 @@ class AttributeEditor(QWidget):
         # kind -> function(node) returning [(label, value)] for combo-box kinds
         # such as "colorspace" and "layer"; set by the main window.
         self.choice_providers: dict[str, Callable[[Node], list[tuple[str, str]]]] = {}
+        self.browse_footage: Callable[[str], None] | None = None   # set by the main window
         self.ids: list[str] = []
+        # Extra sections from extensions: fn(nodes) -> (title, widget) or None. The
+        # widget may have refresh(); it is called whenever the project changes.
+        self.section_hooks: list[Callable[[list[Node]], Any]] = []
+        self.extra_widgets: list[QWidget] = []
+        self.folded: set[tuple[str, str]] = set()   # (node kind, section) folded by the artist
+        self._seen_sections: set[tuple[str, str]] = set()
+        self.section_heads: dict[str, QPushButton] = {}
         self.fields: dict[str, _Field] = {}
+        # kind -> ids last selected of that kind, for the tabs
+        self.remembered: dict[str, list[str]] = {}
+        # kind -> id of the node a tab shows when nothing of that kind was
+        # selected yet (the main window answers with the current camera, ...)
+        self.current_of: Callable[[str], str | None] | None = None
         self.title = QLabel("Nothing selected")
-        self.title.setStyleSheet("font-weight: 600; padding: 4px;")
+        self.title.setObjectName("nodeTitle")
         self.body = QWidget()
+        self.body.setObjectName("attrBody")          # 3DE's lighter grey ground
         self.body_layout = QVBoxLayout(self.body)
         self.body_layout.setContentsMargins(4, 4, 4, 4)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(self.body)
+        # 3DE's Project Notes, under the project's attributes
+        self.notes = QPlainTextEdit()
+        self.notes.setPlaceholderText("Notes on this project, saved with it")
+        self.notes.installEventFilter(self)
+        notes_box = QWidget()
+        nl = QVBoxLayout(notes_box)
+        nl.setContentsMargins(4, 2, 4, 4)
+        nl.setSpacing(2)
+        nl.addWidget(QLabel("Project Notes"))
+        nl.addWidget(self.notes, 1)
+        self.notes_box = notes_box
+        notes_box.hide()
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(scroll)
+        split.addWidget(notes_box)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setChildrenCollapsible(False)
+        self.split = split
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.title)
-        lay.addWidget(scroll)
+        lay.addWidget(self.title)          # shown only for a message; 3DE has no title row
+        lay.addWidget(split, 1)
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("attrTabs")
+        self.tabs.setShape(QTabBar.RoundedSouth)
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(True)              # 3DE: the tabs share the full width
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setFocusPolicy(Qt.NoFocus)
+        for kind, label in TABS:
+            self.tabs.setTabData(self.tabs.addTab(label), kind)
+        self.tabs.tabBarClicked.connect(self._tab_clicked)
+        lay.addWidget(self.tabs)
         session.subscribe(self.refresh)
 
     # ----------------------------------------------------------------- binding
 
     def set_selection(self, node_ids: list[str]) -> None:
         self.ids = list(node_ids)
+        nodes = self._nodes()
+        if nodes:
+            kind = nodes[0].KIND
+            self.remembered[kind] = [n.id for n in nodes]
+            self._show_tab(kind)
         self._build()
+
+    def _show_tab(self, kind: str) -> None:
+        for i in range(self.tabs.count()):
+            if self.tabs.tabData(i) == kind:
+                self.tabs.blockSignals(True)
+                self.tabs.setCurrentIndex(i)
+                self.tabs.blockSignals(False)
+                return
+
+    def show_kind(self, kind: str) -> None:
+        """What a tab shows: the last selected node(s) of that kind, else the
+        current one (current camera, its lens, ...), else the first one."""
+        proj = self.session.project
+        ids = [i for i in self.remembered.get(kind, []) if proj.try_find(i) is not None]
+        if not ids and self.current_of is not None:
+            cur = self.current_of(kind)
+            ids = [cur] if cur and proj.try_find(cur) is not None else []
+        if not ids:
+            ids = [n.id for n in proj.iter_nodes() if n.KIND == kind][:1]
+        self.ids = ids
+        self._show_tab(kind)
+        self._build()
+        if not ids:
+            self._say(f"No {dict(TABS)[kind].lower()} in the project")
+
+    def _say(self, text: str) -> None:
+        """The title row: only for a message (nothing selected, several nodes)."""
+        self.title.setText(text)
+        self.title.setVisible(bool(text) and text != getattr(self, "_name_shown", None))
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        from PySide6.QtCore import QEvent
+
+        if obj is self.notes and ev.type() == QEvent.FocusOut:
+            self._commit_notes()
+        return super().eventFilter(obj, ev)
+
+    def _commit_notes(self) -> None:
+        proj = self.session.project
+        text = self.notes.toPlainText()
+        if getattr(self, "_kind", "") == "project" and proj.notes != text:
+            self.session.set_attr(proj.id, "notes", text)
+
+    def _tab_clicked(self, index: int) -> None:
+        if index >= 0:
+            self.show_kind(self.tabs.tabData(index))
 
     def _nodes(self) -> list[Node]:
         nodes = [self.session.project.try_find(i) for i in self.ids]
@@ -91,36 +365,226 @@ class AttributeEditor(QWidget):
         while self.body_layout.count():
             w = self.body_layout.takeAt(0).widget()
             if w is not None:
+                w.hide()           # it is only deleted later
                 w.deleteLater()
         self.fields.clear()
+        self.section_heads = {}
+        self.extra_widgets = []
         nodes = self._nodes()
         if not nodes:
-            self.title.setText("Nothing selected")
+            self._kind = ""
+            self.notes_box.hide()
+            self._name_shown = None
+            self._say("Nothing selected")
             return
         n0 = nodes[0]
-        self.title.setText(
-            n0.name if len(nodes) == 1 else f"{len(nodes)} {n0.KIND}s selected (edits apply to all)"
-        )
+        self._kind = n0.KIND
+        if n0.KIND == "project" and self.notes_box.isHidden():
+            self.notes_box.show()
+            h = max(200, self.split.height())
+            self.split.setSizes([int(h * 0.6), h - int(h * 0.6)])      # 3DE: notes take the lower part
+        elif n0.KIND != "project":
+            self.notes_box.hide()
+        self._name_shown = n0.name if len(nodes) == 1 else None
+        self._say(n0.name if len(nodes) == 1 else f"{len(nodes)} {n0.KIND}s selected (edits apply to all)")
         boxes: dict[str, QFormLayout] = {}
+        specs = {}
         for spec in n0.ATTRS:
             # With several nodes selected, per-node read-only results (solved
             # position, error) have no single value; showing the first node's
             # (or zeros) misleads (QA m7), so leave them out.
             if spec.hidden or (len(nodes) > 1 and (spec.name == "name" or spec.readonly)):
                 continue
-            form = boxes.get(spec.group)
+            if n0.KIND == "project" and spec.name == "notes":
+                continue                                # in the Project Notes pane below
+            specs[spec.name] = spec
+        placed = self._layout_3de(n0.KIND, specs, boxes)
+        for spec in specs.values():
+            if spec.name in placed:
+                continue
+            section, label3de = NAMES_3DE.get(n0.KIND, {}).get(spec.name, (spec.group, ""))
+            form = boxes.get(section)
             if form is None:
-                box = QGroupBox(spec.group)
-                form = QFormLayout(box)
-                form.setLabelAlignment(Qt.AlignRight)
-                boxes[spec.group] = form
-                self.body_layout.addWidget(box)
-            fld = self._make_field(spec)
-            label = spec.label + (f" ({spec.unit})" if spec.unit else "")
-            form.addRow(label, fld.widget)
-            self.fields[spec.name] = fld
+                # the first section is named after what it shows, as in 3DE ("Point Group")
+                title = dict(TABS).get(n0.KIND, section) if section == "General" else section
+                form = boxes[section] = self._section(n0.KIND, section, title)
+            label = "Identifier" if spec.name == "name" else (label3de or spec.label)
+            self._row(form, label, spec)
+        for hook in self.section_hooks:
+            try:
+                got = hook(nodes)
+            except Exception:       # an extension must not break the editor
+                log.exception("attribute editor section failed")
+                got = None
+            if got:
+                self._add_section(n0.KIND, *got)
         self.body_layout.addStretch(1)
         self.refresh()
+        self._fit_height()
+
+    def _section(self, kind: str, section: str, title: str, folded: bool = False) -> QFormLayout:
+        """A folding section (3DE's triangle head); returns its form."""
+        key = (kind, section)
+        if folded and key not in self._seen_sections:
+            self.folded.add(key)                 # starts folded the first time it is shown
+        self._seen_sections.add(key)
+        head = QPushButton()
+        head.setObjectName("sectionHead")
+        head.setCheckable(True)
+        head.setFocusPolicy(Qt.NoFocus)
+        box = QWidget()
+        box.hide()
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignRight)
+        form.setContentsMargins(4, 2, 4, 4)
+        form.setVerticalSpacing(2)
+
+        def fold(on: bool, key=key, head=head, box=box, title=title) -> None:
+            head.setText(title)
+            head.setIcon(head_icon(on))
+            box.setVisible(on)
+            (self.folded.discard if on else self.folded.add)(key)
+            self._fit_height()
+
+        head.setChecked(key not in self.folded)
+        head.toggled.connect(fold)
+        self.body_layout.addWidget(head)      # placed before fold() shows it: without a parent
+        self.body_layout.addWidget(box)       # it would open as a window of its own
+        fold(key not in self.folded)
+        self.section_heads[section] = head
+        return form
+
+    def _label(self, text: str) -> QLabel:
+        lab = QLabel(text)
+        lab.setFixedWidth(LABEL_WIDTH)   # values line up across sections
+        lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lab.setWordWrap(True)
+        return lab
+
+    def _row(self, form: QFormLayout, label: str, spec: AttrSpec, in_value: bool = False) -> None:
+        """One attribute row. ``in_value``: the unit goes in the value ("30.0000 mm",
+        as 3DE writes it), not in the label."""
+        fld = self._make_field(spec)
+        spins = [w for w in fld.signals if isinstance(w, (QSpinBox, QDoubleSpinBox))] if in_value else []
+        for w in spins:
+            w.setSuffix(f" {spec.unit}")
+        unit = f" ({spec.unit})" if spec.unit and not spins else ""
+        form.addRow(self._label(label + unit), fld.widget)
+        self.fields[spec.name] = fld
+
+    def _pending(self, form: QFormLayout, kind: str, label: str, look: str = "") -> None:
+        """A 3DE row RexJaw has not got: in place, greyed, saying so."""
+        where = ELSEWHERE.get((kind, label))
+        tip = TIPS.get((kind, label)) or (f"In RexJaw this is on the {dict(TABS)[where]} tab" if where else NOT_YET)
+        if look == "btn" and label.endswith("..."):
+            lab = QPushButton(label)
+            lab.setFixedWidth(LABEL_WIDTH)
+            w = QLineEdit()
+        else:
+            lab = self._label(label)
+            w = {"chk": QCheckBox, "menu": QComboBox}.get(look, QLineEdit)()
+            if look == "btn":
+                lab, w = self._label(""), QPushButton(label)
+            if isinstance(w, QComboBox):
+                w.setMaximumWidth(COMBO_WIDTH)
+        for x in (lab, w):
+            x.setEnabled(False)
+            x.setToolTip(tip)
+            x.setProperty("pending", True)
+        form.addRow(lab, w)
+
+    def _layout_3de(self, kind: str, specs: dict, boxes: dict) -> set[str]:
+        """3DE's sections and rows (LAYOUT_3DE); returns the attributes placed."""
+        placed: set[str] = set()
+        for section, rows in LAYOUT_3DE.get(kind, ()):
+            has = any(isinstance(r, tuple) and isinstance(r[1], (str, tuple)) and
+                      all(a in specs for a in ((r[1],) if isinstance(r[1], str) else r[1]))
+                      for r in rows)
+            form = boxes[section] = self._section(kind, section, section, folded=not has)
+            extra = False
+            for r in rows:
+                if r == "-":
+                    extra = True
+                    line = QWidget()
+                    line.setObjectName("sectionRule")
+                    line.setFixedHeight(1)
+                    line.setStyleSheet(f"background: {theme.MUTED};")
+                    form.addRow(line)
+                    continue
+                label, attr, *look = r
+                if attr == "footage" and "footage" in specs:
+                    b = QPushButton(label)           # 3DE: Browse... left of the footage path
+                    b.setFixedWidth(LABEL_WIDTH)
+                    b.setFocusPolicy(Qt.NoFocus)
+                    ok = self.browse_footage is not None and len(self.ids) == 1
+                    b.setEnabled(ok)
+                    if ok:
+                        b.clicked.connect(lambda _c=False: self.browse_footage(self.ids[0]))
+                    self._browse_in_label = True
+                    fld = self._make_field(specs["footage"])
+                    self._browse_in_label = False
+                    form.addRow(b, fld.widget)
+                    self.fields["footage"] = fld
+                    placed.add("footage")
+                    continue
+                attrs = (attr,) if isinstance(attr, str) else tuple(attr or ())
+                got = [specs[a] for a in attrs if a in specs]
+                if not attrs or (not got and not extra):
+                    self._pending(form, kind, label, look[0] if look else "")
+                    continue
+                if not got:
+                    continue
+                if len(got) == 1:
+                    sp = got[0]
+                    self._row(form, label or sp.label, sp, in_value=bool(label))
+                else:
+                    holder = QWidget()
+                    hl = QHBoxLayout(holder)
+                    hl.setContentsMargins(0, 0, 0, 0)
+                    for sp in got:
+                        fld = self._make_field(sp)
+                        hl.addWidget(fld.widget)
+                        self.fields[sp.name] = fld
+                    form.addRow(self._label(label), holder)
+                placed.update(sp.name for sp in got)
+        return placed
+
+    def _fit_height(self) -> None:
+        """Never squeeze rows below their natural height (the scroll area
+        scrolls instead); the width still follows the dock. Sizes settle only
+        after the new widgets are polished, hence the deferred call."""
+        def fit() -> None:
+            try:
+                self.body.setMinimumHeight(0)
+                self.body_layout.activate()
+                self.body.setMinimumHeight(self.body_layout.sizeHint().height())
+            except RuntimeError:      # editor already deleted
+                pass
+
+        fit()
+        QTimer.singleShot(0, fit)
+
+    def _add_section(self, kind: str, title: str, widget: QWidget) -> None:
+        key = (kind, title)
+        head = QPushButton()
+        head.setObjectName("sectionHead")
+        head.setCheckable(True)
+        head.setFocusPolicy(Qt.NoFocus)
+        widget.hide()
+
+        def fold(on: bool) -> None:
+            head.setText(title)
+            head.setIcon(head_icon(on))
+            widget.setVisible(on)
+            (self.folded.discard if on else self.folded.add)(key)
+            self._fit_height()
+
+        head.setChecked(key not in self.folded)
+        head.toggled.connect(fold)
+        self.body_layout.addWidget(head)
+        self.body_layout.addWidget(widget)
+        fold(key not in self.folded)
+        self.extra_widgets.append(widget)
 
     def refresh(self) -> None:
         nodes = self._nodes()
@@ -130,9 +594,16 @@ class AttributeEditor(QWidget):
             return
         n0 = nodes[0]
         if len(nodes) == 1:
-            self.title.setText(n0.name)
+            self._name_shown = n0.name
+            self._say(n0.name)
+        if n0.KIND == "project" and not self.notes.hasFocus() and self.notes.toPlainText() != n0.notes:
+            self.notes.setPlainText(n0.notes)
         for name, fld in self.fields.items():
             fld.show(getattr(n0, name))
+        for w in self.extra_widgets:
+            fn = getattr(w, "refresh", None)
+            if fn is not None:
+                fn()
 
     # ------------------------------------------------------------------ commit
 
@@ -154,15 +625,27 @@ class AttributeEditor(QWidget):
         if k == "float":
             w = self._spin(spec)
             w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
+            if getattr(self, "_kind", "") == "lens" and not spec.readonly:
+                return self._slider_field(spec, w)
             return _Field(w, w.setValue, [w])
         if k == "int":
             w = QSpinBox()
+            w.setButtonSymbols(QSpinBox.NoButtons)     # 3DE's fields have no arrows
             w.setRange(int(spec.minimum if spec.minimum is not None else -2**31 + 1),
                        int(spec.maximum if spec.maximum is not None else 2**31 - 1))
             w.setKeyboardTracking(False)
             w.setReadOnly(spec.readonly)
             w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
             return _Field(w, w.setValue, [w])
+        menu = BOOL_MENUS.get((getattr(self, "_kind", ""), spec.name))
+        if k == "bool" and menu:
+            w = QComboBox()
+            w.addItem(menu[0], False)
+            w.addItem(menu[1], True)
+            w.setMaximumWidth(COMBO_WIDTH)
+            w.setEnabled(not spec.readonly)
+            w.activated.connect(lambda _i: self._commit(spec.name, bool(w.currentData())))
+            return _Field(w, lambda v: w.setCurrentIndex(1 if v else 0), [w])
         if k == "bool":
             w = QCheckBox()
             w.setEnabled(not spec.readonly)
@@ -170,16 +653,21 @@ class AttributeEditor(QWidget):
             return _Field(w, w.setChecked, [w])
         if k == "enum":
             w = QComboBox()
-            w.addItems(list(spec.choices))
+            names = CHOICES_3DE.get(spec.name, {})
+            for c in spec.choices:
+                w.addItem(names.get(c, c), c)
+            w.setMaximumWidth(COMBO_WIDTH)          # 3DE's menus are short
             w.setEnabled(not spec.readonly)
-            w.currentTextChanged.connect(lambda t: self._commit(spec.name, t))
-            return _Field(w, w.setCurrentText, [w])
+            w.activated.connect(lambda _i: self._commit(spec.name, w.currentData()))
+            return _Field(w, lambda v: w.setCurrentIndex(max(0, w.findData(v))), [w])
         if k == "ref":
             return self._ref_field(spec)
         if k in self.choice_providers:
             return self._choice_field(spec, self.choice_providers[k])
         if k in ("vec2", "vec3"):
             return self._vec_field(spec, 2 if k == "vec2" else 3)
+        if k == "color" and theme.studio():
+            return self._color_menu(spec)
         if k == "color":
             w = QPushButton()
             w.setFixedWidth(80)
@@ -199,7 +687,77 @@ class AttributeEditor(QWidget):
         w = QLineEdit()
         w.setReadOnly(spec.readonly)
         w.editingFinished.connect(lambda: self._commit(spec.name, w.text()))
+        if (spec.name == "footage" and self.browse_footage is not None and len(self.ids) == 1
+                and not getattr(self, "_browse_in_label", False)):
+            holder = QWidget()
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(2)
+            b = QPushButton("Browse...")
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda _c=False: self.browse_footage(self.ids[0]))
+            row.addWidget(w, 1)
+            row.addWidget(b)
+            return _Field(holder, lambda v: w.setText(str(v)), [w])
         return _Field(w, lambda v: w.setText(str(v)), [w])
+
+    def _color_menu(self, spec: AttrSpec) -> _Field:
+        """3DE's Color menu: named colours with a swatch, and Custom... for any other."""
+        w = QComboBox()
+        w.setMaximumWidth(160)
+
+        def swatch(c: str) -> QIcon:
+            pm = QPixmap(12, 12)
+            pm.fill(QColor(c))
+            return QIcon(pm)
+
+        def show(c: str) -> None:
+            w.clear()
+            for name, hexc in COLORS_3DE:
+                w.addItem(swatch(hexc), name, hexc)
+            i = w.findData(str(c).lower())
+            if i < 0:
+                w.addItem(swatch(c), str(c), str(c))
+                i = w.count() - 1
+            w.addItem("Custom...", "")
+            w.setCurrentIndex(i)
+
+        def picked(_i: int) -> None:
+            c = w.currentData()
+            if not c:
+                got = QColorDialog.getColor(QColor(w.itemData(0)), self, "Color")
+                if not got.isValid():
+                    self.refresh()
+                    return
+                c = got.name()
+            self._commit(spec.name, c)
+
+        w.activated.connect(picked)
+        return _Field(w, show, [w])
+
+    def _slider_field(self, spec: AttrSpec, spin: QDoubleSpinBox) -> _Field:
+        """A lens value as 3DE shows it: the field, and a slider beside it to drag
+        the value (one undo step on release)."""
+        from rexjaw.ui.delta_slider import DeltaSlider
+
+        sl = DeltaSlider(spec.minimum, None, min(spec.decimals, 4), step=0.01)
+        sl.minimum = spec.minimum                    # open slider, kept above the minimum
+        sl.setToolTip(f"{spec.label}: drag left / right (Shift fine, Ctrl coarse), double-click to type")
+        sl.setAccessibleName(spec.label)
+        sl.moved.connect(spin.setValue)
+        sl.committed.connect(lambda v: self._commit(spec.name, v))
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(spin, 2)
+        row.addWidget(sl, 3)
+
+        def show(v) -> None:
+            spin.setValue(v)
+            sl.setValue(v)
+
+        return _Field(holder, show, [spin])
 
     def _spin(self, spec: AttrSpec) -> QDoubleSpinBox:
         w = QDoubleSpinBox()

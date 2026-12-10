@@ -11,10 +11,11 @@ from scipy.optimize import least_squares
 
 from rexjaw.core.solve import geometry as geo
 from rexjaw.core.solve import terms as T
+from rexjaw.core.solve import focal_tries
 from rexjaw.core.solve.build import OBJ_CH, Build, build_problem, undistort_observations
 from rexjaw.core.solve.bundle import Bundle
-from rexjaw.core.solve.initialize import (Grower, init_free, init_rotation, radial_prior, row_intr,
-                                          row_pose, set_row_pose)
+from rexjaw.core.solve.initialize import (COVER_ENOUGH, FREE_MIN_POINTS, FREE_WEAK_ANGLE, Grower, init_free, init_rotation,
+                                          most_common_points, radial_prior, row_intr, row_pose, set_row_pose)
 from rexjaw.core.solve.problem import CamSpec, Problem, State
 from rexjaw.core.solve.transforms import (channels_from_transform, compose, euler_to_matrix, invert,
                                           matrix_to_euler, rotvec_to_matrix, transform_from_channels)
@@ -60,21 +61,18 @@ def run(project, opts, progress=None, cancel=None) -> Outcome:
     st, g = _solve_world(b, st, CH0, world, partner, opts, cancel, _prog(progress, 0.05, 0.6, "Cameras"))
     if ((focal_g or animated) and not opts.refine and getattr(opts, "focal_search", True) and g is not None
             and _avg_err(p, st) > 1.0):
-        best = (_avg_err(p, st), st, g)
+        best = (_avg_err(p, st), st, g, _keep(p))
         f0 = st.G[focal_g[0]] if focal_g else float(np.median(CH0[:, 6]))
-        for k in (0.5, 0.7, 1.4, 2.0):
-            b2 = copy.copy(b)
-            st2 = b.state.copy()
-            st2.G[focal_g] = b.state.G[focal_g] * k
-            st2.CH[:, 6] = CH0[:, 6] * k
-            try:
-                st2, g2 = _solve_world(b2, st2, CH0, world, partner, opts, cancel,
-                                       _prog(progress, 0.05, 0.6, f"Focal search {k:g}x"))
-            except Exception:
-                continue
-            if g2 is not None and _avg_err(p, st2) < best[0]:
-                best = (_avg_err(p, st2), st2, g2)
-        _, st, g = best
+        found = None
+        if focal_tries.usable(p):
+            found = focal_tries.run(project, opts, p, FOCAL_TRIES, getattr(b, "start_stage", 0), cancel,
+                                    _prog(progress, 0.3, 0.6, "Focal search"))
+        for t in found if found is not None else _focal_tries_here(b, CH0, opts, cancel, progress):
+            if _miss(t) < _miss(best):
+                best = t
+        _, st, g, kept = best
+        for k, v in kept.items():     # the problem as it was for the winner, not for the last try
+            setattr(p, k, v)
         f1 = st.G[focal_g[0]] if focal_g else float(np.median(st.CH[:, 6]))
         b.messages.append(f"focal search: started at {f0:.2f} mm, finished at {f1:.2f} mm"
                           + (" (median of the zoom)" if not focal_g else ""))
@@ -214,6 +212,7 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
     p = b.problem
     p.o_active = np.ones(p.n_obs, bool)
     p.extra_terms = []
+    p.fPX = ~b.pt_fixed        # an earlier try frees only the points it placed
     gobs = np.nonzero(world & ~partner)[0]
     known_rows = b.held_row | (b.has_value & bool(opts.refine))
     for c in p.cams:   # stereo partners take their pose from the master
@@ -255,11 +254,7 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
                     # too few known points in view: start from scratch and align
                     g, anchored = None, False
         if g is None and not rot:
-            g = init_free(p, st, primary, gobs, fCH, animated_focal=animated, cancel=cancel,
-                          depth_target=p.scale, fG=fG_grow)
-            if g is None:
-                raise ValueError("could not find two frames with enough parallax to start the solve "
-                                 "(try nodal mode for a tripod shot)")
+            g = _start_free(b, st, primary, gobs, fCH, animated, cancel, fG_grow)
             g.grow(all_rows)
         if g is None:
             raise ValueError("could not start the solve")
@@ -290,6 +285,7 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
     if g is not None:
         # completion pass: frames and points the start could not place
         missing_rows = (~g.reg[all_rows]).any()
+        p.fPX = ~b.pt_fixed
         missing_pts = (~g.tri[np.unique(p.o_pt[gobs])] & p.fPX[np.unique(p.o_pt[gobs])]).any()
         if missing_rows or missing_pts:
             g.st = st
@@ -300,6 +296,7 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
             g.grow(all_rows)
             g.extra = terms_saved
             st = g.st
+            p.fPX = ~b.pt_fixed & g.tri
             if int(g.reg.sum()) + int(g.tri.sum()) > n0:
                 reg, tri = g.reg | b.held_row, g.tri
                 p.o_active = world & reg[p.o_prow] & tri[p.o_pt]
@@ -310,6 +307,63 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
                 p.extra_terms = _terms(b, st, ref, rot, world_only=True)
                 st = _bundle_outer(b, st, opts, cancel, prog)
     return st, g
+
+
+def _root_rows(b: Build, cam: int):
+    """Rows of the camera's rootframes A and B (3DE's Special Frames), or None."""
+    from rexjaw.core.scene import NO_FRAME
+
+    node = b.cam_nodes[cam] if cam < len(b.cam_nodes) else None
+    fa, fb = getattr(node, "rootframe_a", NO_FRAME), getattr(node, "rootframe_b", NO_FRAME)
+    if NO_FRAME in (fa, fb) or fa == fb:
+        return None
+    c = b.problem.cams[cam]
+    rows = []
+    for f in (fa, fb):
+        hit = np.nonzero(np.asarray(c.frames) == f)[0]
+        if not len(hit):
+            return None
+        rows.append(c.row0 + int(hit[0]))
+    return tuple(rows)
+
+
+def _start_free(b: Build, st: State, cam: int, gobs, fCH, animated, cancel, fG):
+    """Two-view start of a free-move solve. The normal start wants 12 points and
+    1.5 degrees of parallax. A short push-in or a shot with few points has less,
+    so weaker starts follow; those need proof that the camera moved, because
+    noise on a tripod shot would otherwise pass for a tiny move."""
+    p = b.problem
+    n_rows = len(np.unique(p.o_prow[gobs][p.o_cam[gobs] == cam]))
+    roots = _root_rows(b, cam)
+    best = None
+    for k, (pts, angle) in enumerate(((12, 1.0), (FREE_MIN_POINTS, 1.0), (FREE_MIN_POINTS, FREE_WEAK_ANGLE))):
+        if k < getattr(b, "start_stage", 0):
+            continue                # the focal search: an earlier try needed this stage
+        g = init_free(p, st, cam, gobs, fCH, animated_focal=animated, cancel=cancel, depth_target=p.scale,
+                      fG=fG, min_common=pts, min_angle=angle, need_depth=k > 0, roots=roots)
+        # a weaker start replaces a stronger one only where that one got stuck
+        # in a small part of the shot
+        if g is not None and (best is None or g.reg.sum() > 1.5 * best[1].reg.sum()):
+            best = (k, g)
+        if best is not None and best[1].reg.sum() >= COVER_ENOUGH * n_rows:
+            break
+    if best is not None:
+        k, g = best
+        b.start_stage = k
+        note = ("few points or little camera movement, so a small error does not prove the camera is right: "
+                "the focal and the direction of the move can be well off. Track 12 or more points at different "
+                "depths, or enter the real focal, then solve again")
+        if k and note not in b.warnings:
+            b.warnings.append(note)
+        return g
+    n = most_common_points(p, cam, gobs)
+    if n < FREE_MIN_POINTS:
+        raise ValueError(f"not enough points: at most {n} are tracked together in two frames, and a free-move "
+                         f"solve needs {FREE_MIN_POINTS} (8 to 12 is better). Track more points, "
+                         f"or make the tracks longer so they overlap")
+    raise ValueError("could not start the solve: between any two frames the points move as if the camera only "
+                     "turned (a tripod shot), or they all lie on one flat surface. If the camera stood on a tripod, "
+                     "set Camera motion to Nodal. If it moved, track points at different depths")
 
 
 def _first_solve_row(p, b):
@@ -330,6 +384,47 @@ def _scale_guess(p: Problem, st: State, known_pts) -> float:
     return 100.0
 
 
+FOCAL_TRIES = (0.5, 0.7, 1.4, 2.0)     # start focals of the search, times the entered one
+
+
+def _miss(t) -> float:
+    """How bad a try is: its error, raised by the share of the shot it left out
+    (a low error over part of the shot is not a better solve)."""
+    return t[0] / max(float(t[2].reg.mean()), 1e-9)
+
+
+def solve_from_focal(b: Build, CH0, k: float, opts, cancel, prog):
+    """Solve the cameras from ``k`` times the start focal."""
+    p = b.problem
+    g_focal = [L.g_focal for L in p.lenses if L.g_focal >= 0]
+    st = b.state.copy()
+    st.G[g_focal] = b.state.G[g_focal] * k
+    st.CH[:, 6] = CH0[:, 6] * k
+    world = p.o_orow < 0
+    partner = np.array([p.cams[c].master >= 0 for c in p.o_cam], bool)
+    return _solve_world(copy.copy(b), st, CH0, world, partner, opts, cancel, prog)
+
+
+def _focal_tries_here(b: Build, CH0, opts, cancel, progress):
+    from rexjaw.core.solve.bundle import SolveCancelled
+
+    for k in FOCAL_TRIES:
+        try:
+            st, g = solve_from_focal(b, CH0, k, opts, cancel, _prog(progress, 0.05, 0.6, f"Focal search {k:g}x"))
+        except SolveCancelled:
+            raise
+        except Exception:
+            continue
+        if g is not None:
+            yield _avg_err(b.problem, st), st, g, _keep(b.problem)
+
+
+def _keep(p: Problem) -> dict:
+    """What one solve leaves in the problem."""
+    return {k: copy.copy(getattr(p, k)) for k in ("o_active", "o_ideal", "fCH", "fPX", "fG", "fOCH",
+                                                  "extra_terms", "scale")}
+
+
 def _restore_locked(b: Build, st: State, CH0):
     p = b.problem
     for i, c in enumerate(p.cams):
@@ -340,6 +435,11 @@ def _restore_locked(b: Build, st: State, CH0):
                 st.CH[r, k] = CH0[r, k]
         held = b.held_row[r]
         st.CH[r][held] = CH0[r][held]
+    # locked frame ranges keep the project's keys
+    if b.lock_CH is not None and b.lock_CH.any():
+        st.CH[b.lock_CH] = CH0[b.lock_CH]
+    if b.lock_OCH is not None and len(b.lock_OCH) and b.lock_OCH.any():
+        st.OCH[b.lock_OCH] = b.OCH0[b.lock_OCH]
         if c.pose_mode == "fixed_position":
             st.CH[r, :3] = CH0[r, :3]
 
@@ -373,7 +473,7 @@ def _align(b: Build, st: State, CH0, g: Grower) -> State:
     tri = g.tri & (p.point_obj < 0)
     sv, tg, w = [], [], []
     for i, pt in enumerate(b.point_nodes):
-        if p.point_obj[i] >= 0 or pt.survey == "free":
+        if p.point_obj[i] >= 0 or pt.survey not in ("exact", "approximate"):
             continue
         if tri[i]:
             sv.append(st.PX[i])
@@ -474,6 +574,46 @@ def _row_cam(p, r):
 
 # --------------------------------------------------------------------- terms
 
+LOCK_JOIN_WEIGHT = 3.0     # pull of a free frame next to a locked range (x one track's px)
+
+
+def _lock_join_terms(b: Build, st: State, k_pos, k_ang):
+    """Soft pulls on free frames next to locked frame ranges, so the solved
+    path carries on from the locked keys without a pop (curves/frame_locks.py)."""
+    from rexjaw.core.curves.frame_locks import join_targets
+
+    p = b.problem
+    out = []
+    if b.lock_CH is not None and b.lock_CH.any():
+        for c in p.cams:
+            if c.role != "solve":
+                continue
+            rows = np.arange(c.row0, c.row0 + len(c.frames))
+            for k in range(7):
+                lk = b.lock_CH[rows, k]
+                if not lk.any():
+                    continue
+                idx, tv, tw = join_targets(c.frames, st.CH[rows, k], lk)
+                if not len(idx):
+                    continue
+                if k == 6:
+                    kk = p.fpx / max(float(np.median(st.CH[rows, 6])), 1e-9)   # px per focal unit
+                else:
+                    kk = k_pos if k < 3 else k_ang
+                out.append(T.ChannelValue(rows[idx], k, tv, LOCK_JOIN_WEIGHT * kk * tw))
+    if b.lock_OCH is not None and len(b.lock_OCH) and b.lock_OCH.any():
+        for o in p.objs:
+            rows = np.arange(o.row0, o.row0 + len(o.shot))
+            for k in range(6):
+                lk = b.lock_OCH[rows, k]
+                if not lk.any():
+                    continue
+                idx, tv, tw = join_targets(np.round(o.shot).astype(np.int64), st.OCH[rows, k], lk)
+                if len(idx):
+                    out.append(T.ChannelValue(rows[idx], k, tv, LOCK_JOIN_WEIGHT * (k_pos if k < 3 else k_ang) * tw,
+                                              obj=True))
+    return out
+
 def _terms(b: Build, st: State, ref, rot, world_only=False):
     p = b.problem
     sc = max(p.scale, 1e-9)
@@ -532,6 +672,7 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
                                          con.weight * 10 * k_pos))
             elif con.kind == "smooth":
                 out.append(T.SecondDifference(rows, range(6), [con.weight * k_pos] * 3 + [con.weight * k_ang] * 3))
+    out += _lock_join_terms(b, st, k_pos, k_ang)
     if b.opts.solve_focal and getattr(b.opts, "animated_focal", False):
         for i, c in enumerate(p.cams):
             if c.role == "solve" and len(c.frames) >= 3:
@@ -635,7 +776,7 @@ def _object_hint(b: Build, oi: int, what: str) -> str:
 
 def _object_has_scale(b: Build, oi: int) -> bool:
     p = b.problem
-    n_s = sum(1 for i, pt in enumerate(b.point_nodes) if p.point_obj[i] == oi and pt.survey != "free")
+    n_s = sum(1 for i, pt in enumerate(b.point_nodes) if p.point_obj[i] == oi and pt.survey in ("exact", "approximate"))
     if n_s >= 2:
         return True
     for term in b.point_terms:
@@ -839,7 +980,7 @@ def _init_object(b: Build, out: Outcome, oi: int, cancel) -> bool:
 
     # scale: survey, distance constraint, locked channels, else typical depth
     survey = [(k, b.point_nodes[i].survey_pos) for k, i in enumerate(pts_ok)
-              if b.point_nodes[i].survey != "free"]
+              if b.point_nodes[i].survey in ("exact", "approximate")]
     kk = None
     if len(survey) >= 3:
         s_, R_, t_ = geo.umeyama(Xo[[k for k, _ in survey]], np.array([x for _, x in survey]))

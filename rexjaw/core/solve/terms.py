@@ -25,18 +25,21 @@ class ChannelValue:
     """w * (CH[row, k] - value) for each (row, k): locks a channel softly
     (camera height, locked axis, gauge priors)."""
 
-    def __init__(self, rows, ks, values, w):
+    def __init__(self, rows, ks, values, w, obj=False):
         self.rows = np.asarray(rows, np.int64)
         self.ks = np.broadcast_to(np.asarray(ks, np.int64), self.rows.shape).copy()
         self.values = np.broadcast_to(np.asarray(values, np.float64), self.rows.shape).copy()
         self.w = np.broadcast_to(np.asarray(w, np.float64), self.rows.shape).copy()
+        self.obj = obj          # object channels (OCH) instead of camera channels
 
     def __call__(self, st, L, want_j):
-        r = self.w * (st.CH[self.rows, self.ks] - self.values)
+        A = st.OCH if self.obj else st.CH
+        r = self.w * (A[self.rows, self.ks] - self.values)
         if not want_j:
             return r, None
         m = len(r)
-        return r, _J(np.arange(m), L.colCH[self.rows, self.ks], self.w, m, L.n)
+        cols = L.colOCH if self.obj else L.colCH
+        return r, _J(np.arange(m), cols[self.rows, self.ks], self.w, m, L.n)
 
 
 class SecondDifference:

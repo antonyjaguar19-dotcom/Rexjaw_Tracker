@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from rexjaw.core.geometry import xform
+from rexjaw.core.scene import LINEUP_COLOR
+from rexjaw.core.solve import transforms as T
 
 SELECT = (1.0, 0.64, 0.24, 1.0)
 CAM_COL = (0.55, 0.78, 1.0, 1.0)
@@ -33,6 +35,7 @@ class MeshItem:
     rgba: tuple
     display: str
     selected: bool = False
+    key: tuple = ()            # same key = same world geometry: the GPU keeps it (gl_renderer)
 
 
 @dataclass
@@ -130,12 +133,36 @@ def path_lines(pos: np.ndarray, frames: np.ndarray, current: int, tick: float):
     return seg, np.array(ticks).reshape(-1, 3), np.array(cur).reshape(-1, 3)
 
 
+def display_budget(ctx) -> int:
+    """Preferences > Heavy Model Display: triangles drawn over the plate (0 = all)."""
+    prefs = getattr(getattr(ctx, "window", None), "prefs", None)
+    return int(getattr(prefs, "heavy_display_tris", 300_000))
+
+
+def display_data(ctx, mesh, scale: int = 1):
+    """What is drawn of a model: the model, or for a heavy scan a lighter copy
+    on its own vertices (rexjaw.core.geometry.heavy.proxy). The 3D views take
+    `scale` times the plate overlay's budget (they keep geometry on the GPU)."""
+    from rexjaw.core.geometry import heavy
+
+    md = ctx.mesh_data(mesh)
+    b = display_budget(ctx)
+    return heavy.proxy(md, b * scale) if b > 0 else md
+
+
 def scene_extent(ctx) -> float:
     _pts, xyz = xform.solved_points_world(ctx.project, ctx.frame)
     if len(xyz) < 2:
         return 1000.0
     lo, hi = np.percentile(xyz, 5, 0), np.percentile(xyz, 95, 0)
     return float(max(np.linalg.norm(hi - lo), 1.0))
+
+
+def _filter(ctx):
+    """The 3DE window's display filter of this environment (3D Orientation's
+    Show Points / Cameras / Paths / 3D Models), or None: show as the settings say."""
+    fn = getattr(ctx, "display_filter", None)
+    return fn() if fn is not None else None
 
 
 def build_scene(ctx, vcam=None) -> DrawList:
@@ -145,8 +172,13 @@ def build_scene(ctx, vcam=None) -> DrawList:
     dl = DrawList()
     ext = scene_extent(ctx)
     pv = ctx.world_preview
+    vf = _filter(ctx)                  # (options, current group, active camera id) or None
+    vo, cur_group = (vf[0], vf[1]) if vf is not None else (None, None)
 
-    if s.show_grid:
+    def in_current(group_id: str) -> bool:
+        return cur_group is None or group_id == cur_group.id or (cur_group.kind == "camera" and not group_id)
+
+    if (s.show_grid if vo is None else vo.grid):
         if vcam is not None and vcam.kind in ("front",):
             plane = "xy"
         elif vcam is not None and vcam.kind == "side":
@@ -165,17 +197,22 @@ def build_scene(ctx, vcam=None) -> DrawList:
         dl.lines.append(Lines(np.array([o, (0, 0, L)]), (0.35, 0.55, 1.0, 1.0), 2.0))
 
     sel_pts = set(ctx.selected_point_ids())
-    if s.show_points:
+    if s.show_points if vo is None else vo.points != "none":
         pts, xyz = xform.solved_points_world(proj, frame)
+        if vo is not None and vo.points == "current" and cur_group is not None and len(pts):
+            keep = [i for i, p in enumerate(pts) if proj.group_of(p.id) is cur_group]
+            pts, xyz = [pts[i] for i in keep], np.asarray(xyz).reshape(-1, 3)[keep]
         if len(pts):
             col = error_color([p.error_px for p in pts])
             for i, p in enumerate(pts):
                 if p.id in sel_pts:
                     col[i] = SELECT
+                elif p.survey == "lineup":
+                    col[i] = hex_rgba(LINEUP_COLOR)        # lineup points (from a model)
                 elif p.passive:
                     col[i, 3] = 0.45
             dl.pts, dl.pt_rgba, dl.pt_ids = pv(xyz), col, [p.id for p in pts]
-            if s.show_names:
+            if s.show_names if vo is None else vo.names:
                 for p, x in zip(pts, dl.pts):
                     dl.labels.append((x, p.name, (0.8, 0.82, 0.85, 1.0)))
 
@@ -186,26 +223,38 @@ def build_scene(ctx, vcam=None) -> DrawList:
             continue
         is_active = active is not None and cam.id == active.id
         col = CAM_COL if is_active else (0.45, 0.55, 0.65, 1.0)
-        if s.show_frustums and (vcam is None or vcam.kind != "camera" or not is_active):
+        shown = s.show_frustums
+        paths = s.show_trails
+        if vo is not None:
+            which = "all" if vo.all_cameras else vo.cameras
+            shown = (which == "all" or (which == "current" and is_active)
+                     or (which == "ref" and cam.kind == "reference") or (which == "seq" and cam.kind != "reference"))
+            paths = vo.camera_paths == "all" or (vo.camera_paths == "current" and is_active)
+        if shown and (vcam is None or vcam.kind != "camera" or not is_active):
             view = ctx.camera_view(cam, frame)
             dl.lines.append(Lines(pv(frustum_lines(view, ext * 0.08)), col, 1.5 if is_active else 1.0))
             dl.labels.append((pv(view.center)[0], cam.name, col))
-        if s.show_trails:
+        if paths and (vcam is None or vcam.kind != "camera" or not is_active):
             a, b = trail_range(ctx, cam)
             frames = np.arange(a, b + 1)
-            C = np.array([xform.camera_to_world(cam, f)[:3, 3] for f in frames])
+            C = T.cameras_to_world(cam, frames)[:, :3, 3]
             seg, ticks, cur = path_lines(pv(C), frames, frame, tick)
             dl.lines.append(Lines(seg, col[:3] + (0.8,)))
             dl.lines.append(Lines(ticks, col[:3] + (0.55,)))
             if len(cur):
                 dl.lines.append(Lines(cur, (1, 1, 1, 0.9), 1.5))
-    if s.show_trails and active is not None:
+    if (s.show_trails if vo is None else vo.pg_paths != "none") and active is not None:
         for g in proj.groups:
             if g.kind != "object" or not xform.has_motion(g):
                 continue
+            if vo is not None and vo.pg_paths == "current" and g is not cur_group:
+                continue
             a, b = trail_range(ctx, active)
             frames = np.arange(a, b + 1)
-            P = np.array([xform.pivot_world(proj, g, f)[:3, 3] for f in frames])
+            try:
+                P = (T.groups_to_world(proj, g, frames) @ T.pivot_frame(g))[:, :3, 3]
+            except ValueError:            # pivot-parent loop
+                P = np.zeros((len(frames), 3))
             seg, ticks, cur = path_lines(pv(P), frames, frame, tick)
             dl.lines.append(Lines(seg, GROUP_COL[:3] + (0.8,)))
             dl.lines.append(Lines(ticks, GROUP_COL[:3] + (0.55,)))
@@ -214,15 +263,18 @@ def build_scene(ctx, vcam=None) -> DrawList:
             M = xform.pivot_world(proj, g, frame)
             dl.labels.append((pv(M[:3, 3])[0], g.name, GROUP_COL))
 
-    if s.show_meshes:
+    if s.show_meshes if vo is None else vo.models != "none":
         for m in proj.meshes:
             if m.display == "hidden":
                 continue
-            md = ctx.mesh_data(m)
+            if vo is not None and vo.models == "current" and not in_current(m.group_id):
+                continue
+            md = display_data(ctx, m, scale=10)
             if not len(md.vertices):
                 continue
             W = ctx.mesh_world(m)
             v = xform.apply(W, md.vertices)
             dl.meshes.append(MeshItem(m.id, v, md.tris, md.edges, hex_rgba(m.color),
-                                      m.display, m.id in ctx.mesh_selection))
+                                      m.display, m.id in ctx.mesh_selection,
+                                      (m.id, id(md), len(md.vertices), W.tobytes())))
     return dl

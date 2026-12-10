@@ -36,6 +36,26 @@ class Settings:
     flicker_ms: int = 300
     ref_frame: int = 0             # projected texture frame for compare (0 = current frame)
     point_size: float = 6.0
+    show_projected: bool = True    # where the 2D points of this frame land on the models
+    plate_grid: bool = True        # Lineup (F5): the 3D ground grid over the plate, bent by the lens
+    camera_distort: bool = True    # through-camera panes: raw plate, 3D bent by the lens (as 3DE's lineup)
+    frame_lines: bool = True       # Lineup (F5): dashed field-of-view lines with size, camera and focal
+    lineup_bar: bool = True        # Lineup (F5): Camera Roll / Focal Length / Distortion bar under the plate
+    plate_axes: bool = False       # Lineup (F5): world axes drawn over the plate
+    ref_lines: bool = True         # Lineup (F5): world X (red), Y (green), Z (blue) axis lines through the origin
+    horizon: bool = True           # Lineup (F5): green horizon line and the distant lines just below it
+    sky_markers: bool = True       # Lineup (F5): crosses on the sky and dots on the ground, every few degrees
+    grid_far: bool = True          # Lineup (F5): grid lines out to the horizon (off: end the grid where its lines get closer than 8 px)
+    lineup_hints: bool = True      # Lineup (F5): mouse hint line and drag read-out
+    show_tracks: bool = True       # 2D view: track markers
+    grid_color: str = "#cd3c3c"    # look of the grid over the plate
+    grid_opacity: float = 0.82
+    wire_opacity: float = 1.0      # geometry wireframe over the plate
+    wire_width: float = 1.0
+    frame_color: str = "#ebebeb"   # frame lines and their label
+    ref_opacity: float = 0.75
+    select_tracks: bool = True     # 3D views: clicks and box selection pick 3D points
+    select_geo: bool = True        # ... and models
 
     @classmethod
     def load(cls) -> "Settings":
@@ -95,11 +115,14 @@ class View3DContext(QObject):
         self.window = window
         self.settings = Settings.load()
         self.mesh_selection: list[str] = []
+        self._syncing = False
         self.preview_xform: np.ndarray | None = None   # scene manipulator drag preview (4x4 similarity)
+        self.mesh_preview: dict = {}                    # mesh id -> (translate, rotate, scale) while dragging
         self.lineup_pick: dict | None = None            # pending lineup spot picked in 3D
         self._mesh_cache: dict = {}
         self.last_3d_pane = None
         self.tool3d = None          # active 3D tool (scene manipulator, lineup picking)
+        self.extra_draw: list = []  # fn(renderer, pane): drawn in every 3D pane
         self.menu_sections: list = []   # fn(menu, widget): 3D pane right-click menu sections
         self.menu_builder = None
 
@@ -153,8 +176,115 @@ class View3DContext(QObject):
         self.changed.emit()
 
     def select_meshes(self, ids: list[str], add: bool = False) -> None:
+        """Select models; the Object Browser (and so the Attribute Editor) follows.
+        Selected points stay selected, because snapping needs points and a model."""
         self.mesh_selection = list(dict.fromkeys((self.mesh_selection if add else []) + list(ids)))
+        points = self.selected_point_ids()
+        self._syncing = True
+        try:
+            self.window.browser.select(points + self.mesh_selection)
+        finally:
+            self._syncing = False
         self.changed.emit()
+
+    def browser_selected(self, ids: list[str]) -> None:
+        """A model picked in the Object Browser is the selected model in 3D."""
+        if self._syncing:
+            return
+        meshes = [m.id for m in self.project.meshes if m.id in set(ids)]
+        if meshes and meshes != self.mesh_selection:
+            self.mesh_selection = meshes
+            self.changed.emit()
+
+    # ---------------------------------------------------- model tools (Maya keys)
+
+    def set_mesh_tool(self, mode: str) -> None:
+        """select | move | rotate | scale"""
+        from rexjaw.ui.view3d.mesh_manipulator import MeshManipulator
+
+        cur = self.tool3d
+        if isinstance(cur, MeshManipulator):
+            cur.cancel()
+        size = cur.size if isinstance(cur, MeshManipulator) else float(getattr(self, "manip_size", 1.0))
+        self.tool3d = None if mode == "select" else MeshManipulator(self, mode)
+        if self.tool3d is not None:
+            self.tool3d.size = size
+        self.changed.emit()
+
+    def set_scene_tool(self, mode: str | None) -> None:
+        """Scene manipulator (3D Orientation): "move" | "rotate" | "scale", None = off."""
+        from rexjaw.ui.view3d.manipulator import SceneManipulator
+        from rexjaw.ui.view3d.mesh_manipulator import MeshManipulator
+
+        cur = self.tool3d
+        if isinstance(cur, MeshManipulator):
+            cur.cancel()
+        self.tool3d = SceneManipulator(self, mode) if mode else None
+        self.changed.emit()
+
+    def scene_tool_mode(self) -> str | None:
+        from rexjaw.ui.view3d.manipulator import SceneManipulator
+        from rexjaw.ui.view3d.mesh_manipulator import MeshManipulator
+
+        t = self.tool3d
+        return t.mode if isinstance(t, SceneManipulator) and not isinstance(t, MeshManipulator) else None
+
+    def key_tool(self, mode: str) -> None:
+        """Q / W / E / R over a 3D view (as in Maya): the scene manipulator while
+        it is on or in 3D Orientation (F6), else the model tool."""
+        orient = getattr(self.window, "environment", "") == "Orientation"
+        if self.scene_tool_mode() is not None or orient:
+            self.set_scene_tool(None if mode == "select" else mode)
+            sb = getattr(self.window, "statusBar", None)
+            if sb is not None:
+                sb().showMessage({"select": "Scene manipulator off", "move": "Move scene (W)",
+                                  "rotate": "Rotate scene (E)", "scale": "Scale scene (R)"}[mode], 2500)
+        else:
+            self.set_mesh_tool(mode)
+
+    def delete_selected(self) -> None:
+        ids = [m.id for m in self.selected_meshes()] or self.selected_point_ids()
+        if ids:
+            self.mesh_selection = []
+            self.session.remove(ids)
+
+    def duplicate_meshes(self) -> None:
+        """Copies of the selected models, on the spot, selected and ready to move."""
+        from rexjaw.core.commands import AddNode
+        import copy
+
+        from rexjaw.core.scene import new_id
+
+        cmds, ids = [], []
+        taken = {m.name for m in self.project.meshes}
+        for m in self.selected_meshes():
+            c = copy.deepcopy(m)
+            c.id, c.lineup = new_id(), []
+            base, i = m.name.rstrip("0123456789 ") or m.name, 1
+            while f"{base} {i}" in taken:
+                i += 1
+            c.name = f"{base} {i}"
+            taken.add(c.name)
+            cmds.append(AddNode(c))
+            ids.append(c.id)
+        if cmds:
+            self.session.batch("Duplicate model" if len(cmds) == 1 else f"Duplicate {len(cmds)} models", cmds)
+            self.select_meshes(ids)
+            self.set_mesh_tool("move")
+
+    def show_meshes(self, display: str, every: bool = False) -> None:
+        """Display mode of the selected models (all of them when none is selected)."""
+        ms = [] if every else self.selected_meshes()
+        self.session.set_attrs([(m.id, "display", display) for m in (ms or self.project.meshes)
+                                if m.display != display], label="Model display")
+
+    def hide_selected(self) -> None:
+        if self.selected_meshes():
+            self.show_meshes("hidden")
+
+    def show_hidden_meshes(self) -> None:
+        self.session.set_attrs([(m.id, "display", "shaded") for m in self.project.meshes if m.display == "hidden"],
+                               label="Show hidden models")
 
     def selected_meshes(self):
         p = self.project
@@ -188,9 +318,18 @@ class View3DContext(QObject):
             log.warning("Could not load geometry for %s (%s)", mesh.name, mesh.source)
             md = loader.empty()
         self._mesh_cache[mesh.id] = (key_src, md)
+        from rexjaw.core.geometry import heavy
+
+        heavy.warm_in_background(md)      # a lidar scan: picking tables ready before the first click
         return md
 
     def mesh_world(self, mesh, frame=None) -> np.ndarray:
+        pv = self.mesh_preview.get(mesh.id)
+        if pv is not None:
+            import copy
+
+            mesh = copy.copy(mesh)
+            mesh.translate, mesh.rotate, mesh.scale = pv
         m = xform.mesh_to_world(self.project, mesh, self.frame if frame is None else frame)
         if self.preview_xform is not None:
             m = self.preview_xform @ m

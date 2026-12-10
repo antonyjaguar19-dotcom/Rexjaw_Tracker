@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from rexjaw.core.curves import frame_locks as FL
+from rexjaw.core.track import weights as W_
+
 from rexjaw.core import lens as lensmod
 from rexjaw.core.solve.problem import CamSpec, LensSpec, ObjSpec, Problem, State
 from rexjaw.core.solve.transforms import group_to_world, pivot_frame
@@ -85,10 +88,14 @@ class Build:
     final_fCH: np.ndarray = None
     final_fOCH: np.ndarray = None
     final_fG: np.ndarray = None
+    lock_CH: np.ndarray = None          # CH cells on locked frame ranges (kept, curves/frame_locks.py)
+    lock_OCH: np.ndarray = None         # OCH cells on locked frame ranges
+    OCH0: np.ndarray = None             # object channels as the project holds them
     passive: list = field(default_factory=list)     # (point, group) triangulated after
     mocap: list = field(default_factory=list)
     unknown_size: list = field(default_factory=list)
     messages: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
     point_terms: list = field(default_factory=list)
     channel_terms: list = field(default_factory=list)
     gauge_fixed: bool = False
@@ -116,6 +123,8 @@ def build_problem(project, opts) -> Build:
             cam_nodes.append((cam, "held"))
     tracked = {}  # camera id -> set of frames with any valid observation
     for pt in project.points():
+        if pt.survey == "lineup":          # lineup points stay out of the calc (frames too)
+            continue
         for cid, tr in pt.tracks.items():
             if len(tr.frames):
                 tracked.setdefault(cid, set()).update(tr.frames[tr.valid].tolist())
@@ -203,6 +212,7 @@ def build_problem(project, opts) -> Build:
         p.cams[j].pose_mode = "free"
     # ---------------------------------------------------------------- globals
     fCH = np.zeros(CH.shape, bool)
+    lock_CH = np.zeros(CH.shape, bool)
     G, fG = [], []
 
     def add_g(name, value, free, cams):
@@ -256,6 +266,13 @@ def build_problem(project, opts) -> Build:
             free[:3] = False
         free[6] = bool(opts.solve_focal and getattr(opts, "animated_focal", False) and "focal" not in cam.locked)
         fCH[r] = free[None, :] & solve_rows[:, None]
+        for k, ch in enumerate(CAM_CH):
+            cv = cam.curves.get(ch)
+            if ch == "focal" or (cv is not None and len(cv)):
+                lk = FL.mask(cam, ch, c.frames)
+                if lk.any():
+                    lock_CH[r, k] = lk
+                    fCH[r, k] &= ~lk
         if c.pose_mode in ("nodal", "nodal_offset"):
             piv = CH[r, :3].mean(0)
             c.piv = tuple(piv)
@@ -282,7 +299,7 @@ def build_problem(project, opts) -> Build:
     pts, pt_obj, pt_known, pt_fixed, PX = [], [], [], [], []
     approx = []
     objs = []
-    OCH_rows, fOCH_rows, ok_rows = [], [], []
+    OCH_rows, fOCH_rows, ok_rows, lOCH_rows = [], [], [], []
     orow0 = 0
     group_obj = {}
     for g in project.groups:
@@ -297,7 +314,7 @@ def build_problem(project, opts) -> Build:
                 continue
             shots = set()
             for pt in g.points:
-                if pt.passive or pt.weight <= 0:
+                if W_.excluded(pt) or pt.survey == "lineup":
                     continue
                 for cid, tr in pt.tracks.items():
                     if cid not in cam_idx:
@@ -329,14 +346,25 @@ def build_problem(project, opts) -> Build:
             free = np.array([c in wanted for c in OBJ_CH])
             objs.append(ObjSpec(g.id, g.rotation_order, orow0, shot, pivot_frame(g), parent))
             OCH_rows.append(och)
-            fOCH_rows.append(np.repeat(free[None], len(shot), 0))
+            frow = np.repeat(free[None], len(shot), 0)
+            lrow = np.zeros_like(frow)
+            for k, cname in enumerate(OBJ_CH):
+                cv = g.curves.get(cname)
+                if cv is not None and len(cv):
+                    lrow[:, k] = FL.mask(g, cname, shot)
+            fOCH_rows.append(frow & ~lrow)
+            lOCH_rows.append(lrow)
             ok_rows.append(known)
             oi = len(objs) - 1
             group_obj[g.id] = oi
             b.obj_groups.append(g)
             orow0 += len(shot)
         for pt in g.points:
-            if pt.weight <= 0:
+            if pt.survey == "lineup":
+                # 3DE's "Lineup Only Surveyed": used by the lineup tools only, never
+                # by the calc (not solved, not passive; its solved position is kept)
+                continue
+            if not pt.passive and W_.excluded(pt):
                 continue
             if pt.passive:
                 b.passive.append((pt, g))
@@ -377,7 +405,7 @@ def build_problem(project, opts) -> Build:
     b.obj_known = np.concatenate(ok_rows) if ok_rows else np.zeros(0, bool)
     b.approx_pts = approx
     # ---------------------------------------------------------- observations
-    o_cam, o_row, o_prow, o_orow, o_pt, o_raw = [], [], [], [], [], []
+    o_cam, o_row, o_prow, o_orow, o_pt, o_raw, o_w = [], [], [], [], [], [], []
     for ii, pt in enumerate(pts):
         oi = pt_obj[ii]
         for cid, tr in pt.tracks.items():
@@ -413,7 +441,13 @@ def build_problem(project, opts) -> Build:
                 orows = o.row0 + si
             else:
                 orows = np.full(len(rows), -1)
+            # per-frame weight of this point on this camera (static or animated, 0..100);
+            # frames weighted 0 are left out of the solve
+            wf = W_.frame_weights(pt, cid, c.frames[rows - c.row0], xy, (c.W, c.H))
+            keepw = wf > 0
+            rows, prows, orows, xy, wf = rows[keepw], prows[keepw], orows[keepw], xy[keepw], wf[keepw]
             n = len(rows)
+            o_w.append(wf)
             o_cam.append(np.full(n, ci))
             o_row.append(rows)
             o_prow.append(prows)
@@ -424,7 +458,7 @@ def build_problem(project, opts) -> Build:
     p.o_cam, p.o_row, p.o_prow = cat(o_cam, np.int64), cat(o_row, np.int64), cat(o_prow, np.int64)
     p.o_orow, p.o_pt = cat(o_orow, np.int64), cat(o_pt, np.int64)
     p.o_raw = np.concatenate(o_raw).reshape(-1, 2) if o_raw else np.zeros((0, 2))
-    p.o_w = np.array([pts[i].weight for i in p.o_pt], np.float64) if len(p.o_pt) else np.zeros(0)
+    p.o_w = cat(o_w, np.float64)
     Hs = np.array([c.H for c in p.cams], np.float64)
     p.o_rowfac = p.o_raw[:, 1] / Hs[p.o_cam] - 0.5 if len(p.o_cam) else np.zeros(0)
     p.o_dist = np.array([bool(p.lenses[p.cams[ci].lens].g_dist) for ci in p.o_cam], bool)
@@ -433,6 +467,9 @@ def build_problem(project, opts) -> Build:
     # ------------------------------------------------------------ free masks
     p.fCH = fCH
     p.fOCH = fOCH
+    b.lock_CH = lock_CH
+    b.lock_OCH = np.vstack(lOCH_rows) if lOCH_rows else np.zeros((0, 6), bool)
+    b.OCH0 = OCH.copy()
     p.fPX = ~b.pt_fixed
     p.fG = np.array(fG, bool)
     p.border = np.zeros(len(pts), bool)

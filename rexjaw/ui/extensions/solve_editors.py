@@ -190,17 +190,27 @@ class SurveyEditor(QWidget):
         self.table.setRowCount(len(pts))
         self._ids = [q.id for q in pts]
         for r, q in enumerate(pts):
-            name = QTableWidgetItem(q.name)
-            name.setFlags(name.flags() & ~Qt.ItemIsEditable)
-            self.table.setItem(r, 0, name)
-            combo = QComboBox()
-            combo.addItems(list(SURVEY_KINDS))
-            combo.setCurrentText(q.survey)
-            combo.currentTextChanged.connect(lambda t, pid=q.id: self.s.set_attr(pid, "survey", t))
-            self.table.setCellWidget(r, 1, combo)
-            for k, v in enumerate(q.survey_pos):
-                self.table.setItem(r, 2 + k, QTableWidgetItem(f"{v:g}"))
-            self.table.setItem(r, 5, QTableWidgetItem(f"{q.survey_weight:g}"))
+            # Rows are kept and only changed where they differ: building a menu per
+            # point on every edit made each new point slower than the last.
+            combo = self.table.cellWidget(r, 1)
+            if combo is None:
+                name = QTableWidgetItem()
+                name.setFlags(name.flags() & ~Qt.ItemIsEditable)
+                self.table.setItem(r, 0, name)
+                combo = QComboBox()
+                combo.addItems(list(SURVEY_KINDS))
+                combo.currentTextChanged.connect(lambda t, r=r: self.s.set_attr(self._ids[r], "survey", t))
+                self.table.setCellWidget(r, 1, combo)
+                for c in range(2, 6):
+                    self.table.setItem(r, c, QTableWidgetItem())
+            if combo.currentText() != q.survey:
+                combo.blockSignals(True)
+                combo.setCurrentText(q.survey)
+                combo.blockSignals(False)
+            texts = (q.name, None, *(f"{v:g}" for v in q.survey_pos), f"{q.survey_weight:g}")
+            for c, text in enumerate(texts):
+                if text is not None and self.table.item(r, c).text() != text:
+                    self.table.item(r, c).setText(text)
         self.table.blockSignals(False)
 
     def _edited(self, it: QTableWidgetItem) -> None:

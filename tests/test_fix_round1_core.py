@@ -38,10 +38,10 @@ def test_M10_selecting_a_group_keeps_the_active_camera(win):
 
 def test_M12_menu_mnemonics_are_reserved_and_reported(win):
     mn = win.menu_mnemonics()
-    assert mn.get("alt+f") == "File" and "alt+t" in mn
-    hk = Hotkeys({"view.fit": "Alt+F"})
+    assert mn.get("alt+x") == "RexJaw" and mn.get("alt+w") == "Windows"
+    hk = Hotkeys({"view.fit": "Alt+X"})
     clash = hk.conflicts(["view.fit"], mn)
-    assert "alt+f" in clash and "menu:File" in clash["alt+f"]
+    assert "alt+x" in clash and "menu:RexJaw" in clash["alt+x"]
     # no action on a mnemonic, no conflict
     assert Hotkeys().conflicts(["view.fit"], mn) == {}
 

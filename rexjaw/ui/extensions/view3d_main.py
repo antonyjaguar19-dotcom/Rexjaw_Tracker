@@ -19,7 +19,9 @@ log = logging.getLogger("rexjaw.view3d")
 _TOGGLES = (
     ("show_grid", "Grid"), ("show_axes", "Axes"), ("show_points", "Points (coloured by error)"),
     ("show_names", "Point names"), ("show_frustums", "Camera cones"), ("show_trails", "Motion trails"),
-    ("show_meshes", "Geometry"),
+    ("show_meshes", "Geometry"), ("plate_grid", "Grid over the plate (Lineup)"),
+    ("camera_distort", "Lens distortion in through-camera view"),
+    ("frame_lines", "Frame lines (Lineup)"), ("lineup_bar", "Roll / focal / distortion bar (Lineup)"),
 )
 
 
@@ -75,8 +77,13 @@ class Views:
             a = tp.addAction(PANE_LABELS[k], lambda k=k, i=idx: self.area.set_pane_type(i, k))
             a.setCheckable(True)
             a.setChecked(self.area.panes[idx].kind == k)
-        show = m.addMenu("Show")
         s = self.ctx.settings
+        pick = m.addMenu("Selectable")
+        for aid in ("view3d.select_tracks", "view3d.select_geo"):
+            a = self.w.reg.actions.get(aid)
+            if a is not None:
+                pick.addAction(a)
+        show = m.addMenu("Show")
         for key, label in _TOGGLES:
             a = show.addAction(label, lambda key=key: self.ctx.set(**{key: not getattr(self.ctx.settings, key)}))
             a.setCheckable(True)
@@ -123,6 +130,22 @@ def install(window):
         return m
 
     ctx.menu_builder = menu_builder
+
+    sel_acts = {}
+    for key, aid, label, tip in (("select_tracks", "view3d.select_tracks", "Select 3D Tracks",
+                                  "Clicks and Alt+drag boxes in 3D views select 3D points"),
+                                 ("select_geo", "view3d.select_geo", "Select Geometry",
+                                  "Clicks and Alt+drag boxes in 3D views select models")):
+        a = window.reg.add(aid, label, lambda key=key: ctx.set(**{key: not getattr(ctx.settings, key)}), tip)
+        a.setCheckable(True)
+        a.setChecked(bool(getattr(ctx.settings, key)))
+        sel_acts[key] = a
+
+    def sync_sel():
+        for key, a in sel_acts.items():
+            a.setChecked(bool(getattr(ctx.settings, key)))
+
+    ctx.changed.connect(sync_sel)
 
     reg = window.reg
     vm = window.view_menu

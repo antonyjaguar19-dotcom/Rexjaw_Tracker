@@ -1,47 +1,92 @@
-"""Playback bar: transport buttons, frame field, in/out range, cache strip."""
+"""The frame deck along the bottom of the window, laid out as in 3DEqualizer:
+
+    |<   Key-   -1   [frame]   ...... time deck ......   Play >   +1   Key+   >|
+
+Large italic lettering on flat cells. The time deck in the middle is the
+scrubber (and shows where a shot is weak, see rexjaw.ui.time_deck). Looping,
+real time or every frame, the proxy size and the playback range are in the
+Playback menu (``menu_actions``), as in 3DE.
+"""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QPainter
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
-    QSlider,
     QSpinBox,
     QToolButton,
-    QVBoxLayout,
     QWidget,
 )
 
+from rexjaw.ui import theme
 from rexjaw.ui.playback import PlaybackController
+from rexjaw.ui.time_deck import TimeDeck
 
-PROXY_CHOICES = (("Full", 1), ("Half", 2), ("Quarter", 4))
+PROXY_CHOICES = (("Full size", 1), ("Half size", 2), ("Quarter size", 4))
+HEIGHT = 64
 
 
-class CacheStrip(QWidget):
-    """Thin bar showing which frames of the range are decoded."""
+def deck_font(size: float = 19.0):
+    f = theme.ui_font(size)
+    f.setItalic(True)
+    return f
 
-    def __init__(self, parent=None):
+
+class DeckButton(QToolButton):
+    """One cell of the deck: big italic text, a dark line on its right."""
+
+    def __init__(self, text: str, tip: str, slot, width: int):
+        super().__init__()
+        self.setText(text)
+        self.setToolTip(tip)
+        self.setFixedSize(width, HEIGHT)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setObjectName("deckButton")
+        self.setFont(deck_font())
+        self.clicked.connect(slot)
+
+
+class FrameBox(QSpinBox):
+    """The current frame, large, on a warm dark cell; type a frame and press Enter."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("deckFrame")
+        self.setRange(-10_000_000, 10_000_000)
+        self.setKeyboardTracking(False)
+        self.setButtonSymbols(QSpinBox.NoButtons)
+        self.setAlignment(Qt.AlignCenter)
+        self.setFont(deck_font(24))
+        self.setFixedSize(112, HEIGHT)
+        self.setFrame(False)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.lineEdit().setGeometry(self.rect())    # a style sheet must not squeeze the digits
+
+
+class RangeDialog(QDialog):
+    """Playback > Adjust Playback Range."""
+
+    def __init__(self, ctrl: PlaybackController, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(4)
-        self.first, self.last = 1, 100
-        self.cached: set[int] = set()
-
-    def set_state(self, first: int, last: int, cached: set[int]) -> None:
-        self.first, self.last, self.cached = first, last, cached
-        self.update()
-
-    def paintEvent(self, _e) -> None:
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(45, 49, 53))
-        n = max(1, self.last - self.first + 1)
-        w = self.width() / n
-        col = QColor(232, 163, 61)
-        for f in self.cached:
-            if self.first <= f <= self.last:
-                p.fillRect(QRectF((f - self.first) * w, 0, max(1.0, w), self.height()), col)
+        self.setWindowTitle("Adjust Playback Range")
+        self.first, self.last = QSpinBox(), QSpinBox()
+        for b, v in ((self.first, ctrl.first), (self.last, ctrl.last)):
+            b.setRange(-10_000_000, 10_000_000)
+            b.setValue(v)
+            b.setMinimumWidth(90)
+        form = QFormLayout(self)
+        form.addRow("First frame", self.first)
+        form.addRow("Last frame", self.last)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
 
 
 class PlaybackBar(QWidget):
@@ -50,76 +95,60 @@ class PlaybackBar(QWidget):
     def __init__(self, ctrl: PlaybackController, parent=None):
         super().__init__(parent)
         self.ctrl = ctrl
+        self.key_jump = None           # set by the window: step -> jump to the previous / next key
+        self.full_range = None         # set by the window: () -> (first, last) of the shot
+        self._proxy = 1
+        self.setObjectName("deckBar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedHeight(HEIGHT)
 
-        def btn(text: str, tip: str, slot) -> QToolButton:
-            b = QToolButton()
-            b.setText(text)
-            b.setToolTip(tip)
-            b.setAutoRaise(True)
-            b.clicked.connect(slot)
-            return b
-
-        self.b_first = btn("|<", "First frame", lambda: ctrl.seek(ctrl.first))
-        self.b_prev = btn("<", "Previous frame", lambda: ctrl.step(-1))
-        self.b_back = btn("<<", "Play backwards", lambda: ctrl.toggle(-1))
-        self.b_play = btn(">>", "Play", lambda: ctrl.toggle(1))
-        self.b_next = btn(">", "Next frame", lambda: ctrl.step(1))
-        self.b_last = btn(">|", "Last frame", lambda: ctrl.seek(ctrl.last))
-
-        self.frame_box = QSpinBox()
-        self.frame_box.setRange(-10_000_000, 10_000_000)
-        self.frame_box.setKeyboardTracking(False)
+        self.b_first = DeckButton("|<", "First frame (Home)", lambda: ctrl.seek(ctrl.first), 64)
+        self.b_key_prev = DeckButton("Key-", "Previous key of the selected points", lambda: self._key(-1), 82)
+        self.b_prev = DeckButton("-1", "Previous frame (Left)", lambda: ctrl.step(-1), 70)
+        self.frame_box = FrameBox()
         self.frame_box.valueChanged.connect(ctrl.seek)
-        self.in_box = QSpinBox()
-        self.out_box = QSpinBox()
-        for b in (self.in_box, self.out_box):
-            b.setRange(-10_000_000, 10_000_000)
-            b.setKeyboardTracking(False)
-            # the +-10,000,000 range alone asks for twice the width a frame needs (QA m6)
-            b.setMinimumWidth(72)
-        self.in_box.valueChanged.connect(lambda v: ctrl.set_range(v, max(v, ctrl.last)))
-        self.out_box.valueChanged.connect(lambda v: ctrl.set_range(min(v, ctrl.first), v))
+        self.strip = TimeDeck()            # scrubber, coverage and deviation in one
+        self.strip.seek.connect(ctrl.seek)
+        self.b_play = DeckButton("Play >", "Play (Space); Shift+Space plays backwards", lambda: ctrl.toggle(1), 104)
+        self.b_back = self.b_play          # one button, as in 3DE; the action still plays backwards
+        self.b_next = DeckButton("+1", "Next frame (Right)", lambda: ctrl.step(1), 70)
+        self.b_key_next = DeckButton("Key+", "Next key of the selected points", lambda: self._key(1), 82)
+        self.b_last = DeckButton(">|", "Last frame (End)", lambda: ctrl.seek(ctrl.last), 64)
 
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.valueChanged.connect(ctrl.seek)
-        self.strip = CacheStrip()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        for w in (self.b_first, self.b_key_prev, self.b_prev, self.frame_box):
+            lay.addWidget(w)
+        lay.addWidget(self.strip, 1, Qt.AlignVCenter)
+        for w in (self.b_play, self.b_next, self.b_key_next, self.b_last):
+            lay.addWidget(w)
 
-        self.loop = QCheckBox("Loop")
-        self.loop.setChecked(ctrl.loop)
-        self.loop.toggled.connect(lambda v: setattr(ctrl, "loop", v))
-        self.mode = QComboBox()
-        self.mode.addItems(["Real time", "Every frame"])
-        self.mode.currentIndexChanged.connect(lambda i: setattr(ctrl, "realtime", i == 0))
-        self.proxy = QComboBox()
+        # Playback menu entries (3DE keeps these in the menu, not on the deck)
+        self.a_loop = QAction("Loop", self, checkable=True)
+        self.a_loop.setChecked(ctrl.loop)
+        self.a_loop.toggled.connect(lambda v: setattr(ctrl, "loop", v))
+        self.mode_group = QActionGroup(self)
+        self.a_realtime = QAction("Real Time", self, checkable=True)
+        self.a_every = QAction("Every Frame", self, checkable=True)
+        for a in (self.a_realtime, self.a_every):
+            self.mode_group.addAction(a)
+        self.a_realtime.setChecked(ctrl.realtime)
+        self.a_every.setChecked(not ctrl.realtime)
+        self.a_realtime.toggled.connect(lambda v: setattr(ctrl, "realtime", v))
+        self.proxy_group = QActionGroup(self)
+        self.proxy_actions: list[QAction] = []
         for label, factor in PROXY_CHOICES:
-            self.proxy.addItem(label, factor)
-        self.proxy.currentIndexChanged.connect(lambda _i: self.proxy_changed.emit(self.proxy.currentData()))
+            a = QAction(label, self, checkable=True)
+            a.setChecked(factor == 1)
+            a.toggled.connect(lambda on, f=factor: on and self.set_proxy(f))
+            self.proxy_group.addAction(a)
+            self.proxy_actions.append(a)
+        self.a_range = QAction("Adjust Playback Range...", self)
+        self.a_range.triggered.connect(self.adjust_range)
+        self.a_reset_range = QAction("Reset Playback Range", self)
+        self.a_reset_range.triggered.connect(self.reset_range)
         self.fps_label = QLabel("")
-        self.fps_label.setMinimumWidth(80)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(6, 2, 6, 0)
-        for w in (self.b_first, self.b_prev, self.b_back, self.b_play, self.b_next, self.b_last):
-            top.addWidget(w)
-        top.addWidget(QLabel("Frame"))
-        top.addWidget(self.frame_box)
-        top.addSpacing(12)
-        top.addWidget(QLabel("In"))
-        top.addWidget(self.in_box)
-        top.addWidget(QLabel("Out"))
-        top.addWidget(self.out_box)
-        top.addStretch(1)
-        top.addWidget(self.loop)
-        top.addWidget(self.mode)
-        top.addWidget(QLabel("Proxy"))
-        top.addWidget(self.proxy)
-        top.addWidget(self.fps_label)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 2)
-        lay.setSpacing(1)
-        lay.addLayout(top)
-        lay.addWidget(self.slider)
-        lay.addWidget(self.strip)
 
         ctrl.frame_changed.connect(self._on_frame)
         ctrl.range_changed.connect(self._on_range)
@@ -128,34 +157,63 @@ class PlaybackBar(QWidget):
         self._on_range(ctrl.first, ctrl.last)
         self._on_frame(ctrl.frame)
 
+    # ------------------------------------------------------------ menu entries
+
+    def fill_menu(self, menu) -> None:
+        """Playback mode, speed and range entries for the Playback menu."""
+        mode = menu.addMenu("Playback Mode")
+        mode.addAction(self.a_realtime)
+        mode.addAction(self.a_every)
+        mode.addSeparator()
+        mode.addAction(self.a_loop)
+        speed = menu.addMenu("Playback Size")
+        for a in self.proxy_actions:
+            speed.addAction(a)
+        menu.addAction(self.a_range)
+        menu.addAction(self.a_reset_range)
+
+    def set_proxy(self, factor: int) -> None:
+        if factor != self._proxy:
+            self._proxy = int(factor)
+            for a, (_l, f) in zip(self.proxy_actions, PROXY_CHOICES):
+                a.setChecked(f == factor)
+            self.proxy_changed.emit(self._proxy)
+
+    @property
+    def proxy_factor(self) -> int:
+        return self._proxy
+
+    def adjust_range(self) -> None:
+        d = RangeDialog(self.ctrl, self.window())
+        if d.exec() == QDialog.Accepted:
+            self.ctrl.set_range(d.first.value(), d.last.value())
+
+    def reset_range(self) -> None:
+        if self.full_range is not None:
+            first, last = self.full_range()
+            self.ctrl.set_range(first, last)
+
+    # ------------------------------------------------------------------ deck
+
+    def _key(self, step: int) -> None:
+        if self.key_jump is not None:
+            self.key_jump(step)
+
     def _on_frame(self, f: int) -> None:
-        for w in (self.frame_box, self.slider):
-            w.blockSignals(True)
-            w.setValue(f)
-            w.blockSignals(False)
+        self.frame_box.blockSignals(True)
+        self.frame_box.setValue(f)
+        self.frame_box.blockSignals(False)
+        self.strip.set_frame(f)
 
     def _on_range(self, first: int, last: int) -> None:
-        for w, v in ((self.in_box, first), (self.out_box, last)):
-            w.blockSignals(True)
-            w.setValue(v)
-            w.blockSignals(False)
-        # The frame box only accepts frames in the range (QA m13: 999999 stayed
-        # in the box while the last frame was shown).
+        # The frame box only accepts frames in the range (QA m13).
         self.frame_box.blockSignals(True)
         self.frame_box.setRange(first, last)
         self.frame_box.setValue(min(max(self.ctrl.frame, first), last))
         self.frame_box.blockSignals(False)
-        self.slider.blockSignals(True)
-        self.slider.setRange(first, last)
-        self.slider.blockSignals(False)
         self.strip.set_state(first, last, self.strip.cached)
 
     def _on_playing(self, playing: bool) -> None:
-        self.b_play.setText("||" if playing and self.ctrl.direction > 0 else ">>")
-        self.b_back.setText("||" if playing and self.ctrl.direction < 0 else "<<")
+        self.b_play.setText("Stop" if playing else "Play >")
         if not playing:
             self.fps_label.setText("")
-
-    @property
-    def proxy_factor(self) -> int:
-        return int(self.proxy.currentData())

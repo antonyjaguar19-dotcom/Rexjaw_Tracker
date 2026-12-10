@@ -7,6 +7,7 @@ import sys
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from rexjaw.core.autosave import AutosaveSession
+from rexjaw.core.config import Prefs
 from rexjaw.ui import theme
 from rexjaw.ui.main_window import MainWindow
 from rexjaw.ui.viewport import set_default_gl_format
@@ -38,8 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     set_default_gl_format()
     app = QApplication(argv)
     app.setApplicationName("RexJaw Tracker")
-    theme.apply(app)
-    win = MainWindow()
+    prefs = Prefs.load()
+    theme.apply(app, prefs.ui_theme)
+    win = MainWindow(prefs)
     win.show()
     offer_recovery(win)
     if len(argv) > 1 and argv[1].lower().endswith(".rjt"):

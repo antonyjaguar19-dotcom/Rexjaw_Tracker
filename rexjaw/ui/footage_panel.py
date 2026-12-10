@@ -22,8 +22,10 @@ from PySide6.QtWidgets import (
 
 from rexjaw.api import Session
 from rexjaw.core.color import ColorManager
+from rexjaw.core.footage import detect
 from rexjaw.core.plates import PlateManager
 from rexjaw.core.scene import Camera
+from rexjaw.ui import theme
 
 log = logging.getLogger("rexjaw.ui")
 
@@ -33,6 +35,7 @@ _FILTER = "Images (*.exr *.jpg *.jpeg *.png);;All files (*)"
 class FootagePanel(QWidget):
     display_changed = Signal(str, str)   # display, view
     cache_whole_range = Signal()
+    cache_cleared = Signal()
 
     def __init__(self, session: Session, plates: PlateManager, colors: ColorManager | None, parent=None):
         super().__init__(parent)
@@ -41,6 +44,7 @@ class FootagePanel(QWidget):
         self.colors = colors
         self.camera_id = ""
         self._updating = False
+        self._cache_state = (0, 0, 0, 0)   # cached, frames in range, frames that fit, unreadable
         # set by the main window: creates a camera when none exists, returns its id
         self.ensure_camera: "Callable[[], str] | None" = None
 
@@ -95,6 +99,10 @@ class FootagePanel(QWidget):
 
         self.cache_bar = QProgressBar()
         self.cache_bar.setTextVisible(True)
+        self.cache_note = QLabel("")
+        self.cache_note.setWordWrap(True)
+        self.cache_note.setStyleSheet(theme.NOTE_STYLE)
+        self.cache_note.hide()
         b_fill = QPushButton("Cache range")
         b_fill.clicked.connect(self.cache_whole_range.emit)
         b_clear = QPushButton("Clear cache")
@@ -102,6 +110,7 @@ class FootagePanel(QWidget):
         cache_box = QGroupBox("Frame cache")
         cl = QVBoxLayout(cache_box)
         cl.addWidget(self.cache_bar)
+        cl.addWidget(self.cache_note)
         cr = QHBoxLayout()
         cr.addWidget(b_fill)
         cr.addWidget(b_clear)
@@ -182,7 +191,7 @@ class FootagePanel(QWidget):
             else:
                 head = ", ".join(str(m) for m in miss[:12])
                 self.l_missing.setText(f"{len(miss)}: {head}{' ...' if len(miss) > 12 else ''}")
-                self.l_missing.setStyleSheet("color: #e8a33d;")
+                self.l_missing.setStyleSheet(theme.NOTE_STYLE)
             dw = info.data_window
             extra = "" if dw == info.display_window else f"  (data window {dw[2]}x{dw[3]} at {dw[0]},{dw[1]})"
             self.l_res.setText(f"{info.width} x {info.height}{extra}")
@@ -196,11 +205,42 @@ class FootagePanel(QWidget):
         self.refresh_cache()
 
     def refresh_cache(self) -> None:
+        bufs = self.plates.buffers if self.plates.buffering() else None
         used = self.plates.cache.bytes_used / (1024 * 1024)
-        total = self.plates.cache.max_bytes / (1024 * 1024)
-        self.cache_bar.setRange(0, max(1, int(total)))
-        self.cache_bar.setValue(int(used))
-        self.cache_bar.setFormat(f"{used:,.0f} of {total:,.0f} MB")
+        limit = self.plates.cache.max_bytes / (1024 * 1024)
+        if bufs is not None:
+            used += bufs.bytes_used / (1024 * 1024)
+            limit = bufs.max_bytes / (1024 * 1024)
+        cached, total, fits, bad = self._cache_state
+        # Progress is counted in frames: a bar of memory used never filled up on
+        # a short plate, so a finished cache looked stuck.
+        self.cache_bar.setRange(0, max(1, total))
+        self.cache_bar.setValue(min(cached, total))
+        done = total > 0 and cached >= total
+        self.cache_bar.setFormat(f"{cached} of {total} frames{' - complete' if done else ''}  ({used:,.0f} MB)")
+        self.cache_bar.setToolTip(f"Memory used: {used:,.0f} of {limit:,.0f} MB")
+        notes = []
+        if bufs is not None:
+            self.cache_bar.setToolTip(f"Image buffers (decoded once, 8 bit, compressed): "
+                                      f"{bufs.bytes_used / 2 ** 20:,.0f} of {limit:,.0f} MB; decoded frames "
+                                      f"around the playhead: {self.plates.cache.bytes_used / 2 ** 20:,.0f} MB")
+        if total > fits > 0 and bufs is not None:
+            notes.append(f"Only {fits} of {total} frames fit in the image buffers ({limit:,.0f} MB). Playback > Export "
+                         f"Buffer Compression File buffers them all on disk, so none is decoded again; or raise "
+                         f"Image Cache Size, or turn on SSD mode, in Edit > Preferences.")
+        elif total > fits > 0:
+            notes.append(f"Only {fits} of {total} frames fit in {limit:,.0f} MB, so the frames around the "
+                         f"current one are kept. Raise the cache size in Edit > Preferences, "
+                         f"or set Proxy to Half or Quarter.")
+        if bad:
+            notes.append(f"{bad} frame{'s' if bad != 1 else ''} could not be read (see the Log).")
+        self.cache_note.setText("\n".join(notes))
+        self.cache_note.setVisible(bool(notes))
+
+    def set_cache_state(self, cached: int, total: int, fits: int, unreadable: int) -> None:
+        """Frames cached / in the playback range / that fit in memory / unreadable."""
+        self._cache_state = (cached, total, fits, unreadable)
+        self.refresh_cache()
 
     # ----------------------------------------------------------------- edits
 
@@ -223,12 +263,14 @@ class FootagePanel(QWidget):
             return
         space = self.colors.default_input(path) if self.colors else ""
         try:
+            # Forget what was read from this path BEFORE the camera shows it.
+            # Doing it after cancelled the new plate's first loads.
+            self.plates.forget(detect(path).pattern)
             seq = self.session.set_footage(cam.id, path, space)
         except (OSError, FileNotFoundError, ValueError) as exc:
             log.warning("Footage not found: %s", exc)
             self.refresh()
             return
-        self.plates.forget(seq.pattern)
         log.info("%s: %s, frames %d-%d", cam.name, seq.pattern, seq.first, seq.last)
 
     def _set(self, attr: str, value: str) -> None:
@@ -237,5 +279,6 @@ class FootagePanel(QWidget):
             self.session.set_attr(cam.id, attr, value)
 
     def _clear_cache(self) -> None:
-        self.plates.cache.clear()
+        self.cache_cleared.emit()
+        self.plates.clear_buffers()
         self.refresh_cache()

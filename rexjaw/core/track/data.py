@@ -6,11 +6,12 @@ Layout (all JSON-safe, saved with the project):
 * ``Point.curves["quality:<camera_id>"]``: match quality per tracked frame,
   0..1 (zero-mean normalised cross-correlation for pattern and corner
   tracking, a symmetry and contrast score for markers). Keyed frames hold 1.0.
-* ``Point.curves["weight:<camera_id>"]``: weight multiplier 0..1 per frame,
-  baked from the point's fade lengths (fade in at the start and fade out at
-  the end of every valid run of frames, 0 on invalid frames). The solver's
-  weight for a frame is ``Point.weight * curve(frame)``; no curve means 1.
-  See ``weights.frame_weight``.
+* ``Point.weighting[camera_id]``: the point's weight on that camera, static
+  (0..100) or animated (keyed curve ``wkey:<camera_id>``, timeline, position
+  and automatic blending). See ``weights``. The fade lengths of the tracking
+  settings switch timeline blending on for every camera of the point.
+  ``weight:<camera_id>`` is no longer stored: the curve editor shows the
+  resulting per-frame weight under that name (read-only).
 * ``"track2d"`` in ``Point.locked``: the point is locked. Tracking and the
   2D editing tools leave its tracks alone.
 * ``Project.extra["track"]``:
@@ -296,9 +297,9 @@ def merge_curve(curve: Curve, frames, values, remove=()) -> Curve:
 
 def track_edit_cmds(project: Project, point: Point, camera_id: str, track: Track2D,
                     quality: Curve | None = None, label: str = "Edit track") -> list[Command]:
-    """SetTrack (+ quality curve, + re-baked weight curve) for one point."""
-    from rexjaw.core.track.weights import weight_curve
-
+    """SetTrack (+ quality curve) for one point. Weights follow the track by
+    themselves (track/weights.py), so nothing is baked; a weight curve baked by
+    an older version is dropped."""
     cmds: list[Command] = [SetTrack(point.id, camera_id, track if len(track.frames) else None, label)]
     if quality is not None:
         q = quality
@@ -306,22 +307,21 @@ def track_edit_cmds(project: Project, point: Point, camera_id: str, track: Track
             keep = np.isin(q.frames, track.frames)
             q = Curve(q.frames[keep], q.values[keep], q.interp)
         cmds.append(SetCurve(point.id, quality_channel(camera_id), q if len(q) else None))
-    s = settings_for(project, point.id)
-    wc = weight_curve(track, s.fade_in, s.fade_out) if (s.fade_in or s.fade_out) else None
-    if wc is not None or weight_channel(camera_id) in point.curves:
-        cmds.append(SetCurve(point.id, weight_channel(camera_id), wc))
+    if weight_channel(camera_id) in point.curves:
+        cmds.append(SetCurve(point.id, weight_channel(camera_id), None))
     return cmds
 
 
 def weight_cmds(point: Point, fade_in: int, fade_out: int) -> list[Command]:
-    """Re-bake the weight curve of every camera track of a point for new fade lengths."""
-    from rexjaw.core.track.weights import weight_curve
+    """Timeline weight blending on every camera of a point for new fade lengths
+    (switched off when both are 0)."""
+    from rexjaw.core.track import weights as W
 
-    out: list[Command] = []
-    for cam_id, t in point.tracks.items():
-        wc = weight_curve(t, fade_in, fade_out) if (fade_in or fade_out) else None
-        if wc is not None or weight_channel(cam_id) in point.curves:
-            out.append(SetCurve(point.id, weight_channel(cam_id), wc))
+    out: list[Command] = list(W.settings_cmds(point, list(point.tracks), timeline=bool(fade_in or fade_out),
+                                              fade_in=int(fade_in), fade_out=int(fade_out)))
+    for cam_id in point.tracks:
+        if weight_channel(cam_id) in point.curves:
+            out.append(SetCurve(point.id, weight_channel(cam_id), None))
     return out
 
 

@@ -29,6 +29,7 @@ class SceneManipulator:
         self.hot = -1            # 0..2 axis, 3 centre / uniform
         self.drag = None
         self.pivot = np.zeros(3)
+        self.size = float(getattr(ctx, "manip_size", 1.0))   # 3DE: Manipulator Size
 
     @property
     def label(self) -> str:
@@ -48,7 +49,7 @@ class SceneManipulator:
     # ----------------------------------------------------------- geometry
 
     def _size(self, view) -> float:
-        return HANDLE_PX * view.vc.pixel_size_at(self.pivot)
+        return HANDLE_PX * view.vc.pixel_size_at(self.pivot) * self.size
 
     def _ring(self, axis: int, r: float, n: int = 64) -> np.ndarray:
         a = np.linspace(0, 2 * np.pi, n + 1)

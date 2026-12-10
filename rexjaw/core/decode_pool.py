@@ -15,6 +15,9 @@ import numpy as np
 
 
 def _init_worker() -> None:
+    from rexjaw.core.orphan import exit_with_parent
+
+    exit_with_parent()
     try:
         import OpenImageIO as oiio
 

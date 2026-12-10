@@ -109,7 +109,7 @@ def find_outliers(project, threshold_px: float = 2.0, camera_id: str = "") -> li
     [(point id, name, error px)], worst first."""
     out = []
     for p in project.points():
-        if not p.solved or p.passive:
+        if not p.solved or p.passive or p.survey == "lineup":
             continue
         if camera_id:
             c = p.errors.get(camera_id)

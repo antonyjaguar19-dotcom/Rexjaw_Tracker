@@ -108,4 +108,12 @@ def install(window):
     menu = window.tools_menu.addMenu("Custom &Tools")
     menu.aboutToShow.connect(lambda: fill_menu(window, menu))
     fill_menu(window, menu)
+
+    def rescan():
+        fill_menu(window, menu)
+        n = len(find_tools(window))
+        window.statusBar().showMessage(f"Python directories rescanned: {n} custom tool{'s' * (n != 1)}", 4000)
+
+    window.reg.add("python.rescan", "Rescan Python Directories", rescan,
+                   "Look for new or changed custom tools in the tools folders", default="Shift+S")
     return {"menu": menu}

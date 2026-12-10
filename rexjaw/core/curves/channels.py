@@ -11,7 +11,12 @@ families the graph editor shows for points and lenses:
   Read-only (the solver writes it).
 * ``quality:<camera_id>``: the tracker's match quality (a ``Point.curves``
   entry written by the tracking tools). Read-only here.
-* ``weight:<camera_id>``: the tracker's per-frame weight curve. Editable.
+* ``weight:<camera_id>``: the point's resulting solver weight per frame on
+  that camera (static or animated, see track/weights.py). Read-only.
+* ``wkey:<camera_id>``: the keyframed weight curve (0..100) used when the
+  point's "keyframed curve" weighting is on. Editable.
+* ``raw:<channel>`` on a camera / object: the unfiltered solve the post
+  filter starts from (solve/postfilter.py). Read-only.
 * ``dyn:<param>`` on a lens: the value a dynamic distortion table
   (``Lens.dynamic[param]``) gives at each frame's focal and focus. Derived and
   read-only; "Bake" turns it into an editable ``dist:<param>`` curve.
@@ -42,8 +47,11 @@ TRACK = "2d:"
 ERROR = "err:"
 QUALITY = "quality:"
 DYNAMIC = "dyn:"
+WEIGHT = "weight:"
+WKEY = "wkey:"
+RAW = "raw:"
 TRACK_LOCK = "track2d"
-READONLY_KINDS = ("error", "quality", "dynamic")
+READONLY_KINDS = ("error", "quality", "dynamic", "weight", "raw")
 CAMERA_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz", "focal")
 GROUP_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz")
 LENS_CHANNELS = ("focal_mm", "focus_m")
@@ -73,6 +81,10 @@ def channel_kind(channel: str) -> str:
         return "quality"
     if channel.startswith(DYNAMIC):
         return "dynamic"
+    if channel.startswith(WEIGHT):
+        return "weight"
+    if channel.startswith(RAW):
+        return "raw"
     return "curve"
 
 
@@ -223,7 +235,8 @@ def node_channels(project: Project, node: Node) -> list[str]:
         known += [c for c in node.tracks if c not in known]
         for cam_id in known:
             out += [track_channel("x", cam_id), track_channel("y", cam_id)]
-        out.append("weight")
+        for cam_id in known:
+            out += [f"{WEIGHT}{cam_id}", f"{WKEY}{cam_id}"]
         out += [error_channel(c) for c in node.errors]
     for ch in sorted(node.curves):
         if ch not in out:
@@ -237,7 +250,9 @@ def channel_name(project: Project, channel: str) -> str:
         axis, cam = track_parts(channel)
         c = project.try_find(cam)
         return f"{axis} ({c.name if c else cam})"
-    for prefix, word in ((ERROR, "error"), (QUALITY, "quality"), ("weight:", "weight")):
+    if channel.startswith(RAW):
+        return f"{channel[len(RAW):]} (raw solve)"
+    for prefix, word in ((ERROR, "error"), (QUALITY, "quality"), (WEIGHT, "weight"), (WKEY, "weight keys")):
         if channel.startswith(prefix):
             c = project.try_find(channel[len(prefix):])
             return f"{word} ({c.name if c else '?'})"
@@ -277,6 +292,8 @@ def read(project: Project, ref: ChannelRef) -> ChannelData | None:
         return ChannelData(trk.frames, trk.xy[:, 0 if axis == "x" else 1], trk.valid, trk.keyed, is_track=True)
     if k == "dynamic":
         return _dynamic_data(project, node, ref.channel[len(DYNAMIC):])
+    if k == "weight":
+        return _weight_data(project, node, ref.channel[len(WEIGHT):])
     if k == "error":
         c = getattr(node, "errors", {}).get(ref.channel[len(ERROR):])
     else:
@@ -284,6 +301,19 @@ def read(project: Project, ref: ChannelRef) -> ChannelData | None:
     if c is None:
         return None
     return ChannelData(c.frames, c.values, tangents=c.tangents, slopes=c.slopes, interp=c.interp)
+
+
+def _weight_data(project: Project, point: Node, cam_id: str) -> ChannelData | None:
+    if not isinstance(point, Point) or cam_id not in point.tracks:
+        return None
+    from rexjaw.core.track.weights import track_weights
+
+    cam = project.try_find(cam_id)
+    size = (cam.width, cam.height) if isinstance(cam, Camera) and cam.width and cam.height else None
+    fr, w = track_weights(point, cam_id, size)
+    if not len(fr):
+        return None
+    return ChannelData(fr, w, interp="linear")
 
 
 def lens_frame_range(project: Project, lens: Node) -> tuple[Camera | None, int, int]:
@@ -329,8 +359,10 @@ def static_value(project: Project, ref: ChannelRef, frame: float) -> float:
     if ch == "focal" and isinstance(node, Camera):
         lens = project.try_find(node.lens_id)
         return float(lens.value("focal_mm", frame)) if isinstance(lens, Lens) else 35.0
-    if ch.startswith("weight:"):
-        return 1.0
+    if ch.startswith(WKEY) and isinstance(node, Point):
+        from rexjaw.core.track.weights import static_weight
+
+        return static_weight(node, ch[len(WKEY):])
     try:
         return float(node.value(ch, frame))
     except (AttributeError, TypeError, ValueError):

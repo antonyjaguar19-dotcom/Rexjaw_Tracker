@@ -29,14 +29,16 @@ import itertools
 import math
 import os
 import pickle
+import tempfile
 import time
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
 
 from rexjaw.core.adjust import params as P
+from rexjaw.core.adjust import pool
 from rexjaw.core.commands import Command, Macro
 
 MODES = ("brute", "adaptive", "straight")
@@ -88,6 +90,7 @@ class Trial:
     seconds: float = 0.0
     solved_values: dict[str, float] = field(default_factory=dict)  # after the solve (straight mode)
     commands_blob: bytes | None = None
+    start_blob: bytes | None = None   # solve this trial started from (None = the project as it was)
 
     @property
     def shown_values(self) -> dict[str, float]:
@@ -141,7 +144,7 @@ class AdjustResult:
         cmds = P.value_commands(project, trial.values)
         if trial.commands_blob is None:  # dropped to save memory: solve it again
             again = run_trial(_copy(project), trial.index, trial.values, trial.stage,
-                              _trial_options(self.settings, trial.stage), True)
+                              _trial_options(self.settings, trial.stage), True, trial.start_blob)
             if not again["ok"]:
                 raise RuntimeError(f"re-solving trial {trial.index} failed: {again['message']}")
             trial.commands_blob = again["commands"]
@@ -189,8 +192,10 @@ def _trial_options(settings: AdjustSettings, stage: str) -> dict[str, Any]:
 
 
 def run_trial(project, index: int, values: dict[str, float], stage: str, options: dict[str, Any],
-              keep_commands: bool = True, cancel: Callable[[], bool] | None = None) -> dict:
-    """One trial on `project` (a throw-away copy): set values, solve, measure."""
+              keep_commands: bool = True, start: bytes | None = None,
+              cancel: Callable[[], bool] | None = None) -> dict:
+    """One trial on `project` (a throw-away copy): set values, solve, measure.
+    `start`: another trial's solve to start from instead of the project's own."""
     from rexjaw.core.adjust.backend import load_solver, make_options
 
     t0 = time.perf_counter()
@@ -198,6 +203,8 @@ def run_trial(project, index: int, values: dict[str, float], stage: str, options
            "message": "", "seconds": 0.0, "solved": {}, "commands": None}
     try:
         mod = load_solver()
+        if start is not None:
+            Macro("start", pickle.loads(start)).do(project)
         P.apply_values(project, values)
         res = mod.solve(project, make_options(mod, **options), cancel=cancel)
         err = float(res.report.average_px)
@@ -231,8 +238,10 @@ class _Runner:
         self.project = project
         self.total = 0
         self.kept_bytes = 0
-        self.pool: ProcessPoolExecutor | None = None
+        self.pool: pool.WarmPool | None = None
         self.event = None
+        self.blob_path = ""
+        self.broken = False
 
     # ---------------------------------------------------------------- pool
     def _workers(self, n_jobs: int) -> int:
@@ -242,29 +251,32 @@ class _Runner:
     def _start_pool(self, n_jobs: int) -> None:
         if self._workers(n_jobs) <= 1 or self.pool is not None:
             return
-        import multiprocessing as mp
-
-        ctx = mp.get_context("spawn")
-        self.event = ctx.Event()
-        from rexjaw.core.adjust import _worker
-
-        self.pool = ProcessPoolExecutor(self._workers(n_jobs), mp_context=ctx, initializer=_worker.init,
-                                        initargs=(self.blob, self.event))
+        self.pool = pool.acquire(self._workers(n_jobs), bool(self.settings.workers))
+        self.event = self.pool.event
+        fd, self.blob_path = tempfile.mkstemp(suffix=".rjadjust")
+        with os.fdopen(fd, "wb") as f:
+            f.write(self.blob)
 
     def close(self) -> None:
         if self.pool is not None:
-            if self.result.cancelled and self.event is not None:
-                self.event.set()
-            self.pool.shutdown(wait=not self.result.cancelled, cancel_futures=True)
+            # a cancelled run may still have trials on their way out: never reuse it
+            pool.release(self.pool, discard=self.result.cancelled or self.broken)
             self.pool = None
+            try:
+                os.unlink(self.blob_path)
+            except OSError:
+                pass   # a worker still reads it; the system's temp folder cleans up
 
     # ---------------------------------------------------------------- jobs
-    def run_jobs(self, value_sets: list[dict[str, float]], stage: str) -> list[Trial]:
+    def run_jobs(self, value_sets: list[dict[str, float]], stage: str, near: Trial | None = None) -> list[Trial]:
+        """`near`: a finished trial close to these values; its solve is a better
+        start than the project's own, so the solver needs far fewer steps."""
         if self.result.cancelled or not value_sets:
             return []
         opts = _trial_options(self.settings, stage)
         base = len(self.result.trials)
-        jobs = [(base + i, v, stage, opts, True) for i, v in enumerate(value_sets)]
+        start = near.commands_blob if near is not None and self.settings.refine else None
+        jobs = [(base + i, v, stage, opts, True, start) for i, v in enumerate(value_sets)]
         self.total = max(self.total, base + len(jobs))
         self._start_pool(len(jobs))
         done: list[Trial] = []
@@ -273,17 +285,16 @@ class _Runner:
                 if self.cancel():
                     self.result.cancelled = True
                     break
-                done.append(self._record(run_trial(_copy(self.project), *job, cancel=self.cancel)))
+                done.append(self._record(run_trial(_copy(self.project), *job, cancel=self.cancel), start))
             return done
-        from rexjaw.core.adjust import _worker
-
-        pending = {self.pool.submit(_worker.run, j) for j in jobs}
+        pending = {self.pool.submit(self.blob_path, j) for j in jobs}
         while pending:
             finished, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
             for f in finished:
                 try:
-                    done.append(self._record(f.result()))
+                    done.append(self._record(f.result(), start))
                 except Exception as exc:  # a crashed worker process
+                    self.broken = True
                     self.result.messages.append(f"trial lost: {exc}")
             if self.cancel():
                 self.result.cancelled = True
@@ -296,9 +307,9 @@ class _Runner:
         self.result.trials[base:] = sorted(self.result.trials[base:], key=lambda t: t.index)
         return sorted(done, key=lambda t: t.index)
 
-    def _record(self, d: dict) -> Trial:
+    def _record(self, d: dict, start: bytes | None = None) -> Trial:
         t = Trial(d["index"], d["values"], d["stage"], d["error"], d["ok"], d["message"], d["seconds"],
-                  d["solved"], d["commands"])
+                  d["solved"], d["commands"], start)
         if t.stage != "straight":
             t.solved_values = {}
         self.result.trials.append(t)
@@ -352,7 +363,8 @@ class _Runner:
                     steps = {p.key: (g[1] - g[0]) if len(g) > 1 else 0.0 for p, g in zip(act, grids)}
                     sets = [dict(zip([p.key for p in act], map(float, combo)))
                             for combo in itertools.product(*grids)]
-                    self.run_jobs(_unseen(sets, self.result.trials), "grid" if r == 0 else f"fine {r}")
+                    self.run_jobs(_unseen(sets, self.result.trials), "grid" if r == 0 else f"fine {r}",
+                                  self.result.best if r else None)
                     best = self.result.best
                     if best is None or self.result.cancelled:
                         break
@@ -419,7 +431,7 @@ class _Runner:
             if not sets:
                 return
             before = best.error
-            self.run_jobs(sets, "refined")
+            self.run_jobs(sets, "refined", best)
             after = self.result.best
             if after is None or after.error >= before * (1 - 1e-5):
                 h /= 2.0

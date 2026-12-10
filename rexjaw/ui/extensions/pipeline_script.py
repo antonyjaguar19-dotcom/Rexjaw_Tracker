@@ -3,8 +3,9 @@
     Window > Panels > Script Editor, or Tools > Script Editor (F9)
     Tools > Run Script File... (Shift+F9)
 
-The top pane is the code, the bottom pane the output console (print output,
-the value of a final expression, tracebacks).  Ctrl+Enter runs the selection,
+Laid out as 3DEqualizer's Python Console: the output on top, a ``>>>``
+prompt under it for one line at a time (Enter runs it, Up / Down walk the
+history), and a pane for longer code below.  Ctrl+Enter runs the selection,
 or everything when nothing is selected.  Ctrl+Up / Ctrl+Down walk the history
 of run snippets, which is kept between sessions in the config folder.
 
@@ -26,6 +27,8 @@ from PySide6.QtGui import QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
+    QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -89,16 +92,34 @@ class ScriptEditor(QWidget):
         self.output = QPlainTextEdit()
         self.output.setFont(mono)
         self.output.setReadOnly(True)
+        # 3DE's console line: ">>>" and one line of Python
+        self.prompt = QLineEdit()
+        self.prompt.setFont(mono)
+        self.prompt.setPlaceholderText("one line of Python, Enter runs it")
+        self.prompt.returnPressed.connect(self.run_line)
+        self.prompt.installEventFilter(self)
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(2)
+        tl.addWidget(self.output, 1)
+        pr = QHBoxLayout()
+        pr.setSpacing(4)
+        sign = QLabel(">>>")
+        sign.setFont(mono)
+        pr.addWidget(sign)
+        pr.addWidget(self.prompt, 1)
+        tl.addLayout(pr)
         split = QSplitter(Qt.Vertical)
+        split.addWidget(top)
         split.addWidget(self.code)
-        split.addWidget(self.output)
-        split.setSizes([300, 200])
+        split.setSizes([320, 180])
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
         lay.addWidget(split, 1)
         row = QHBoxLayout()
         for text, slot in (("Run", self.run), ("Open...", self.open_file), ("Save...", self.save_file),
-                           ("Clear Output", self.output.clear)):
+                           ("Clear", self.output.clear)):
             b = QPushButton(text)
             b.clicked.connect(slot)
             row.addWidget(b)
@@ -137,7 +158,30 @@ class ScriptEditor(QWidget):
         self._pos = max(0, min(len(self.history), self._pos + step))
         self.code.setPlainText(self.history[self._pos] if self._pos < len(self.history) else "")
 
+    def eventFilter(self, obj, ev):  # noqa: N802
+        from PySide6.QtCore import QEvent
+
+        if obj is self.prompt and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Up, Qt.Key_Down):
+            if self.history:
+                self._pos = max(0, min(len(self.history), self._pos + (-1 if ev.key() == Qt.Key_Up else 1)))
+                self.prompt.setText(self.history[self._pos] if self._pos < len(self.history) else "")
+            return True
+        return False
+
     # running ------------------------------------------------------------
+    def run_line(self) -> bool:
+        """The console line: run it, echo it after ">>>", keep it in the history."""
+        line = self.prompt.text()
+        if not line.strip():
+            return True
+        self._remember(line)
+        self.prompt.clear()
+        self.namespace["project"] = self.win.session.project
+        self.write(f">>> {line}\n")
+        ok, out = run_code(line, self.namespace, "<console>")
+        self.write(out if out.endswith("\n") or not out else out + "\n")
+        return ok
+
     def write(self, text: str) -> None:
         from PySide6.QtGui import QTextCursor
 
@@ -187,7 +231,7 @@ class ScriptEditor(QWidget):
 def show_editor(window, editor, dock) -> None:
     dock.show()
     dock.raise_()
-    editor.code.setFocus()
+    editor.prompt.setFocus()
 
 
 def run_script_file(window, editor, dock) -> None:
@@ -199,7 +243,10 @@ def run_script_file(window, editor, dock) -> None:
 
 def install(window):
     editor = ScriptEditor(window)
-    dock = window.add_dock(editor, "Script Editor", "dock.script_editor", Qt.BottomDockWidgetArea, layouts=())
+    from rexjaw.ui import theme
+
+    title = "Python Console" if theme.studio() else "Script Editor"
+    dock = window.add_dock(editor, title, "dock.script_editor", Qt.BottomDockWidgetArea, layouts=())
     reg = window.reg
     m = window.tools_menu
     m.addAction(reg.add("pipeline.script_editor", "&Script Editor", lambda: show_editor(window, editor, dock),

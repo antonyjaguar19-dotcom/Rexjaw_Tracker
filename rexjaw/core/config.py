@@ -47,6 +47,27 @@ class Prefs:
     ocio_config: str = ""      # empty = $OCIO, else the built-in studio config
     ocio_display: str = ""
     ocio_view: str = ""
+    ui_theme: str = "studio"   # look: studio (3DE) | grey | dark (rexjaw.ui.theme.VARIANTS)
+    ui_look_version: int = 2   # 2 = the 3DE look; older prefs files switch to it once
+    # 3DE-style image buffers (rexjaw.core.imagebuffer): decode a plate once,
+    # 8 bit display values, compressed in memory and in a buffer compression file
+    buffer_enabled: bool = True
+    buffer_percent: int = 50          # Image Cache Size: % of the RAM for the compressed buffers
+    buffer_compress: bool = True      # Image Cache Compression
+    buffer_quality: int = 92          # compression quality (JPEG 50..100)
+    buffer_ssd_mode: bool = False     # Don't Load Compressed Data into Memory
+    buffer_store: str = "sequence"    # Store Compression File: sequence | project | custom
+    buffer_dir: str = ""              # the custom directory
+    # 3DE's Look And Feel / Defaults / System preferences
+    tooltips: bool = True             # Show Tool Tips
+    wheel_zoom: float = 1.2           # Mouse Wheel Zoom Factor of the 2D views
+    wheel_invert: bool = False        # 3DE: Invert Mousewheel, Zooming Only
+    default_fps: float = 24.0         # new cameras
+    default_first_frame: int = 1
+    default_filmback: list[float] | None = None   # [w, h] mm, None = 36 x 24
+    heavy_display_tris: int = 300_000  # lidar scans: triangles drawn over the plate (3D views 10x); 0 = all
+    startup_environment: str = ""     # Configure Environments > Make Startup ("" = as left)
+    backups: int = 0                  # older copies kept next to the project on save (name.rjt~1 ...)
 
     @classmethod
     def load(cls) -> "Prefs":
@@ -57,14 +78,40 @@ class Prefs:
                 setattr(p, f.name, data[f.name])
         if p.units not in UNITS:
             p.units = "cm"
+        if data and int(data.get("ui_look_version", 1)) < 2:
+            # RexJaw now looks like 3DEqualizer: switch existing setups to that look once
+            # (the old looks stay in Options > Preferences)
+            p.ui_theme, p.ui_look_version = "studio", 2
         p.cache_mb = max(256, int(p.cache_mb))
+        p.buffer_percent = max(1, min(90, int(p.buffer_percent)))
+        p.buffer_quality = max(50, min(100, int(p.buffer_quality)))
+        if p.buffer_store not in ("sequence", "project", "custom"):
+            p.buffer_store = "sequence"
         p.autosave_minutes = max(1, int(p.autosave_minutes))
         p.undo_limit = max(10, int(p.undo_limit))
         p.recent_files = list(p.recent_files or [])
+        p.wheel_zoom = max(1.01, min(3.0, float(p.wheel_zoom)))
+        p.default_fps = max(0.1, float(p.default_fps))
+        p.backups = max(0, min(20, int(p.backups)))
+        p.heavy_display_tris = max(0, int(p.heavy_display_tris))
+        fb = p.default_filmback
+        p.default_filmback = [float(fb[0]), float(fb[1])] if fb and len(fb) == 2 else None
         return p
 
     def save(self) -> None:
         _write_json(config_dir() / "prefs.json", asdict(self))
+
+    def buffer_settings(self):
+        """The image buffer settings (rexjaw.core.imagebuffer.BufferSettings)."""
+        from rexjaw.core.imagebuffer import BufferSettings
+
+        return BufferSettings(bool(self.buffer_enabled), int(self.buffer_percent), bool(self.buffer_compress),
+                              int(self.buffer_quality), bool(self.buffer_ssd_mode), self.buffer_store,
+                              self.buffer_dir)
+
+    def filmback(self) -> tuple[float, float]:
+        fb = self.default_filmback
+        return (float(fb[0]), float(fb[1])) if fb else (36.0, 24.0)
 
     def add_recent(self, path: str, keep: int = 10) -> None:
         files = [f for f in (self.recent_files or []) if f != path]
@@ -87,7 +134,8 @@ DEFAULT_HOTKEYS: dict[str, str] = {
     "create.group_object": "",
     "create.point": "Ctrl+Shift+P",
     "window.hotkeys": "",
-    "view.fit": "F",
+    "view.fit": "H",
+    "view.fullscreen": "Ctrl+F",
     "view.one_to_one": "1",
     "view.safe_areas": "",
     "play.toggle": "Space",
@@ -97,6 +145,42 @@ DEFAULT_HOTKEYS: dict[str, str] = {
     "play.first": "Home",
     "play.last": "End",
 }
+
+
+# Where a hotkey works (3DE: a shortcut belongs to the window whose menu holds
+# it). The same keys may be given to one action per place: F is Full Frame
+# over the Image View but View All over the Curve Editor. Under the mouse, the
+# action of that place wins; elsewhere the global ("") one does.
+HOTKEY_SCOPES: dict[str, str] = {
+    "": "Global",
+    "image": "Image View",
+    "3d": "3D View",
+    "curves": "Curve Editor",
+    "deviation": "Deviation Browser",
+    "timeline": "Timeline Editor",
+}
+# action id -> scope, for actions that do not follow the id prefix rule below
+ACTION_SCOPES: dict[str, str] = {
+    "view.fullscreen": "",
+    "view.image_controls": "",
+    "curves.show_graph": "",
+    "devb.show": "",
+}
+_SCOPE_PREFIXES = (("view3d.", "3d"), ("curves.", "curves"), ("devb.", "deviation"), ("timeline.", "timeline"), ("view.", "image"),
+                   ("mt.", "image"))
+
+
+def hotkey_scope(action_id: str) -> str:
+    """The place an action's hotkey belongs to ("" = global). A second shortcut
+    ("<id>.2") belongs where its action does."""
+    if action_id.endswith(".2"):
+        action_id = action_id[:-2]
+    if action_id in ACTION_SCOPES:
+        return ACTION_SCOPES[action_id]
+    for prefix, scope in _SCOPE_PREFIXES:
+        if action_id.startswith(prefix):
+            return scope
+    return ""
 
 
 class Hotkeys:
@@ -124,8 +208,11 @@ class Hotkeys:
     def reset(self) -> None:
         self.user.clear()
 
-    def conflicts(self, action_ids: list[str], reserved: dict[str, str] | None = None) -> dict[str, list[str]]:
-        """Shortcut -> action ids, for shortcuts bound to more than one action.
+    def conflicts(self, action_ids: list[str], reserved: dict[str, str] | None = None,
+                  scope=hotkey_scope) -> dict[str, list[str]]:
+        """Shortcut -> action ids, for shortcuts bound to more than one action
+        of the same place (`scope`: action id -> place, see HOTKEY_SCOPES).
+        The same keys in different places are no conflict: the mouse picks.
 
         `reserved` maps shortcuts the application already uses (menu-bar
         mnemonics such as "alt+f") to a label; an action bound to one of them
@@ -137,5 +224,28 @@ class Hotkeys:
             k = self.get(a)
             if k:
                 by_key.setdefault(k.lower(), []).append(a)
-        return {k: v for k, v in by_key.items()
-                if sum(1 for x in v if not x.startswith("menu:")) >= 1 and len(v) > 1}
+        out: dict[str, list[str]] = {}
+        for k, ids in by_key.items():
+            acts = [x for x in ids if not x.startswith("menu:")]
+            if not acts or len(ids) < 2:
+                continue
+            if len(acts) < len(ids):          # a menu's Alt+letter takes the keys in every place
+                out[k] = ids
+                continue
+            places: dict[str, list[str]] = {}
+            for a in acts:
+                places.setdefault(scope(a), []).append(a)
+            hit = [a for group in places.values() if len(group) > 1 for a in group]
+            if hit:
+                out[k] = hit
+        return out
+
+    def shared(self, action_ids: list[str]) -> dict[str, list[str]]:
+        """Shortcut -> action ids, for shortcuts given to more than one action
+        (in different places: these are dispatched by the mouse position)."""
+        by_key: dict[str, list[str]] = {}
+        for a in action_ids:
+            k = self.get(a)
+            if k:
+                by_key.setdefault(k.lower(), []).append(a)
+        return {k: v for k, v in by_key.items() if len(v) > 1}

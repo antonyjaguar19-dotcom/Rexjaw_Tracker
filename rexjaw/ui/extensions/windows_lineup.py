@@ -1,0 +1,380 @@
+"""3DE's Lineup window (F5): the plate view's own menus, button columns and
+display options, entry for entry as 3DEqualizer4 has them.
+
+Header: the window's name (the control sets, shared with the Manual Tracking
+window), Edit, View, Options, Config and the orange Calc menu. The mouse
+lineup (Shift drags, point drags), Store / Recall Pose and Survey Lineup are
+in view3d_lineup_nav.py; this module puts them under 3DE's names (Match Frame,
+Rotate Camera Around Target Point / Nodal, ...) and adds the rest.
+
+RexJaw's own lineup options that 3DE does not have (Move Object, Whole Shot,
+Respect Locks, Respect Survey, the geometry overlay and the Lineup display
+look) stay at the bottom of the Options and View menus, under a separator.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from PySide6.QtWidgets import QMenu, QMessageBox
+
+from rexjaw.core.commands import SetResult
+from rexjaw.core.geometry import lineup_pose as LP
+from rexjaw.core.geometry import xform
+from rexjaw.core.solve import transforms as T
+from rexjaw.ui.control_window import ControlWindow
+from rexjaw.ui.extensions.track_window import MTOptions
+
+ENV = "Lineup"
+EDIT_MODES = (("regular", "Regular", ""), ("vertex", "Extract Survey From Vertex", "vertex"),
+              ("line", "Extract Survey From Line", "edge"), ("polygon", "Extract Survey From Polygon", "face"))
+
+
+@dataclass
+class LineupOptions(MTOptions):
+    """The Lineup window's toggles. The fields it shares with the Manual
+    Tracking window mean the same (the overlays read either)."""
+
+    curves: str = "none"
+    infos: str = "selected"            # View > Show Point Names: all | selected | none
+    info_deviation: bool = False
+    tracking_boxes: bool = False
+    points3d: str = "undistorted"
+    show_2d: bool = True               # View > Show 2D Points At All
+    models: str = "all"                # View > Show 3D Models: none | current | all
+    geo: str = "all"                   # View > Show Geo
+    cameras: bool = False
+    edit_mode: str = "regular"         # Edit > Edit Mode
+    rotate: str = "target"             # Options > Rotate Camera: target (around the selected point) | nodal
+    translate: str = "keep"            # Options > Translate Camera
+    focal_mode: str = "keep"           # Options > Modify Focal Length/Distortion
+    auto_match: bool = False
+    lineup_only: bool = False
+
+
+class LineupWindow(ControlWindow):
+    """State, actions and menus of the Lineup window."""
+
+    title = "Lineup"
+
+    def __init__(self, window, mt):
+        super().__init__(window, LineupOptions())
+        self.mt = mt
+        self.nav = getattr(window, "lineup_nav", None)
+        self.ctx = getattr(window, "view3d", None)
+        self.models = getattr(self.ctx, "models", None)
+        self.overlay = getattr(self.ctx, "plate_overlay", None)
+        self._register()
+        self._menus = None
+        mt.windows[ENV] = self
+        if self.overlay is not None:
+            self.overlay.mesh_filter = self._mesh_shown
+        if self.ctx is not None:
+            self.ctx.changed.connect(self._from_context)
+        self._apply_nav()
+
+    # ------------------------------------------------------------- context
+
+    @property
+    def project(self):
+        return self.w.session.project
+
+    def _changed(self) -> None:
+        self.w.viewport.update()
+        self.mt.ctl.state_changed.emit()
+
+    def message(self, text: str, ms: int = 6000) -> None:
+        self.w.statusBar().showMessage(text, ms)
+
+    def camera(self):
+        return self.mt.ctl.camera()
+
+    def frame(self) -> int:
+        return int(self.mt.ctl.frame)
+
+    def _apply_nav(self) -> None:
+        nav, o = self.nav, self.o
+        if nav is None:
+            return
+        nav.pivot_on = o.rotate == "target"
+        nav.auto_match = o.auto_match
+        nav.survey_kinds = ("lineup",) if o.lineup_only else LP.SURVEY_KINDS
+        piv = self.reg.actions.get("lineup.pivot")
+        if piv is not None and piv.isChecked() != nav.pivot_on:
+            piv.setChecked(nav.pivot_on)
+
+    def _from_context(self) -> None:
+        """Keep the toggles in step with settings changed elsewhere."""
+        a = self.reg.actions
+        hz = a.get("lu.horizon")
+        if hz is not None and self.ctx is not None and hz.isChecked() != self.ctx.settings.horizon:
+            hz.setChecked(self.ctx.settings.horizon)
+        if self.models is not None:
+            mode = next((k for k, _t, kind in EDIT_MODES if kind == self.models.kind), "regular")
+            if mode != self.o.edit_mode:
+                self.o.edit_mode = mode
+                self._sync_checks()
+
+    # ------------------------------------------------------------- actions
+
+    def _register(self) -> None:
+        s = dict(script=True)
+        # Edit
+        self._add("lu.reset_camera", "Reset Camera", self.reset_camera)
+        self._add("lu.center_models", "Center Camera On 3D Models", self.center_models)
+        self._add("lu.remove_all_poses", "Remove All Stored 3D Poses", self.remove_all_poses)
+        self._add("lu.remove_pose", "Remove Pose", self.remove_pose)
+        self._add("lu.project_multi", "Project Points on 3D Models using multiple Frames")
+        self._choice("lu.mode.", "edit_mode", [(k, t) for k, t, _kind in EDIT_MODES], self._apply_edit_mode)
+        self._add("lu.objectpg_z", "Object PGroup Z Distance Tool...", **s)
+        self._add("lu.remove_calc_status", "Remove Point Calc Status", self.remove_calc_status, **s)
+        self._add("lu.rotomation", "Rotomation Editor...", **s)
+        self._add("lu.toggle_survey", "Toggle 3D Model Survey Mode...", **s)
+        self._add("lu.trans_poses", "Transform 3D Camera/Object Move to Poses...", **s)
+        # View
+        self._toggle("lu.show_fov", "Show FOV", "show_fov")
+        self._toggle("lu.show_fov_mask", "Show FOV Crop Mask", "show_fov_mask")
+        self._toggle("lu.show_2d", "Show 2D Points At All", "show_2d")
+        self._choice("lu.names.", "infos", (("all", "All"), ("selected", "Selected"), ("none", "None")))
+        self._choice("lu.points.", "show_points", (("all_groups", "Of All Pointgroups"),
+                                                   ("current", "Of Current Pointgroup"),
+                                                   ("selected", "Selected Points Only")))
+        self._toggle("lu.motion_vectors", "Show Motion Vectors", "motion_vectors")
+        self._add("lu.rshutter", "Show Rolling Shutter/Time Shift", checkable=True)
+        self._choice("lu.p3d.", "points3d", (("none", "Not At All"), ("undistorted", "Without Distortion"),
+                                             ("distorted", "With Distortion")))
+        self._toggle("lu.p3d_perspective", "Show 3D Points Perspectively", "perspective3d")
+        self._toggle("lu.p3d_tracked_only", "Show Tracked 3D Points Only", "tracked3d_only")
+        self._choice("lu.models.", "models", (("none", "None"), ("current", "Current Point Group Only"),
+                                              ("all", "All")), self._models_changed)
+        self._choice("lu.geo.", "geo", (("none", "None", False), ("current", "Current Point Group Only", False),
+                                        ("all", "All", False)))
+        self._add("lu.cameras", "Show Cameras", checkable=True)
+        hz = self._add("lu.horizon", "Show Horizon Line", lambda: self._set_ctx(horizon=hz.isChecked()), checkable=True)
+        hz.setChecked(bool(self.ctx is None or self.ctx.settings.horizon))
+        self._add("lu.mblur", "Render Motion Blur", checkable=True)
+        self._add("lu.remove_rshutter", "Remove Rolling Shutter", checkable=True)
+        # Options
+        self._choice("lu.rot.", "rotate", (("target", "Around Target Point"), ("nodal", "Nodal")), self._apply_nav)
+        self._choice("lu.trans.", "translate", (("keep", "Keep Rotations & Focal Length"),
+                                                ("rot", "Make Rotations Consistent", False),
+                                                ("rotz", "Make Rotations & Translate Z Consistent", False),
+                                                ("focal", "Make Rotations & Focal Length Consistent", False)))
+        self._choice("lu.focal.", "focal_mode", (("keep", "Keep Position & Rotations"),
+                                                 ("rot", "Make Rotations Consistent", False),
+                                                 ("rotpos", "Make Position & Rotations Consistent", False)))
+        self._toggle("lu.auto_match", "Auto Match Frame", "auto_match", self._apply_nav)
+        self._toggle("lu.lineup_only", "Match Frame Lineup Points Only", "lineup_only", self._apply_nav)
+        self._choice("lu.center.", "auto_center", (("off", "Off"), ("2d", "2D Tracking Point"), ("3d", "3D Point")),
+                     self.mt._center_changed)
+        self._toggle("lu.force_center_3d", "Force Center 3D if 2D Invisible", "force_center_3d", self.mt._center)
+        # Calc (orange)
+        self._add("lu.match_all", "Match Frame All...", self.match_all, **s)
+        # buttons
+        m = self._add("lu.models_toggle", "3D Models", lambda: self._set(
+            "models", "all" if self.reg.actions["lu.models_toggle"].isChecked() else "none", self._models_changed),
+            checkable=True)
+        m.setChecked(self.o.models != "none")
+        self._add("lu.geo_toggle", "Geo", checkable=True)
+        self._add("lu.mblur_toggle", "Motion Blur", checkable=True)
+        self._toggle("lu.full_frame", "Full Frame", "full_frame", self.mt._full_frame_changed)
+
+    def _sync_checks(self) -> None:
+        super()._sync_checks()
+        a = self.reg.actions
+        m = a.get("lu.models_toggle")
+        if m is not None and m.isChecked() != (self.o.models != "none"):
+            m.setChecked(self.o.models != "none")
+        ff = a.get("lu.full_frame")
+        if ff is not None and ff.isChecked() != self.o.full_frame:
+            ff.setChecked(self.o.full_frame)
+
+    def _set_ctx(self, **kw) -> None:
+        if self.ctx is not None:
+            self.ctx.set(**kw)
+
+    # --------------------------------------------------------------- menus
+
+    def _build(self) -> None:
+        P = self._proxy
+        edit = self._menu("Edit", [
+            P("Undo Point Editing", "edit.undo"), P("Redo Point Editing", "edit.redo"), None,
+            "lu.reset_camera", "lu.center_models", P("Match Current Frame", "lineup.from_survey"),
+            "lu.remove_all_poses", P("Project Points on 3D Models", "lineup.project"), "lu.project_multi",
+            ("Edit Mode", [f"lu.mode.{k}" for k, _t, _kind in EDIT_MODES]), None,
+            P("Remove Keyframe", "track.delete_key"), P("Toggle Endframe", "track.end_here"), None,
+            "mt.point_defaults", "mt.distortion_values", "mt.edit_tracks", "lu.objectpg_z", "mt.reel_in_frame",
+            "mt.reel_in", "lu.remove_calc_status", "mt.reverse_reel", "lu.rotomation", "mt.set_fov_mask",
+            "mt.set_fov", "lu.toggle_survey", "lu.trans_poses", ("Nudge Tool", ["mt.nudge_settings"], True),
+            None, P("Match Current Frame + Focal Length", "lineup.from_survey_focal")])
+        geo_over = ("Geometry Over Plate", ["view3d.overlay_cycle", "view3d.compare_cycle", "view3d.flicker",
+                                            "view3d.wipe_left", "view3d.wipe_right", "view3d.ref_frame"])
+        view = self._menu("View", [
+            "lu.show_fov", "lu.show_fov_mask", "lu.show_2d",
+            ("Show Point Names", ["lu.names.all", "lu.names.selected", "lu.names.none"]),
+            ("Show Points", ["lu.points.all_groups", "lu.points.current", "lu.points.selected"]),
+            "lu.motion_vectors", "lu.rshutter",
+            ("Show 3D Points", ["lu.p3d.none", "lu.p3d.undistorted", "lu.p3d.distorted"]),
+            "lu.p3d_perspective", "lu.p3d_tracked_only",
+            ("Show 3D Models", ["lu.models.none", "lu.models.current", "lu.models.all"]),
+            ("Show Geo", ["lu.geo.none", "lu.geo.current", "lu.geo.all"]),
+            "lu.cameras", "lu.horizon", "mt.images_dragging", P("Undistort Footage", "view.lens_undistort"),
+            "lu.mblur", "lu.remove_rshutter", None,
+            "mt.hide_selected", "mt.unhide_all", "mt.unhide_selected", None, geo_over])
+        display = QMenu("Lineup Display", view)
+        try:
+            from rexjaw.ui.extensions.viewport_view_menu import build_menu
+
+            display.aboutToShow.connect(lambda: build_menu(self.w, display))
+            view.addMenu(display)
+        except ImportError:
+            pass
+        options = self._menu("Options", [
+            ("Rotate Camera", ["lu.rot.target", "lu.rot.nodal"]),
+            ("Translate Camera", ["lu.trans.keep", "lu.trans.rot", "lu.trans.rotz", "lu.trans.focal"]),
+            ("Modify Focal Length/Distortion", ["lu.focal.keep", "lu.focal.rot", "lu.focal.rotpos"]),
+            "lu.auto_match", "lu.lineup_only",
+            ("Auto Center", ["lu.center.off", "lu.center.2d", "lu.center.3d"]),
+            "lu.force_center_3d", P("Enable Image Controls", "view.image_controls"), None,
+            "lineup.target_object", "lineup.whole_shot", "lineup.respect_locks", "lineup.respect_survey"])
+        calc = self._menu("Calc", ["lu.match_all", None, "view3d.lineup_align", "view3d.lineup_align_scale",
+                                   "lineup.project_survey", "lineup.show_projected"], script=True)
+        self._menus = (edit, view, options, calc)
+
+    def header_menus(self) -> list[QMenu]:
+        """3DE's order: Edit  View  Options  Config  Calc (orange)."""
+        if self._menus is None:
+            self._build()
+        edit, view, options, calc = self._menus
+        cfg = getattr(self.w, "config_menu", None)
+        return [edit, view, options] + ([cfg] if cfg else []) + [calc]
+
+    # ----------------------------------------------------------- functions
+
+    def _apply_edit_mode(self) -> None:
+        m = self.models
+        if m is None:
+            return
+        want = dict((k, kind) for k, _t, kind in EDIT_MODES)[self.o.edit_mode]
+        if want != m.kind:
+            m.set_kind(want or m.kind)          # set_kind of the tool that is on turns it off
+        self._from_context()
+
+    def _mesh_shown(self, mesh) -> bool:
+        """Show 3D Models of the plate window shown (Lineup, Overview)."""
+        win = self.mt.active
+        models = getattr(getattr(win, "o", None), "models", None)
+        if models is None or models == "all":
+            return True
+        if models == "none":
+            return False
+        if models == "current":
+            g = self.mt.ctl.target_group()
+            if g is None:
+                return True
+            return mesh.group_id == g.id or (g.kind == "camera" and not mesh.group_id)
+        return True
+
+    def _models_changed(self) -> None:
+        if self.ctx is not None:
+            self.ctx.changed.emit()
+
+    def _key_pose(self, M, label: str) -> None:
+        nav, cam = self.nav, self.camera()
+        if nav is None or cam is None:
+            return
+        cmds = nav._filter(LP.camera_commands(cam, self.frame(), M, nav.whole_shot))
+        if cmds:
+            self.w.session.batch(label, cmds)
+
+    def reset_camera(self) -> None:
+        """Camera at the world origin looking down -Z, at this frame."""
+        self._key_pose(np.eye(4), "Reset camera")
+
+    def center_models(self) -> None:
+        """Keep the camera's direction, move it so the shown models fill the view."""
+        cam = self.camera()
+        meshes = [m for m in self.project.meshes if m.display != "hidden" and self._mesh_shown(m)]
+        if cam is None or not meshes or self.ctx is None:
+            self.message("Center Camera On 3D Models: add a camera and a 3D model first.")
+            return
+        f = self.frame()
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for m in meshes:
+            md = self.ctx.mesh_data(m)
+            V = np.asarray(getattr(md, "vertices", np.zeros((0, 3))), np.float64).reshape(-1, 3)
+            if not len(V):
+                continue
+            W = xform.apply(xform.mesh_to_world(self.project, m, f), V)
+            lo, hi = np.minimum(lo, W.min(0)), np.maximum(hi, W.max(0))
+        if not np.all(np.isfinite(lo)):
+            self.message("Center Camera On 3D Models: the models have no vertices.")
+            return
+        c, r = (lo + hi) / 2.0, max(float(np.linalg.norm(hi - lo)) / 2.0, 1e-6)
+        try:
+            fb = float(cam.filmback[0])
+            hfov = 2.0 * math.atan(fb / (2.0 * max(float(xform.focal_mm(cam, xform.lens_of(self.project, cam), f)),
+                                                   1e-3)))
+        except Exception:  # noqa: BLE001
+            hfov = math.radians(40.0)
+        M = T.camera_to_world(cam, f).copy()
+        back = M[:3, 2] / max(np.linalg.norm(M[:3, 2]), 1e-12)       # the camera looks down its -Z
+        M[:3, 3] = c + back * (r / math.tan(hfov / 2.0)) * 1.1
+        self._key_pose(M, "Center camera on 3D models")
+
+    def _pose_node(self):
+        return self.nav._pose_node() if self.nav is not None else (None, "")
+
+    def remove_pose(self) -> None:
+        node, _kind = self._pose_node()
+        if node is not None and self.nav.poses.pop(node.id, None) is not None:
+            self.message(f"Removed the stored pose of {node.name}")
+        else:
+            self.message("Remove Pose: no pose stored for this camera / object")
+
+    def remove_all_poses(self) -> None:
+        if self.nav is not None:
+            n = len(self.nav.poses)
+            self.nav.poses.clear()
+            self.message(f"Removed {n} stored pose{'s' if n != 1 else ''}")
+
+    def remove_calc_status(self) -> None:
+        pts = [p for p in self.mt.ctl.selected_points() if p.solved]
+        if not pts:
+            self.message("Remove Point Calc Status: select calculated points first.")
+            return
+        self.w.session.batch("Remove point calc status", [SetResult(p.id, "solved", False) for p in pts])
+
+    def match_all(self, ask: bool = True) -> int:
+        """Match Frame on every frame of the camera that has surveyed points
+        tracked (each frame keyed on its own). Returns the frames matched."""
+        cam, nav = self.camera(), self.nav
+        if cam is None or nav is None:
+            return 0
+        frames = range(int(cam.first_frame), int(cam.last_frame) + 1)
+        if ask and QMessageBox.question(self.w, "Match Frame All",
+                                        f"Line the camera up on its surveyed points at each of its "
+                                        f"{len(frames)} frames?") != QMessageBox.Yes:
+            return 0
+        cmds, n = [], 0
+        for f in frames:
+            r = nav.match_commands(f, False, whole_shot=False)
+            if r is not None and r[0]:
+                cmds += r[0]
+                n += 1
+        if cmds:
+            self.w.session.batch("Match frame all", cmds)
+        self.message(f"Match Frame All: {n} of {len(frames)} frames matched")
+        return n
+
+
+
+
+def install(window):
+    mt = getattr(window, "manual_tracking", None)
+    if mt is None:
+        return None
+    lu = LineupWindow(window, mt)
+    window.lineup_window = lu
+    return lu

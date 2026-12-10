@@ -3,7 +3,9 @@
 Points that are not tied to other points by constraints are eliminated: each
 contributes a 3x3 block, so the reduced system only holds camera, object,
 constrained-point and global parameters. The reduced system is solved densely
-(Cholesky) when small and with a sparse LU otherwise. The robust loss is
+(Cholesky) when small and with a sparse LU otherwise. A shot with many frames
+and few points is solved the other way round: the camera rows are eliminated
+and the (much smaller) point system is solved. Both give the same step. The robust loss is
 applied by iteratively reweighting each observation's 2D residual.
 """
 from __future__ import annotations
@@ -151,6 +153,10 @@ class Bundle:
         JE = Jc[:, nR:]
         g = J.T @ r
         ARR = (JR.T @ JR).tocsr()
+        if self._row_first(L):
+            parts = self._normal_rows(ARR, JR, JE, g, L)
+            if parts is not None:
+                return parts
         if nE:
             ARE = (JR.T @ JE).tocsr()
             AEE = (JE.T @ JE).tocoo()
@@ -172,7 +178,93 @@ class Bundle:
         return dict(ARR=ARR, ARE=ARE, V=V, g=g, dR=np.maximum(dR, floor), dense=dense,
                     dE=np.maximum(dE, floor).reshape(-1, 3) if nE else np.zeros((0, 3)), nR=nR, nE=nE)
 
+    # The other elimination order. Every camera row is an independent block of
+    # at most 7 channels unless a term ties two rows together (rolling shutter,
+    # zoom smoothness, the scale gauge); tied rows stay in the reduced system.
+    def _row_first(self, L: Layout) -> bool:
+        """Worth trying: the point system is clearly smaller than the camera system."""
+        n_cam = int((L.colCH >= 0).sum())
+        rest = L.n - n_cam
+        return n_cam > 120 and 1.5 * rest < L.nR
+
+    def _normal_rows(self, ARR, JR, JE, g, L: Layout):
+        nR, n = L.nR, L.n
+        rows, ks = np.nonzero(L.colCH >= 0)
+        cols = L.colCH[rows, ks]
+        block = np.full(nR, -1, np.int64)     # camera row of each reduced column
+        block[cols] = rows
+        C = ARR.tocoo()
+        m = (block[C.row] >= 0) & (block[C.col] >= 0) & (block[C.row] != block[C.col]) & (C.data != 0)
+        tied = np.zeros(len(L.colCH), bool)
+        tied[block[C.row[m]]] = True
+        free = (L.colCH >= 0).any(1) & ~tied
+        nF = int(free.sum())
+        if nF == 0:
+            return None
+        inF = np.zeros(n, bool)
+        sel = free[rows]
+        inF[cols[sel]] = True
+        B = np.nonzero(~inF)[0]
+        if len(B) * 1.5 > nR:
+            return None
+        idx = np.full(len(L.colCH), -1, np.int64)
+        idx[free] = np.arange(nF)
+        slot = np.full(nR, -1, np.int64)      # position in the padded (nF, 7) layout
+        slot[cols[sel]] = 7 * idx[rows[sel]] + ks[sel]
+        V = np.zeros((nF, 7, 7))
+        m = (slot[C.row] >= 0) & (slot[C.col] >= 0)
+        a, c = slot[C.row[m]], slot[C.col[m]]
+        V[a // 7, a % 7, c % 7] = C.data[m]   # ARR has no duplicate entries
+        used = np.zeros(7 * nF, bool)
+        used[slot[cols[sel]]] = True
+        dF = np.einsum("nii->ni", V).copy()
+        JB = sp.hstack([JR, JE], format="csc")[:, B]
+        order = np.full(7 * nF, -1, np.int64)
+        order[slot[cols[sel]]] = cols[sel]
+        JF = JR[:, order[used]]
+        W = np.zeros((len(B), 7 * nF))
+        W[:, used] = (JB.T @ JF).toarray()
+        ABB = (JB.T @ JB).toarray()
+        dB = np.diagonal(ABB).copy()
+        top = max(float(dF.max()) if dF.size else 0.0, float(dB.max()) if dB.size else 0.0, 1e-300)
+        floor = 1e-12 * top
+        return dict(rows=True, V=V, W=W, ABB=ABB, B=B, order=order, used=used.reshape(nF, 7), nF=nF, n=n,
+                    gF=np.where(used, g[np.maximum(order, 0)], 0.0), gB=g[B],
+                    dF=np.maximum(dF, floor), dB=np.maximum(dB, floor))
+
+    def _solve_rows(self, P, lam: float):
+        try:
+            nF, nB = P["nF"], len(P["B"])
+            V = P["V"].copy()
+            k = np.arange(7)
+            V[:, k, k] += lam * P["dF"] + 1e-12 * P["dF"]
+            f, i = np.nonzero(~P["used"])
+            V[f, i, i] = 1.0                  # padding for locked channels
+            Vi = np.linalg.inv(V)
+            W3 = P["W"].reshape(nB, nF, 7)
+            Y = np.matmul(W3.transpose(1, 0, 2), Vi)                      # (nF, nB, 7)
+            Y2 = Y.transpose(1, 0, 2).reshape(nB, 7 * nF)
+            S = P["ABB"] - Y2 @ P["W"].T
+            S[np.diag_indices(nB)] += lam * P["dB"] + 1e-12 * P["dB"]
+            S = 0.5 * (S + S.T)
+            if nB:
+                c = sla.cho_factor(S, check_finite=False)
+                xB = sla.cho_solve(c, -P["gB"] + Y2 @ P["gF"], check_finite=False)
+            else:
+                xB = np.zeros(0)
+            rhs = -P["gF"] - P["W"].T @ xB
+            xF = np.einsum("nij,nj->ni", Vi, rhs.reshape(nF, 7)).reshape(-1)
+        except (np.linalg.LinAlgError, sla.LinAlgError, ValueError):
+            return None
+        x = np.zeros(P["n"])
+        x[P["B"]] = xB
+        u = P["used"].reshape(-1)
+        x[P["order"][u]] = xF[u]
+        return x if np.all(np.isfinite(x)) else None
+
     def _solve(self, P, L: Layout, lam: float):
+        if P.get("rows"):
+            return self._solve_rows(P, lam)
         nR, nE = P["nR"], P["nE"]
         g = P["g"]
         gR, gE = g[:nR], g[nR:]

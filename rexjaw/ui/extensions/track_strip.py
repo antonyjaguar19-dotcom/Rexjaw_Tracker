@@ -1,7 +1,7 @@
 """Track Frames: one strip per selected point across the playback range.
 
-Colours: no data (dark), valid tracked frames (green, darker where the match
-quality is lower), invalid frames (red), keyed frames (yellow tick), current
+Colours: not tracked (light), tracked frames (dark, paler where the match quality
+is lower), ended or invalid frames (blue), keyed frames (yellow tick), current
 frame (white line).
 
 Mouse: left-drag paints frames valid or invalid (the opposite of the frame
@@ -15,6 +15,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from rexjaw.ui import theme
 from rexjaw.core.track import data as D
 
 ROW_H = 14
@@ -63,7 +64,7 @@ class FrameStrip(QWidget):
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(30, 33, 36))
+        theme.paint_well(p, self.rect(), "#242524")
         first, last, w = self._span()
         cam_id = self.ctl.camera_id
         p.setFont(QFont(self.font().family(), 8))
@@ -71,7 +72,7 @@ class FrameStrip(QWidget):
             y = 3 + r * ROW_H
             p.setPen(QColor(pt.color))
             p.drawText(QRectF(2, y, NAME_W - 4, ROW_H), Qt.AlignVCenter | Qt.AlignLeft, pt.name)
-            p.fillRect(QRectF(NAME_W, y + 1, w * (last - first + 1), ROW_H - 2), QColor(45, 49, 53))
+            p.fillRect(QRectF(NAME_W, y + 1, w * (last - first + 1), ROW_H - 2), QColor(176, 177, 171))
             t = pt.tracks.get(cam_id)
             if t is None:
                 continue
@@ -86,12 +87,13 @@ class FrameStrip(QWidget):
                 x = NAME_W + (f - first) * w
                 if valid:
                     qv = qd.get(f, 1.0)
-                    c = QColor(70, int(110 + 100 * max(0.0, min(1.0, (qv - 0.5) * 2))), 90)
+                    g = int(128 - 68 * max(0.0, min(1.0, (qv - 0.5) * 2)))   # darker = better match
+                    c = QColor(g + 4, g + 14, g + 22)
                 else:
-                    c = QColor(170, 60, 55)
+                    c = QColor(74, 122, 178)
                 p.fillRect(QRectF(x, y + 2, max(1.0, w), ROW_H - 4), c)
                 if keyed:
-                    p.fillRect(QRectF(x, y + 1, max(1.5, min(3.0, w)), ROW_H - 2), QColor(240, 200, 60))
+                    p.fillRect(QRectF(x, y + 1, max(1.5, min(3.0, w)), ROW_H - 2), QColor(240, 207, 74))
         x = NAME_W + (self.ctl.frame - first + 0.5) * w
         p.setPen(QPen(QColor(235, 235, 235), 1))
         p.drawLine(int(x), 0, int(x), self.height())

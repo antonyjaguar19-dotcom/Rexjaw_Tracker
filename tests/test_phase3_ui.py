@@ -74,8 +74,8 @@ def test_hotkeys_from_the_pool_without_conflicts(app):
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     reg = win.reg
     mine = {a: reg.hotkeys.get(a) for a in reg.actions if a.startswith("track.") and reg.hotkeys.get(a)}
-    pool = {"T", "Shift+T", "Ctrl+T", "Ctrl+.", "K", "Shift+K", "E", "Shift+E", "M", "Ctrl+M", "Ctrl+D", "[", "]",  # M12: Stop moved from Alt+T (menu mnemonic)
-            "Ctrl+Shift+T"}
+    pool = {"PgUp", "PgDown", "Ctrl+E", "Ctrl+B", ",", ".", "T", "Shift+T", "Ctrl+T", "Ctrl+.", "K", "Shift+K", "E", "Shift+E", "M", "Ctrl+M", "Ctrl+D", "[", "]",  # M12: Stop moved from Alt+T (menu mnemonic)
+            "Ctrl+Shift+T", "Q", "W", "R", "D", "Y", "A", "S"}
     assert set(mine.values()) <= pool and len(mine) == len(set(mine.values()))
     assert reg.hotkeys.conflicts(list(reg.actions)) == {}
     win.close()
@@ -90,7 +90,7 @@ def test_gate2_forty_points_two_hundred_frames_one_undo(app, plate):
     vp = win.viewport
     # place 40 points with the point tool, as an artist clicking on the plate
     for xy in shot.truth[:, 0]:
-        _click(ctl.point_tool, vp, *xy)
+        _click(ctl.point_tool, vp, *xy, Qt.ControlModifier)
     pts = list(s.project.points())
     assert len(pts) == 40 and all(p.tracks[cam.id].keyed.all() for p in pts)
     depth = s.undo_stack.depth
@@ -141,7 +141,7 @@ def test_point_tool_handles_and_manual_keys(app, plate):
     win, ctl = _window(path)
     vp, tool, s = win.viewport, ctl.point_tool, win.session
     x, y = shot.truth[0, 0]
-    _click(tool, vp, x, y)
+    _click(tool, vp, x, y, Qt.ControlModifier)
     p = ctl.current_point()
     assert p is not None and p.tracks[ctl.camera_id].at(FIRST) == pytest.approx((x, y))
     # resize the pattern box by dragging its corner
@@ -157,7 +157,7 @@ def test_point_tool_handles_and_manual_keys(app, plate):
     # drag the centre: moves the key on this frame
     _drag(tool, vp, (x, y), (x + 2.5, y - 1.5))
     assert p.tracks[ctl.camera_id].at(FIRST) == pytest.approx((x + 2.5, y - 1.5), abs=0.05)
-    # ctrl+click re-keys the selected point; manual mode keys and steps
+    # manual mode: a click keys the selected point and steps a frame
     ctl.actions["manual"].trigger()
     assert ctl.manual_mode
     for k in range(3):
@@ -179,11 +179,10 @@ def test_point_tool_handles_and_manual_keys(app, plate):
     assert not p.tracks[ctl.camera_id].valid[5:].any()
     win.reg["track.delete_frame"].trigger()
     assert FIRST + 4 not in p.tracks[ctl.camera_id].frames
-    # Ctrl+click a new position for the current point on this frame
-    _click(tool, vp, x + 1, y + 1, Qt.ControlModifier)
-    assert p.tracks[ctl.camera_id].at(FIRST + 4) == pytest.approx((x + 1, y + 1))
-    # a second click on empty plate adds a second point; [ and ] step through them
+    # a plain click on empty plate adds nothing; Ctrl+click adds a second point; [ and ] step through them
     _click(tool, vp, x + 100, y + 50)
+    assert len(list(s.project.points())) == 1
+    _click(tool, vp, x + 100, y + 50, Qt.ControlModifier)
     assert len(list(s.project.points())) == 2
     win.reg["track.prev_point"].trigger()
     assert ctl.current_point().id == p.id
@@ -260,14 +259,15 @@ def test_points_panel_filters_sets_and_batches(app, plate):
     ctl.select([p.id for p in pts[:2]])
     panel.weight.setValue(3.0)
     panel.set_weight()
-    assert pts[0].weight == 3.0 and pts[1].weight == 3.0
+    from rexjaw.core.track import weights as W
+    assert W.static_weight(pts[0], ctl.camera_id) == 3.0 and W.static_weight(pts[1], ctl.camera_id) == 3.0
     win.playback.seek(FIRST + 1)
     for p in pts[:2]:
         ctl.place(*p.tracks[ctl.camera_id].xy[0])  # two-frame tracks on the current point
     panel.fade_in.setValue(2)
     panel.set_fades()
     assert D.settings_for(s.project, pts[0].id).fade_in == 2
-    assert D.weight_channel(ctl.camera_id) in pts[0].curves
+    assert W.settings(pts[0], ctl.camera_id).timeline and W.settings(pts[0], ctl.camera_id).fade_in == 2
     g2 = s.add_group("object")
     panel.refresh()
     panel.move_to_group(g2.id)
@@ -354,8 +354,8 @@ def test_tools_and_overlay_follow_the_undistorted_view(app, plate):
     # click where the plate point is drawn in the warped view
     wx, wy = vp.xf.image_to_widget(x + shift[0], y + shift[1])
     ix, iy = vp.xf.widget_to_image(wx, wy)
-    ctl.point_tool.press(_mouse("press", wx, wy), ix, iy)
-    ctl.point_tool.release(_mouse("release", wx, wy), ix, iy)
+    ctl.point_tool.press(_mouse("press", wx, wy, Qt.ControlModifier), ix, iy)
+    ctl.point_tool.release(_mouse("release", wx, wy, Qt.ControlModifier), ix, iy)
     p = ctl.current_point()
     assert p.tracks[ctl.camera_id].at(FIRST) == pytest.approx((x, y))
     assert ctl.overlay.to_widget([(x, y)])[0] == pytest.approx([wx, wy])

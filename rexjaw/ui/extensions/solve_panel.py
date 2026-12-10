@@ -5,8 +5,11 @@ The panel's frame range is the project's solve range (``Project.extra
 shot" means no solve range.
 
 The solve runs in a worker thread on a deep copy of the project, so the UI
-stays live; its commands are applied as ONE undo step ("Solve") when it ends.
-Hotkeys: F5 solve, Shift+F5 refine, Ctrl+F5 solve the current frame only,
+stays live. When it ends the result is held, not applied: "Use Result" (in the
+Calc window or here) applies it as ONE undo step ("Solve"), "Discard" drops it,
+as in 3DE. Tick "Use the result at once" to skip that step. Scripts that call
+``start(wait=True)`` get the result applied unless they pass ``use=False``.
+Hotkeys: Alt+C calc all from scratch, Shift+F5 refine, Ctrl+F5 solve the current frame only,
 Alt+F5 cancel, F8 find outliers, Shift+F8 disable the listed outliers.
 """
 from __future__ import annotations
@@ -17,7 +20,7 @@ import re
 import time
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, QThread, Signal, QPointF
 from PySide6.QtGui import QAction, QColor, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
@@ -105,6 +108,11 @@ class _Worker(QObject):
 
 class SolverPanel(QWidget):
     solve_done = Signal(object)
+    solve_started = Signal()
+    solve_progress = Signal(float, str)
+    solve_failed = Signal(str)
+    result_used = Signal(object)        # the held result was applied (one undo step)
+    result_discarded = Signal()
 
     def __init__(self, window):
         super().__init__()
@@ -112,6 +120,8 @@ class SolverPanel(QWidget):
         self.thread: QThread | None = None
         self.worker: _Worker | None = None
         self.last_result = None
+        self.pending = None              # finished solve waiting for Use Result / Discard
+        self._use_now = False
         lay = QVBoxLayout(self)
         form = QFormLayout()
         self.mode = QComboBox()
@@ -196,7 +206,7 @@ class SolverPanel(QWidget):
         lay.addLayout(form2)
 
         btns = QHBoxLayout()
-        self.b_solve = QPushButton("Solve")
+        self.b_solve = QPushButton("Calc All")
         self.b_refine = QPushButton("Refine")
         self.b_cancel = QPushButton("Cancel")
         self.b_cancel.setEnabled(False)
@@ -205,10 +215,32 @@ class SolverPanel(QWidget):
         self.b_cancel.clicked.connect(self.cancel)
         for b in (self.b_solve, self.b_refine, self.b_cancel):
             btns.addWidget(b)
+        # Calc All / Refine / Cancel are on the Calc control bar and in the Calc
+        # menu: not repeated here (3DE: one place). Use Result / Discard stay.
+        self.run_box = QWidget()
+        self.run_box.setLayout(btns)
+        lay.addWidget(self.run_box)
+        self.run_box.hide()
+        btns = QHBoxLayout()
+        self.b_use = QPushButton("Use Result")
+        self.b_use.setToolTip("Apply the finished solve to the project (one undo step)")
+        self.b_use.clicked.connect(self.use_result)
+        self.b_discard = QPushButton("Discard")
+        self.b_discard.setToolTip("Drop the finished solve; the project stays as it was")
+        self.b_discard.clicked.connect(self.discard_result)
+        for b in (self.b_use, self.b_discard):
+            b.setEnabled(False)
+            btns.addWidget(b)
+        btns.addStretch(1)
         lay.addLayout(btns)
+        self.auto_use = QCheckBox("Use the result at once (no Use Result step)")
+        self.auto_use.setChecked(False)
+        lay.addWidget(self.auto_use)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
+        self.bar.setVisible(False)          # only while a calc runs
         self.status = QLabel("")
+        self.status.setWordWrap(True)
         lay.addWidget(self.bar)
         lay.addWidget(self.status)
         self.show_overlay = QCheckBox("Show solved points in the viewport")
@@ -336,14 +368,20 @@ class SolverPanel(QWidget):
     def running(self) -> bool:
         return self.thread is not None
 
-    def start(self, refine: bool = False, frames=None, wait: bool = False) -> None:
+    def start(self, refine: bool = False, frames=None, wait: bool = False, use: bool | None = None) -> None:
+        """Run a solve. The result is held for Use Result / Discard, except with
+        "Use the result at once" ticked, or `use` (default: True when `wait`,
+        for scripts) which applies it when it ends."""
         if self.running:
             return
+        self._drop_pending()
+        self._use_now = bool(wait if use is None else use)
         try:
             opts = self.options(refine, frames)
         except ValueError as exc:  # e.g. text in "Solve only"
             self.status.setText(str(exc))
             log.error("%s", exc)
+            self.solve_failed.emit(str(exc))
             return
         project = copy.deepcopy(self.win.session.project)
         self._depth = self.win.session.undo_stack.depth
@@ -358,7 +396,9 @@ class SolverPanel(QWidget):
         self.b_refine.setEnabled(False)
         self.b_cancel.setEnabled(True)
         self.bar.setValue(0)
+        self.bar.setVisible(True)
         self.status.setText("Solving...")
+        self.solve_started.emit()
         self.thread.start()
         if wait:  # scripting and tests
             while self.running:
@@ -374,12 +414,14 @@ class SolverPanel(QWidget):
     def _progress(self, frac: float, text: str) -> None:
         self.bar.setValue(int(1000 * max(0.0, min(1.0, frac))))
         self.status.setText(text)
+        self.solve_progress.emit(frac, text)
 
     def _finished(self, res, err) -> None:
         self.thread.quit()
         self.thread.wait()
         self.thread = None
         self.worker = None
+        self.bar.setVisible(False)
         self.b_solve.setEnabled(True)
         self.b_refine.setEnabled(True)
         self.b_cancel.setEnabled(False)
@@ -389,24 +431,56 @@ class SolverPanel(QWidget):
             self.status.setText(msg)
             (log.info if isinstance(err, SolveCancelled) else log.error)(msg)
             self.bar.setValue(0)
+            self.solve_failed.emit(msg)
             return
+        self.last_result = res
+        rep = res.report
+        self.bar.setValue(1000)
+        self.report.setPlainText(format_report(rep, self.win.session.project))
+        log.info("Solve: %s", rep.summary())
+        self.pending = res
+        if self._use_now or self.auto_use.isChecked():
+            if not self.use_result():
+                return
+        else:
+            self.status.setText(rep.summary() + "  -  not applied yet: Use Result keeps it, Discard drops it.")
+            self.b_use.setEnabled(True)
+            self.b_discard.setEnabled(True)
+        self.solve_done.emit(res)
+
+    def use_result(self) -> bool:
+        """Apply the held solve as one undo step."""
+        res = self.pending
+        if res is None:
+            return False
         s = self.win.session
         if s.undo_stack.depth != self._depth:
             log.warning("The project changed during the solve; applying the solve on top")
         try:
             s.batch("Solve", res.commands())
         except Exception as exc:
+            self._drop_pending()
             self.status.setText(f"Could not apply the solve: {exc}")
             log.error("Could not apply the solve: %s", exc)
-            return
-        self.last_result = res
-        rep = res.report
-        self.bar.setValue(1000)
-        self.status.setText(rep.summary())
-        self.report.setPlainText(format_report(rep, s.project))
-        log.info("Solve: %s", rep.summary())
+            self.solve_failed.emit(f"Could not apply the solve: {exc}")
+            return False
+        self._drop_pending()
+        self.status.setText(res.report.summary())
         self.win.viewport.update()
-        self.solve_done.emit(res)
+        self.result_used.emit(res)
+        return True
+
+    def discard_result(self) -> None:
+        if self.pending is None:
+            return
+        self._drop_pending()
+        self.status.setText("Solve discarded: the project is unchanged.")
+        self.result_discarded.emit()
+
+    def _drop_pending(self) -> None:
+        self.pending = None
+        self.b_use.setEnabled(False)
+        self.b_discard.setEnabled(False)
 
 
 def format_report(rep, project) -> str:
@@ -418,7 +492,16 @@ def format_report(rep, project) -> str:
     lines += [f"  {p}" for p in rep.params_solved]
     for k, v in rep.focal_mm.items():
         lines.append(f"  {k} focal = {v:.3f} mm")
+    pf = rep.extra.get("postfilter")
+    if isinstance(pf, dict):
+        lines += ["", "Post filter:",
+                  f"  deviation {pf['raw_px']:.3f} px raw solve, {pf['filtered_px']:.3f} px filtered "
+                  f"({pf['filtered_px'] - pf['raw_px']:+.3f} px)"]
+        lines += [f"  {c}" for c in pf.get("channels", [])]
+        lines.append("")
     for k, v in rep.extra.items():
+        if isinstance(v, dict):
+            continue
         lines.append(f"  {k} = {np.round(v, 4).tolist() if isinstance(v, list) else round(float(v), 5)}")
     for cid, d in rep.per_frame.items():
         node = project.try_find(cid)
@@ -485,7 +568,12 @@ class OutlierPanel(QWidget):
 
 
 def _overlay(window, panel: SolverPanel):
-    """Draw each solved point's reprojection and its deviation from the track."""
+    """Draw each solved point's reprojection and its deviation from the track.
+
+    On the undistorted plate (Undistort Plate, Shift+F7) both go into undistorted
+    pixels: the 3D point at its pinhole position, the 2D track through the lens
+    (viewport.plate_to_view), so the deviation line is the same one as on the plate
+    as shot, only seen in the undistorted image."""
     from rexjaw.core import lens as lensmod
     from rexjaw.core.solve.build import camera_has_pose, plate_size
     from rexjaw.core.solve.transforms import camera_to_world, group_to_world
@@ -528,39 +616,44 @@ def _overlay(window, panel: SolverPanel):
         z = -xc[:, 2]
         ok = z > 1e-9
         uv = np.c_[cx + fx * xc[:, 0] / np.where(ok, z, 1), cy - fy * xc[:, 1] / np.where(ok, z, 1)]
-        uv = lensmod.distort(cam, lens, frame, uv, W, H)
+        vp = window.viewport
+        undistorted = vp.warp is not None      # the view shows ideal (undistorted) pixels
+        if not undistorted:
+            uv = lensmod.distort(cam, lens, frame, uv, W, H)
         pen_p = QPen(QColor("#4cd964"))
         pen_p.setWidthF(1.2)
         pen_e = QPen(QColor("#ff3b30"))
         pen_e.setWidthF(1.0)
-        for (u, v), t, good in zip(uv, tracked, ok):
-            if not good:
+        tv = [None if t is None else vp.plate_to_view(np.array([t], np.float64))[0] for t in tracked]
+        painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+        for (u, v), t, good in zip(uv, tv, ok):
+            if not good or not np.isfinite(u) or not np.isfinite(v):
                 continue
             wx, wy = xf.image_to_widget(float(u), float(v))
             painter.setPen(pen_p)
-            painter.drawLine(int(wx - 4), int(wy), int(wx + 4), int(wy))
-            painter.drawLine(int(wx), int(wy - 4), int(wx), int(wy + 4))
-            if t is not None:
-                tx, ty = xf.image_to_widget(*t)
+            painter.drawLine(QPointF(wx - 4, wy), QPointF(wx + 4, wy))
+            painter.drawLine(QPointF(wx, wy - 4), QPointF(wx, wy + 4))
+            if t is not None and np.all(np.isfinite(t)):
+                tx, ty = xf.image_to_widget(float(t[0]), float(t[1]))
                 painter.setPen(pen_e)
-                painter.drawLine(int(wx), int(wy), int(tx), int(ty))
+                painter.drawLine(QPointF(wx, wy), QPointF(tx, ty))
     return draw
 
 
 def install(window):
     panel = SolverPanel(window)
     outliers = OutlierPanel(window)
-    window.add_dock(panel, "Solver", "dock.solve", Qt.RightDockWidgetArea, layouts=("Solving",))
+    window.add_dock(panel, "Calc Settings", "dock.solve", Qt.RightDockWidgetArea, layouts=("Solving",))
     window.add_dock(outliers, "Outliers", "dock.solve_outliers", Qt.RightDockWidgetArea, layouts=("Solving",))
     reg = window.reg
     m = window.solve_menu
-    m.addAction(reg.add("solve.run", "&Solve", lambda: panel.start(False), "Solve cameras and points", default="F5"))
-    m.addAction(reg.add("solve.refine", "&Refine solve", lambda: panel.start(True),
+    m.addAction(reg.add("solve.run", "Calc All From &Scratch", lambda: panel.start(False), "Solve cameras and points", default="Alt+C"))
+    m.addAction(reg.add("solve.refine", "Calc &Refine (Keep Current Result)", lambda: panel.start(True),
                         "Refine the current solve", default="Shift+F5"))
-    m.addAction(reg.add("solve.current_frame", "Solve &current frame",
+    m.addAction(reg.add("solve.current_frame", "Calc &Current Frame",
                         lambda: panel.start(True, frames=[int(window.playback.frame)]),
                         "Re-solve only the current frame", default="Ctrl+F5"))
-    m.addAction(reg.add("solve.cancel", "Ca&ncel solve", panel.cancel, default="Alt+F5"))
+    m.addAction(reg.add("solve.cancel", "Ca&ncel Calc", panel.cancel, default="Alt+F5"))
     m.addSeparator()
     m.addAction(reg.add("solve.find_outliers", "Find &outliers", outliers.find, default="F8"))
     m.addAction(reg.add("solve.disable_outliers", "&Disable outliers", lambda: outliers.disable(False),

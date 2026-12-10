@@ -16,7 +16,8 @@ Parameter arrays (a State):
 * ``G``   (globals,) shared scalars: static focal per lens, lens centre,
   distortion parameters, rolling-shutter readout, stereo rig, nodal pivot/offset.
 
-Jacobians are computed by central differences, vectorised over the block
+Jacobians of plain pinhole cameras are computed exactly (``_pinhole_columns``);
+everything else (distortion, rolling shutter, nodal, stereo, globals) by central differences, vectorised over the block
 structure: every observation depends on one camera row, at most one object row,
 one point and a few globals, so perturbing a channel in all rows at once gives
 that channel's Jacobian column for every observation in one prediction.
@@ -450,7 +451,10 @@ class Problem:
         rowcam = np.zeros(nrow, np.int64)
         for i, c in enumerate(self.cams):
             rowcam[c.rows] = i
-        for k in range(7):
+        exact = not rs and self._pinhole_only(sel)
+        if exact:
+            self._pinhole_columns(st, L, sel, add)
+        for k in range(0 if not exact else 7, 7):
             cc = L.colCH[:, k]
             if not np.any(cc >= 0):
                 continue
@@ -491,7 +495,7 @@ class Problem:
                 d = central(sp_, sm, h)
                 col = np.where(orow >= 0, cc[np.maximum(orow, 0)], -1)
                 add(col, d)
-        for k in range(3):
+        for k in range(3 if not exact else 0):
             cc = L.colPX[:, k]
             if not np.any(cc >= 0):
                 continue
@@ -528,6 +532,65 @@ class Problem:
             r = c = np.zeros(0, np.int64)
             v = np.zeros(0)
         return sp.csr_matrix((v, (r, c)), shape=(2 * n, L.n))
+
+
+    def _pinhole_only(self, sel) -> bool:
+        """No distortion in the residuals and every camera has its own plain pose."""
+        return (not np.any(self.o_dist[sel])
+                and all(c.master < 0 and c.pose_mode not in ("nodal", "nodal_offset") for c in self.cams))
+
+    def _pinhole_columns(self, st: State, L: "Layout", sel, add) -> None:
+        """Exact Jacobian columns of the camera channels and the points."""
+        own, orow, pt = self.o_row[sel], self.o_orow[sel], self.o_pt[sel]
+        prow = self.o_prow[sel]
+        R, C, intr = self.poses(st, sel)
+        X = st.PX[pt]
+        Q = None                                   # d(world point) / d(stored point) for object points
+        if len(self.objs) and np.any(orow >= 0):
+            m = orow >= 0
+            T = self.object_transforms(st)[orow[m]]
+            X = X.copy()
+            X[m] = np.einsum("nij,nj->ni", T[:, :, :3], X[m]) + T[:, :, 3]
+            Q = np.broadcast_to(np.eye(3), (len(sel), 3, 3)).copy()
+            Q[m] = T[:, :, :3]
+        D = X - C
+        xc = np.einsum("nji,nj->ni", R, D)
+        depth = -xc[:, 2]
+        depth = np.where(np.abs(depth) < 1e-300, 1e-300, depth)
+        fx, fy = intr[:, 0] / depth, intr[:, 1] / depth
+        a, b = xc[:, 0] / depth, xc[:, 1] / depth
+
+        def image(dx):                             # change of (u, v) for a change dx of the camera-space point
+            return np.stack([fx * (dx[:, 0] + a * dx[:, 2]), -fy * (dx[:, 1] + b * dx[:, 2])], 1)
+
+        dX = [image(R[:, k, :]) for k in range(3)]  # along the world axes
+        for k in range(3):
+            if np.any(L.colCH[:, k] >= 0):
+                add(L.colCH[prow, k], -dX[k])
+        for k in range(3):
+            cols = L.colCH[:, 3 + k]
+            if not np.any(cols >= 0):
+                continue
+            h = 1e-4
+            dR = np.empty((len(st.CH), 3, 3))
+            for c in self.cams:
+                r = c.rows
+                up, um = st.CH[r, 3:6].copy(), st.CH[r, 3:6].copy()
+                up[:, k] += h
+                um[:, k] -= h
+                # a rotation is a sine in each angle, so this scaled difference is exact
+                dR[r] = (euler_to_matrix(up, c.order) - euler_to_matrix(um, c.order)) * (
+                    np.radians(1.0) / (2 * np.sin(np.radians(h))))
+            add(cols[prow], image(np.einsum("nji,nj->ni", dR[prow], D)))
+        if np.any(L.colCH[:, 6] >= 0):
+            focal = self._effective_ch(st)[own, 6]
+            add(L.colCH[own, 6], np.stack([fx * xc[:, 0], -fy * xc[:, 1]], 1) / focal[:, None])
+        for k in range(3):
+            cols = L.colPX[:, k]
+            if not np.any(cols >= 0):
+                continue
+            d = dX[k] if Q is None else sum(Q[:, j, k:k + 1] * dX[j] for j in range(3))
+            add(cols[pt], d)
 
 
 @dataclass

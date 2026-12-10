@@ -534,7 +534,7 @@ def install(window):
 
     m = window.solve_menu
     m.addSeparator()
-    m.addAction(window.reg.add("pivot.editor", "&Pivot editor", show, "Show the pivot editor", default="F6"))
+    m.addAction(window.reg.add("pivot.editor", "&Pivot editor", show, "Show the pivot editor", default="Alt+F6"))
     m.addAction(window.reg.add("pivot.solve_group", "Solve selected &group", panel.solve_group,
                                "Solve only the selected point group", default="Ctrl+F6"))
     return {"panel": panel, "dock": dock}

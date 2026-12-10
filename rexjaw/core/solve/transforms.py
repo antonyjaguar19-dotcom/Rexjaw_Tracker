@@ -219,6 +219,37 @@ def channels_from_transform(M, order: str = "ZXY", near=None) -> np.ndarray:
     return out
 
 
+def channels_at(node, frames) -> np.ndarray:
+    """(n, 6) tx..rz of a node at many frames at once (missing channels are 0)."""
+    f = np.asarray(frames, np.float64).reshape(-1)
+    out = np.zeros((len(f), 6))
+    for k, c in enumerate(("tx", "ty", "tz", "rx", "ry", "rz")):
+        cv = node.curves.get(c)
+        if cv is not None and len(cv):
+            out[:, k] = np.asarray(cv.evaluate(f), np.float64)
+    return out
+
+
+def cameras_to_world(camera, frames) -> np.ndarray:
+    """(n, 4, 4) camera_to_world at many frames (vectorised)."""
+    return transform_from_channels(channels_at(camera, frames), camera.rotation_order)
+
+
+def groups_to_world(project, group, frames) -> np.ndarray:
+    """(n, 4, 4) group_to_world at many frames (vectorised)."""
+    f = np.asarray(frames, np.float64).reshape(-1)
+    M = np.broadcast_to(np.eye(4), (len(f), 4, 4)).copy()
+    if group.kind == "camera":
+        return M
+    for g in pivot_chain(project, group.id):
+        if g.kind == "camera":
+            continue
+        P0 = pivot_frame(g)
+        L = P0 @ transform_from_channels(channels_at(g, f), g.rotation_order) @ invert(P0)
+        M = M @ L
+    return M
+
+
 def camera_to_world(camera, frame: float) -> np.ndarray:
     """4x4 camera-to-world transform of a Camera node at a frame (animated
     channels evaluated; missing channels are 0)."""

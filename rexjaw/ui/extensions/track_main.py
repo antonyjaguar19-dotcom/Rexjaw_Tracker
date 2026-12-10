@@ -12,8 +12,9 @@ import logging
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QApplication
+import numpy as np
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLineEdit, QPlainTextEdit, QTextEdit
 
 from rexjaw.core.commands import AddNode
 from rexjaw.core.scene import Camera, Point, PointGroup
@@ -21,6 +22,31 @@ from rexjaw.core.track import data as D
 from rexjaw.core.track.engine import PlateSource, TrackRun
 
 log = logging.getLogger("rexjaw.track")
+DIRECTIONS = {"forward": "Forward Only", "backward": "Backward Only", "both": "Forward + Backward"}
+
+
+class FieldKeys(QObject):
+    """Page Up and Page Down stay with a text or number field while it has the
+    keyboard. Qt does this for letters, but not for these two keys."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        QApplication.instance().focusChanged.connect(self._moved)
+
+    def _moved(self, old, new) -> None:
+        try:
+            if old is not None:
+                old.removeEventFilter(self)
+            if isinstance(new, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+                new.installEventFilter(self)
+        except RuntimeError:       # the widget is already gone
+            pass
+
+    def eventFilter(self, _w, e) -> bool:
+        if e.type() == QEvent.ShortcutOverride and e.key() in (Qt.Key_PageUp, Qt.Key_PageDown) and not e.modifiers():
+            e.accept()
+            return True
+        return False
 
 
 class TrackController(QObject):
@@ -41,14 +67,18 @@ class TrackController(QObject):
         self._error: Exception | None = None
         self.live: dict = {}            # point id -> ((x, y), quality) during a run
         self.live_frame: int | None = None
+        self.direction = "forward"      # Direction menu: forward | backward | both
         self.follow = True              # move the playhead with the run
         self.manual_mode = False
-        self.show_names = True
+        self.center_2d = False          # Center 2D toggle
+        self.show_names = False         # names and errors only on selected points
         self.show_trails = True
         self.trail_frames = 12
         self.show_all_boxes = False
         self.last_summary = ""
         self.progress.connect(self._on_progress)
+        self.state_changed.connect(self.center_view)
+        window.playback.frame_changed.connect(self.center_view)
         window.browser.selection_changed.connect(lambda _ids: self.state_changed.emit())
         window.active_camera_changed.connect(lambda _c: self.state_changed.emit())
 
@@ -98,8 +128,8 @@ class TrackController(QObject):
 
     def display_lut(self, cam: Camera):
         colors = self.window.colors
-        if colors is None:
-            return None
+        if colors is None or self.window.plates.buffering():
+            return None          # no transform, or baked into the image buffers already
         space = cam.input_colorspace or colors.default_input(cam.footage or "x.exr")
         try:
             return colors.display_lut(space, self.window.display, self.window.view)
@@ -127,8 +157,10 @@ class TrackController(QObject):
     def busy(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def track(self, direction: str, point_ids: list[str] | None = None) -> TrackRun | None:
-        """Start a run on the selected points (or point_ids). Returns the run, or None."""
+    def track(self, direction: str, point_ids: list[str] | None = None,
+              frames: tuple[int, int] | None = None) -> TrackRun | None:
+        """Start a run on the selected points (or point_ids). Returns the run, or None.
+        `frames` limits it to part of the playback range."""
         if self.busy:
             self.message("A tracking run is already going. Stop it first (Ctrl+.).")
             return None
@@ -140,7 +172,7 @@ class TrackController(QObject):
         if not ids:
             self.message("Select the points to track.")
             return None
-        first, last = self.frame_range()
+        first, last = frames if frames is not None else self.frame_range()
         run = TrackRun.prepare(self.project, cam.id, ids, direction, self.frame, first, last)
         if run.point_count == 0:
             self.message("Nothing to track. " + "; ".join(run.skipped[:4]))
@@ -165,6 +197,94 @@ class TrackController(QObject):
         self._thread.start()
         log.info("%s started", run.label)
         return run
+
+    def track_selected(self) -> None:
+        """The Track button: run the selected points in the chosen direction."""
+        self.track(self.direction)
+
+    def track_one(self, delta: int) -> None:
+        """Track the selected points a single frame forward (1) or back (-1)."""
+        first, last = self.frame_range()
+        target = self.frame + delta
+        if first <= target <= last:
+            self.track("forward" if delta > 0 else "backward",
+                       frames=(min(self.frame, target), max(self.frame, target)))
+
+    def flip_direction(self) -> None:
+        self.set_direction("backward" if self.direction == "forward" else "forward")
+        self.message(f"Tracking direction: {DIRECTIONS[self.direction]}")
+
+    def set_center_2d(self, on: bool) -> None:
+        self.center_2d = bool(on)
+        self.center_view()
+
+    def center_view(self, *_a) -> None:
+        """Center 2D: keep the selected point in the middle of the 2D view."""
+        hook = getattr(self, "center_hook", None)     # the Manual Tracking window: Center 3D / Box
+        if hook is not None and hook():
+            return
+        if not self.center_2d:
+            return
+        p = self.current_point()
+        t = p.tracks.get(self.camera_id) if p is not None else None
+        live = self.live.get(p.id) if p is not None else None
+        xy = live[0] if live is not None and self.live_frame == self.frame else (
+            t.at(self.frame) if t is not None else None)
+        if xy is None:
+            return
+        vp = self.window.viewport
+        x, y = vp.plate_to_view(np.array([xy], np.float64))[0]
+        if (vp.xf.cx, vp.xf.cy) != (float(x), float(y)):
+            vp.xf.cx, vp.xf.cy = float(x), float(y)
+            vp.view_changed.emit()
+            vp.update()
+
+    def set_direction(self, direction: str) -> None:
+        if direction in DIRECTIONS and direction != self.direction:
+            self.direction = direction
+            self.state_changed.emit()
+
+    def _curve_span(self):
+        """(points with a curve on this camera, first frame, last frame) of the selection."""
+        cam = self.camera()
+        pts = [p for p in self.selected_points() if cam is not None and cam.id in p.tracks
+               and len(p.tracks[cam.id].frames)]
+        if not pts:
+            self.message("Select the points whose curves to delete.")
+            return [], 0, 0
+        return (pts, min(int(p.tracks[cam.id].frames[0]) for p in pts),
+                max(int(p.tracks[cam.id].frames[-1]) for p in pts))
+
+    def cut(self, before: bool) -> None:
+        """Delete the selected points' curves before or after the current frame."""
+        pts, lo, hi = self._curve_span()
+        first, last = (lo, self.frame - 1) if before else (self.frame + 1, hi)
+        if pts and first <= last:
+            self.delete_range(first, last)
+
+    def delete_curves(self) -> None:
+        """Delete the selected points' whole 2D curves on this camera."""
+        pts, lo, hi = self._curve_span()
+        if pts:
+            self.delete_range(lo, hi)
+
+    def step_key(self, delta: int) -> None:
+        """Go to the next or previous key frame of the selected points."""
+        cam = self.camera()
+        frames = sorted({int(f) for p in self.selected_points() if cam is not None and cam.id in p.tracks
+                         for f in p.tracks[cam.id].frames[p.tracks[cam.id].keyed]})
+        side = [f for f in frames if (f > self.frame if delta > 0 else f < self.frame)]
+        if side:
+            self.window.playback.seek(side[0] if delta > 0 else side[-1])
+
+    def set_hidden(self, hidden: bool, points=None) -> None:
+        pts = list(points if points is not None else self.selected_points())
+        if pts:
+            self.batch("Hide points" if hidden else "Show points",
+                       D.set_point_settings_cmds(self.project, [p.id for p in pts], hidden=hidden))
+
+    def show_hidden(self) -> None:
+        self.set_hidden(False, [p for p in self.project.points() if D.is_hidden(self.project, p.id)])
 
     def stop(self) -> None:
         if self.busy:
@@ -257,6 +377,18 @@ class TrackController(QObject):
             self.batch("Toggle key", [c for p in self.editable(self.selected_points())
                                       for c in D.toggle_key_cmds(self.project, p, cam.id, self.frame)])
 
+    def delete_key(self) -> None:
+        """Turn the key frame at the current frame back into an ordinary tracked frame."""
+        cam = self.camera()
+        if cam is None:
+            return
+        pts = []
+        for p in self.editable(self.selected_points()):
+            t = p.tracks.get(cam.id)
+            if t is not None and bool(t.keyed[t.frames == self.frame].any()):
+                pts.append(p)
+        self.batch("Delete key", [c for p in pts for c in D.toggle_key_cmds(self.project, p, cam.id, self.frame)])
+
     def toggle_valid(self, frames=None, valid=None) -> None:
         cam = self.camera()
         if cam:
@@ -339,11 +471,16 @@ def install(window):
         return act
 
     a = {}
-    a["fwd"] = add("track.forward", "Track &Forwards", lambda: ctl.track("forward"), "T")
+    a["run"] = add("track.run", "&Track Selected Points", ctl.track_selected, "T")
+    m.addAction(a["run"])
+    a["fwd"] = add("track.forward", "Track &Forwards", lambda: ctl.track("forward"))
     a["bwd"] = add("track.backward", "Track &Backwards", lambda: ctl.track("backward"), "Shift+T")
     a["both"] = add("track.both", "Track Both Ways (Blend)", lambda: ctl.track("both"), "Ctrl+T")
     a["stop"] = add("track.stop", "&Stop Tracking", ctl.stop, "Ctrl+.")
-    for k in ("fwd", "bwd", "both", "stop"):
+    a["one_fwd"] = add("track.one_forward", "Track One Frame Forward", lambda: ctl.track_one(1), "Q")
+    a["one_bwd"] = add("track.one_back", "Track One Frame Back", lambda: ctl.track_one(-1), "W")
+    a["flip"] = add("track.flip_direction", "Flip Track Direction", ctl.flip_direction, "R")
+    for k in ("fwd", "bwd", "both", "stop", "one_fwd", "one_bwd", "flip"):
         m.addAction(a[k])
     m.addSeparator()
 
@@ -371,17 +508,39 @@ def install(window):
         m.addAction(a[k])
     m.addSeparator()
     a["key"] = add("track.toggle_key", "Toggle Key at Frame", ctl.toggle_key, "K")
-    a["valid"] = add("track.toggle_valid", "Toggle Valid at Frame", lambda: ctl.toggle_valid(), "E")
-    a["end"] = add("track.end_here", "End Track Here", ctl.end_here, "Shift+E")
+    a["valid"] = add("track.toggle_valid", "Toggle Valid at Frame", lambda: ctl.toggle_valid(), "Shift+E")
+    a["end"] = add("track.end_here", "End Point", ctl.end_here, "E")
     a["del"] = add("track.delete_frame", "Delete Position at Frame", ctl.delete_frame, "Ctrl+D")
+    a["delkey"] = add("track.delete_key", "Delete Key Frame", ctl.delete_key, "D")
     a["interp"] = add("track.interpolate", "Interpolate Between Keys", ctl.interpolate)
-    for k in ("key", "valid", "end", "del", "interp"):
+    for k in ("key", "delkey", "valid", "end", "del", "interp"):
         m.addAction(a[k])
     m.addSeparator()
     a["prev"] = add("track.prev_point", "Previous Point", lambda: ctl.step_point(-1), "[")
     a["next"] = add("track.next_point", "Next Point", lambda: ctl.step_point(1), "]")
     m.addAction(a["prev"])
     m.addAction(a["next"])
+    m.addSeparator()
+    a["hide"] = add("track.hide", "Hide From Display Area", lambda: ctl.set_hidden(True))
+    a["show"] = add("track.show_hidden", "Show All Hidden Points", ctl.show_hidden)
+    a["pkey"] = add("track.prev_key", "Previous Key Frame", lambda: ctl.step_key(-1), "PgUp")
+    a["nkey"] = add("track.next_key", "Next Key Frame", lambda: ctl.step_key(1), "PgDown")
+    for k in ("hide", "show", "pkey", "nkey"):
+        m.addAction(a[k])
+    em = window.edit_menu.addMenu("Delete Curve")
+    a["cut_all"] = add("track.delete_curve", "Entirely", ctl.delete_curves)
+    a["cut_after"] = add("track.cut_after", "Until End", lambda: ctl.cut(False), "Ctrl+E")
+    a["cut_before"] = add("track.cut_before", "From Beginning", lambda: ctl.cut(True), "Ctrl+B")
+    for k in ("cut_all", "cut_after", "cut_before"):
+        em.addAction(a[k])
+    m.addSeparator()
+    m.addAction(add("track.frame_prev", "One Frame Back", lambda: window.playback.step(-1), ","))
+    m.addAction(add("track.frame_next", "One Frame Forward", lambda: window.playback.step(1), "."))
+    a["center"] = add("track.center_2d", "Center 2D", lambda: ctl.set_center_2d(a["center"].isChecked()), "Y", True)
+    window.view_menu.addAction(a["center"])
+    for aid, key in (("track.prev_key", "A"), ("track.next_key", "S")):
+        m.addAction(reg.alias(aid, key))
     ctl.actions = a
+    ctl.field_keys = FieldKeys(window)
     install_panels(window, ctl)
     return ctl

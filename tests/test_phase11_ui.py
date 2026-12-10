@@ -29,7 +29,7 @@ def test_hotkeys_and_menus(win):
     keys = {a: win.reg[a].shortcut().toString() for a in (
         "pipeline.export", "pipeline.export_again", "pipeline.export_tracks", "pipeline.render_ud",
         "pipeline.render_playblast", "pipeline.script_editor", "pipeline.run_script")}
-    assert keys == {"pipeline.export": "Ctrl+E", "pipeline.export_again": "Ctrl+Shift+E",
+    assert keys == {"pipeline.export": "Ctrl+Alt+P", "pipeline.export_again": "Ctrl+Shift+E",
                     "pipeline.export_tracks": "Ctrl+Alt+E", "pipeline.render_ud": "Ctrl+R",
                     "pipeline.render_playblast": "Ctrl+Shift+R", "pipeline.script_editor": "F9",
                     "pipeline.run_script": "Shift+F9"}
@@ -91,3 +91,16 @@ def test_script_editor_and_custom_tools(win, tmp_path):
     act.trigger()
     assert win.session.project.cameras[0].name == "hero"
     tool.unlink()
+
+
+def test_python_console_line(win):
+    ed = win.extensions["pipeline_script"]["editor"] if "pipeline_script" in win.extensions else None
+    if ed is None:
+        import pytest
+
+        pytest.skip("script extension not loaded")
+    ed.output.clear()
+    ed.prompt.setText("1 + 2")
+    assert ed.run_line()
+    assert ">>> 1 + 2" in ed.output.toPlainText() and "3" in ed.output.toPlainText()
+    assert ed.prompt.text() == "" and ed.history[-1] == "1 + 2"

@@ -30,7 +30,7 @@ def test_solver_panel_runs_in_background_and_undoes(app):
     win = _window_with_shot()
     ext = win.extensions["solve_panel"]
     panel = ext["panel"]
-    for aid, key in (("solve.run", "F5"), ("solve.refine", "Shift+F5"), ("solve.current_frame", "Ctrl+F5"),
+    for aid, key in (("solve.run", "Alt+C"), ("solve.refine", "Shift+F5"), ("solve.current_frame", "Ctrl+F5"),
                      ("solve.cancel", "Alt+F5"), ("solve.find_outliers", "F8"), ("solve.disable_outliers", "Shift+F8")):
         assert win.reg[aid].shortcut().toString() == key
     depth = win.session.undo_stack.depth

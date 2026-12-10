@@ -243,6 +243,25 @@ def install(window):
     a_undist = reg.add("view.lens_undistort", "Show Undistorted Plate",
                        lambda: view.set_undistorted(a_undist.isChecked()), default="Shift+F7")
     a_undist.setCheckable(True)
+    # Undistorted plate per environment: on by default in Lineup (F5), so the 2D
+    # tracks and the solved 3D points are compared in undistorted pixels, as in
+    # 3DE's lineup view; off elsewhere. A toggle is remembered for its environment.
+    per_env = {"Lineup": True}
+    current = {"env": getattr(window, "environment", "")}
+
+    def env_changed(name: str) -> None:
+        old = current["env"]
+        if old:
+            per_env[old] = a_undist.isChecked()
+        current["env"] = name
+        on = per_env.get(name, False)
+        if on != a_undist.isChecked() or on != view.undistorted:
+            a_undist.setChecked(on)
+            view.set_undistorted(on)
+
+    if hasattr(window, "environment_changed"):
+        window.environment_changed.connect(env_changed)
+    view.per_env = per_env
     a_grid = reg.add("view.lens_grid", "Show Distortion Grid", lambda: view.set_grid(a_grid.isChecked()),
                      default="Ctrl+F7")
     a_grid.setCheckable(True)

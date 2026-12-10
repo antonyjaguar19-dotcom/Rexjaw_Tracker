@@ -1,31 +1,57 @@
 """A 3D pane: perspective, top, front, side or through-camera view of the scene.
 
-Navigation: Alt+left drag orbits (perspective; in a through-camera pane it
-first leaves the camera at its pose), middle drag or Alt+middle pans, wheel or
-Alt+right drag dollies. Left click selects points / meshes (Shift adds), unless
-a 3D tool (scene manipulator, lineup picking) takes the click. Right click
-opens the pane menu.
+Navigation: left drag orbits (perspective views only; a through-camera view
+stays on its camera), middle drag pans, wheel or right drag dollies. Alt+left
+click selects a point or mesh and Alt+left drag selects the points in a
+rectangle (Shift adds; a Shift+Alt click on a selected item removes it). A 3D
+tool (manipulator handles, lineup picking) takes a plain left press on its own
+handles first. A right click without a drag opens the pane menu.
+
+Keys while the mouse is over a 3D view (Maya's): Q select, W move, E rotate,
+R scale, + and - handle size, F frame the selection, A frame all, Delete, Ctrl+D
+duplicate, 4 wireframe, 5 shaded, 6 plate on the models, Ctrl+H hide, Shift+H show
+hidden, Esc drop a drag. Elsewhere those keys keep their tracking meaning.
 """
 from __future__ import annotations
 
 import logging
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
+from PySide6.QtWidgets import QApplication
 
-from rexjaw.core.geometry import plate_proj, raycast
+from rexjaw.core.geometry import heavy, plate_proj, raycast
 from rexjaw.ui.view3d.camera3d import LABELS, ViewCamera
 from rexjaw.ui.view3d.scene_draw import SELECT, build_scene
 
 log = logging.getLogger("rexjaw.view3d")
 
 PICK_PX = 8.0
+CLICK_PX = 4.0     # less mouse travel than this is a click
+
+
+def typing() -> bool:
+    """True while a text or number field has the keyboard."""
+    from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+
+    return isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit))
 
 
 def _qc(rgba) -> QColor:
     return QColor.fromRgbF(*[float(np.clip(c, 0, 1)) for c in rgba])
+
+
+def _without_strays(pts, far: float = 12.0) -> np.ndarray:
+    """Points without the few that were solved absurdly far away. One of them
+    made "frame all" zoom out until nothing else could be seen."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 3)
+    if len(pts) < 8:
+        return pts
+    d = np.linalg.norm(pts - np.median(pts, axis=0), axis=1)
+    keep = d <= far * max(float(np.median(d)), 1e-9)
+    return pts[keep] if keep.mean() >= 0.8 else pts
 
 
 class View3DWidget(QOpenGLWidget):
@@ -33,6 +59,7 @@ class View3DWidget(QOpenGLWidget):
 
     def __init__(self, ctx, kind: str = "perspective", parent=None):
         super().__init__(parent)
+        self.setProperty("hotkey_scope", "3d")         # hotkeys of the 3D views (rexjaw.ui.actions)
         fmt = QSurfaceFormat.defaultFormat()
         fmt.setDepthBufferSize(24)
         self.setFormat(fmt)
@@ -46,6 +73,8 @@ class View3DWidget(QOpenGLWidget):
         self.message = ""
         self._framed = False
         self._drag = None
+        self._band: tuple | None = None    # (x0, y0, x1, y1) while Alt+dragging
+        self._right_moved = 0.0            # pixels of the last right drag
         self._last_dl = None
         self.hover_text = ""
         ctx.changed.connect(self.update)
@@ -74,6 +103,7 @@ class View3DWidget(QOpenGLWidget):
     def sync_camera(self) -> None:
         self.vc.resize(self.width(), self.height())
         self.vc.shot = self.ctx.camera_view() if self.vc.kind == "camera" else None
+        self.vc.lens_distort = bool(getattr(self.ctx.settings, "camera_distort", False))
 
     def frame_selected(self) -> None:
         self.sync_camera()
@@ -88,7 +118,7 @@ class View3DWidget(QOpenGLWidget):
 
     def _all_points(self) -> np.ndarray:
         dl = build_scene(self.ctx, self.vc)
-        chunks = [dl.pts] + [m.verts for m in dl.meshes]
+        chunks = [_without_strays(dl.pts)] + [m.verts for m in dl.meshes]
         cam = self.ctx.camera()
         if cam is not None:
             v = self.ctx.camera_view(cam)
@@ -129,7 +159,8 @@ class View3DWidget(QOpenGLWidget):
 
         qt_vao = GL.glGetIntegerv(GL.GL_VERTEX_ARRAY_BINDING)
         qt_buf = GL.glGetIntegerv(GL.GL_ARRAY_BUFFER_BINDING)
-        GL.glClearColor(0.105, 0.115, 0.125, 1.0)
+        from rexjaw.ui import theme as _theme
+        GL.glClearColor(*_theme.gl_rgb(_theme.VIEW3D_BG), 1.0)
         GL.glClearDepth(1.0)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         dl = None
@@ -168,16 +199,89 @@ class View3DWidget(QOpenGLWidget):
         r.exposure = float(vp.controls.get("ic_exposure", 0.0)) if hasattr(vp, "controls") else 0.0
         dl = build_scene(ctx, vc)
         self._last_dl = dl
-        mvp, view = vc.mvp(), vc.view_matrix()
         shot = vc.shot
-        # through-camera: the plate behind, undistorted to match the pinhole geometry
+        distort = vc.distorting
         if vc.kind == "camera" and shot is not None and r.plate.upload(self._plate_image()):
-            ideal, uv = plate_proj.plate_grid(shot)
-            x0, y0, x1, y1 = vc.plate_rect()
-            wx = x0 + ideal[:, 0] / shot.width * (x1 - x0)
-            wy = y0 + ideal[:, 1] / shot.height * (y1 - y0)
-            ndc = np.stack([2 * wx / vc.width - 1, 1 - 2 * wy / vc.height], 1)
-            r.image_grid(ndc, uv, 33, 19)
+            if distort:
+                # 3DE lineup style: the plate as shot; the 3D is bent onto it below
+                ndc = self._plate_ndc(np.array([[0, 0], [shot.width, 0], [0, shot.height],
+                                                [shot.width, shot.height]], np.float64))
+                r.image_grid(ndc, np.array([[0, 0], [1, 0], [0, 1], [1, 1]], np.float64), 2, 2)
+            else:
+                # the plate behind, undistorted to match the pinhole geometry
+                ideal, uv = plate_proj.plate_grid(shot)
+                r.image_grid(self._plate_ndc(ideal), uv, 33, 19)
+        if not distort:
+            self._draw_scene(dl)
+            return dl
+        # the 3D in ideal (undistorted) plate pixels off screen, then warped onto the plate
+        from OpenGL import GL
+
+        rect, ndc, uv, nx, ny = self._lens_warp(shot)
+        x0, _y0, x1, _y1 = vc.plate_rect()
+        dpr = self.devicePixelRatioF()
+        scale = (x1 - x0) * dpr / shot.width
+        fw = int(min(8192, max(16, (rect[2] - rect[0]) * scale)))
+        fh = int(min(8192, max(16, (rect[3] - rect[1]) * scale)))
+        saved_vp = [int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)]
+        if r.offscreen is None:
+            from rexjaw.ui.view3d.gl_renderer import Offscreen
+
+            r.offscreen = Offscreen()
+        vc.fbo_ideal = rect
+        try:
+            r.offscreen.bind(fw, fh)
+            self._draw_scene(dl)
+        finally:
+            vc.fbo_ideal = None
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
+            GL.glViewport(*saved_vp)
+        r.composite_grid(r.offscreen.tex, ndc, uv, nx, ny)
+        return dl
+
+    def _plate_ndc(self, px) -> np.ndarray:
+        """Widget NDC of plate pixels (through-camera)."""
+        w = self.vc.plate_to_widget(px)
+        return np.stack([2 * w[:, 0] / self.vc.width - 1, 1 - 2 * w[:, 1] / self.vc.height], 1)
+
+    def _lens_warp(self, shot, nx: int = 49, ny: int = 29):
+        """Ideal rect the plate covers, and the warp grid that lays the ideal-space
+        3D over the plate: NDC of plate pixels and where each lands in the ideal rect."""
+        lens = shot.lens
+        key = (shot.width, shot.height, round(float(shot.fx), 6), round(float(shot.fy), 6),
+               float(shot.frame), getattr(lens, "model", ""), repr(getattr(lens, "distortion", None)),
+               repr(getattr(lens, "center_offset", None)), nx, ny)
+        cache = getattr(self, "_warp_cache", None)
+        if cache is None or cache[0] != key:
+            W, H = float(shot.width), float(shot.height)
+            xs, ys = np.linspace(0, W, nx), np.linspace(0, H, ny)
+            gx, gy = np.meshgrid(xs, ys)
+            plate = np.stack([gx.ravel(), gy.ravel()], 1)
+            ideal = shot.undistort(plate)
+            good = np.all(np.isfinite(ideal), 1)
+            if not good.any():
+                ideal, good = plate.copy(), np.ones(len(plate), bool)
+            lo, hi = ideal[good].min(0), ideal[good].max(0)
+            pad = (hi - lo) * 0.01 + 2.0
+            lo, hi = lo - pad, hi + pad
+            rect = (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+            ideal = np.where(good[:, None], ideal, plate)
+            uv = np.stack([(ideal[:, 0] - lo[0]) / (hi[0] - lo[0]),
+                           1 - (ideal[:, 1] - lo[1]) / (hi[1] - lo[1])], 1)   # GL textures start at the bottom
+            cache = (key, rect, plate, uv)
+            self._warp_cache = cache
+        _key, rect, plate, uv = cache
+        return rect, self._plate_ndc(plate), uv, nx, ny
+
+    def _wire(self, m, mvp, make, rgba, width) -> None:
+        if m.key:
+            self.r.lines_static(m.key, mvp, make, rgba, width)
+        else:
+            self.r.lines(mvp, make(), rgba, width)
+
+    def _draw_scene(self, dl) -> None:
+        r, vc, ctx = self.r, self.vc, self.ctx
+        mvp, view = vc.mvp(), vc.view_matrix()
         for ln in dl.lines[:1] if ctx.settings.show_grid else []:
             r.lines(mvp, ln.seg, ln.rgba, ln.width)
         rest = dl.lines[1:] if ctx.settings.show_grid else dl.lines
@@ -190,25 +294,33 @@ class View3DWidget(QOpenGLWidget):
                 proj_view = None
         for m in dl.meshes:
             edge_col = SELECT if m.selected else m.rgba
+            wire = (lambda m=m: m.verts[m.edges.reshape(-1)])
+            if not len(m.tris) and not len(m.edges):          # a point cloud (PLY / XYZ scan)
+                r.points_static(m.key or (m.mesh_id, len(m.verts)), mvp, lambda m=m: m.verts, edge_col,
+                                2.0 if m.selected else 1.5)
+                continue
             if m.display in ("shaded", "transparent") or proj_view is not None:
                 alpha = 0.35 if m.display == "transparent" else 1.0
-                tuv = None
-                if proj_view is not None:
-                    tuv = plate_proj.texture_coords(proj_view, m.verts)
-                r.triangles(mvp, view, m.verts, m.tris, m.rgba[:3] + (alpha,), tuv, 1,
-                            write_depth=alpha >= 1.0, blend=alpha < 1.0)
+                if proj_view is not None or not m.key:
+                    tuv = plate_proj.texture_coords(proj_view, m.verts) if proj_view is not None else None
+                    r.triangles(mvp, view, m.verts, m.tris, m.rgba[:3] + (alpha,), tuv, 1,
+                                write_depth=alpha >= 1.0, blend=alpha < 1.0)
+                else:       # the same geometry as last time: stays on the GPU
+                    r.triangles_static(m.key, mvp, view, lambda m=m: m.verts[m.tris.reshape(-1)],
+                                       m.rgba[:3] + (alpha,), write_depth=alpha >= 1.0, blend=alpha < 1.0)
                 ec = tuple(c * 0.55 for c in edge_col[:3]) + (1.0,) if not m.selected else edge_col
-                r.lines(mvp, m.verts[m.edges.reshape(-1)], ec)
+                self._wire(m, mvp, wire, ec, 1.0)
             else:
-                r.lines(mvp, m.verts[m.edges.reshape(-1)], edge_col, 1.5 if m.selected else 1.0)
+                self._wire(m, mvp, wire, edge_col, 1.5 if m.selected else 1.0)
         for ln in rest:
             r.lines(mvp, ln.seg, ln.rgba, ln.width, depth=not ln.overlay)
         if len(dl.pts):
             r.points(mvp, dl.pts, dl.pt_rgba, ctx.settings.point_size)
+        for fn in ctx.extra_draw:
+            fn(r, self)
         tool = getattr(ctx, "tool3d", None)
         if tool is not None and hasattr(tool, "draw_gl"):
             tool.draw_gl(r, self)
-        return dl
 
     # -------------------------------------------------------------- overlay
 
@@ -230,6 +342,11 @@ class View3DWidget(QOpenGLWidget):
         p.drawText(8, 16, f"{self.title()}   frame {self.ctx.frame}{extra}")
         if self.hover_text:
             p.drawText(8, self.height() - 8, self.hover_text)
+        if self._band is not None:
+            x0, y0, x1, y1 = self._band
+            p.setPen(QPen(QColor(240, 240, 235), 1, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized())
         if not self._gl_ok and self.message:
             p.setPen(QColor(110, 116, 122))
             p.drawText(self.rect(), Qt.AlignCenter, self.message)
@@ -255,18 +372,70 @@ class View3DWidget(QOpenGLWidget):
         """('point', id) | ('mesh', id, world hit) | None at a widget pixel."""
         self.sync_camera()
         dl = self._last_dl or build_scene(self.ctx, self.vc)
-        if len(dl.pts):
+        s = self.ctx.settings
+        if len(dl.pts) and s.select_tracks:
             scr, _ok = self.vc.to_screen(dl.pts)
             k = raycast.nearest_vertex_screen(scr, (sx, sy), PICK_PX)
             if k >= 0:
                 return ("point", dl.pt_ids[k])
         o, d = self.vc.ray(sx, sy)
         best = None
-        for m in dl.meshes:
-            hit = raycast.ray_triangles(o, d, m.verts[m.tris])
+        for m in (dl.meshes if s.select_geo else ()):
+            node = self.ctx.project.try_find(m.mesh_id)
+            if node is not None:      # the model's own chunks: a lidar scan is not tested whole
+                hit = heavy.ray_hit(self.ctx.mesh_data(node), self.ctx.mesh_world(node), o, d)
+            else:
+                hit = raycast.ray_triangles(o, d, m.verts[m.tris])
             if hit is not None and (best is None or hit.t < best[2].t):
                 best = ("mesh", m.mesh_id, hit)
         return best
+
+    # ------------------------------------------------------------------ keys
+
+    def _key_action(self, e):
+        """What a key does over a 3D view, or None to leave it alone."""
+        ctx, k = self.ctx, e.key()
+        mods = e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier)
+        tool = ctx.tool3d
+        if mods == Qt.ControlModifier:
+            return {Qt.Key_D: ctx.duplicate_meshes, Qt.Key_H: ctx.hide_selected}.get(k)
+        if mods == Qt.ShiftModifier and k == Qt.Key_H:
+            return ctx.show_hidden_meshes
+        if k in (Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus) and hasattr(tool, "size"):
+            return lambda: (setattr(tool, "size", min(4.0, max(0.25, tool.size * (0.85 if k == Qt.Key_Minus
+                                                                                  else 1.18)))), self.update())
+        if mods:
+            return None
+        if k == Qt.Key_Escape and getattr(tool, "drag", None) is not None and hasattr(tool, "cancel"):
+            return lambda: (setattr(self, "_drag", None), tool.cancel())
+        modes = {Qt.Key_Q: "select", Qt.Key_W: "move", Qt.Key_E: "rotate", Qt.Key_R: "scale"}
+        if k in modes:
+            return lambda: ctx.key_tool(modes[k])
+        return {Qt.Key_A: self.frame_all,       # F is Full Frame / View All (image, curves); O frames the selection
+                Qt.Key_Delete: ctx.delete_selected, Qt.Key_Backspace: ctx.delete_selected,
+                Qt.Key_4: lambda: ctx.show_meshes("wireframe"), Qt.Key_5: lambda: ctx.show_meshes("shaded"),
+                Qt.Key_6: lambda: ctx.set(project_plate=not ctx.settings.project_plate)}.get(k)
+
+    def event(self, e) -> bool:
+        # claim the key before a window shortcut with the same letter takes it
+        if e.type() == QEvent.ShortcutOverride and self._key_action(e) is not None:
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e) -> None:
+        act = self._key_action(e)
+        if act is None:
+            super().keyPressEvent(e)
+            return
+        self.sync_camera()
+        act()
+        self.update()
+
+    def enterEvent(self, e) -> None:
+        if not typing():
+            self.setFocus(Qt.MouseFocusReason)
+        super().enterEvent(e)
 
     # ----------------------------------------------------------------- input
 
@@ -285,20 +454,19 @@ class View3DWidget(QOpenGLWidget):
         b = e.button()
         self.sync_camera()
         if alt and b == Qt.LeftButton:
-            if self.vc.kind == "camera" and self.vc.shot is not None:
-                self.vc.take_pose_from(self.vc.shot)
-                self.kind_changed.emit(self.vc.kind)
-            self._drag = ("orbit", pos.x(), pos.y())
+            self._drag = ("select", pos.x(), pos.y())
+            self._band = (pos.x(), pos.y(), pos.x(), pos.y())
         elif b == Qt.MiddleButton:
             self._drag = ("pan", pos.x(), pos.y())
-        elif alt and b == Qt.RightButton:
+        elif b == Qt.RightButton:
+            self._right_moved = 0.0
             self._drag = ("dolly", pos.x(), pos.y())
         elif b == Qt.LeftButton:
             tool = getattr(self.ctx, "tool3d", None)
             if tool is not None and tool.press(self, e, pos.x(), pos.y()):
                 self._drag = ("tool", pos.x(), pos.y())
-            else:
-                self._click_select(pos.x(), pos.y(), bool(e.modifiers() & Qt.ShiftModifier))
+            elif self.vc.kind != "camera":
+                self._drag = ("orbit", pos.x(), pos.y())
         else:
             super().mousePressEvent(e)
 
@@ -309,14 +477,48 @@ class View3DWidget(QOpenGLWidget):
                 self.ctx.mesh_selection = []
                 self.ctx.select_points([])
             return
-        if hit[0] == "point":
+        browser = self.ctx.window.browser
+        if add and hit[1] in browser.selected_ids():     # Shift toggles
+            browser.select([i for i in browser.selected_ids() if i != hit[1]])
+            self.ctx.mesh_selection = [i for i in self.ctx.mesh_selection if i != hit[1]]
+            self.ctx.changed.emit()
+        elif hit[0] == "point":
             if not add:
                 self.ctx.mesh_selection = []
             self.ctx.select_points([hit[1]], add)
         else:
             if not add:
-                self.ctx.window.browser.select([])
+                browser.select([])
             self.ctx.select_meshes([hit[1]], add)
+
+    def _band_select(self, x0, y0, x1, y1, add: bool) -> None:
+        """Select the 3D points and the models inside a screen rectangle (as the
+        selection toggles allow). A model is in when one of its vertices or
+        face centres is inside the rectangle."""
+        dl = self._last_dl or build_scene(self.ctx, self.vc)
+        s = self.ctx.settings
+        lo, hi = np.minimum([x0, y0], [x1, y1]), np.maximum([x0, y0], [x1, y1])
+        ids = []
+        if len(dl.pts) and s.select_tracks:
+            scr, ok = self.vc.to_screen(dl.pts)
+            inside = np.asarray(ok) & np.all((scr >= lo) & (scr <= hi), axis=1)
+            ids = [pid for pid, k in zip(dl.pt_ids, inside) if k]
+        mids = []
+        if s.select_geo:
+            for m in dl.meshes:
+                if not len(m.verts):
+                    continue
+                probe = m.verts
+                if len(m.tris):
+                    probe = np.vstack([m.verts, m.verts[m.tris].mean(1)])
+                scr, ok = self.vc.to_screen(probe)
+                if np.any(np.asarray(ok) & np.all((scr >= lo) & (scr <= hi), axis=1)):
+                    mids.append(m.mesh_id)
+        if not add:
+            self.ctx.mesh_selection = []
+        self.ctx.select_points(ids, add)
+        if mids:
+            self.ctx.select_meshes(mids, add=True)
 
     def mouseMoveEvent(self, e) -> None:
         pos = e.position()
@@ -332,7 +534,12 @@ class View3DWidget(QOpenGLWidget):
         elif mode == "pan":
             self.vc.pan(dx, dy)
         elif mode == "dolly":
+            self._right_moved += abs(dx) + abs(dy)
             self.vc.dolly(dx / 40.0)
+        elif mode == "select":
+            self._band = (*self._band[:2], pos.x(), pos.y())
+            self.update()
+            return
         elif mode == "tool":
             self.ctx.tool3d.move(self, e, pos.x(), pos.y())
         self._drag = (mode, pos.x(), pos.y())
@@ -344,12 +551,22 @@ class View3DWidget(QOpenGLWidget):
             tool = getattr(self.ctx, "tool3d", None)
             if tool is not None:
                 tool.release(self, e, pos.x(), pos.y())
+        elif self._drag is not None and self._drag[0] == "select" and self._band is not None:
+            x0, y0 = self._band[:2]
+            pos = e.position()
+            self._band = None
+            self.sync_camera()
+            add = bool(e.modifiers() & Qt.ShiftModifier)
+            if abs(pos.x() - x0) + abs(pos.y() - y0) < CLICK_PX:
+                self._click_select(x0, y0, add)
+            else:
+                self._band_select(x0, y0, pos.x(), pos.y(), add)
         self._drag = None
         self.update()
 
     def contextMenuEvent(self, e) -> None:
-        if e.modifiers() & Qt.AltModifier:
-            return  # Alt+right drag is dolly
+        if e.modifiers() & Qt.AltModifier or self._right_moved >= CLICK_PX:
+            return  # a right drag is a dolly
         builder = getattr(self.ctx, "menu_builder", None)
         if builder is not None:
             menu = builder(self)

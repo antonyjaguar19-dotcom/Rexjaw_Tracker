@@ -25,7 +25,11 @@ LENS_MODELS = (
     "anamorphic_rescaled_deg4",
 )
 GROUP_KINDS = ("camera", "object", "mocap")
-SURVEY_KINDS = ("free", "approximate", "exact")
+SURVEY_KINDS = ("free", "approximate", "exact", "lineup")
+# "lineup" is 3DE's "Lineup Only Surveyed": the survey position is used by the
+# lineup tools only (dragging points in the Lineup view, Survey Lineup); the
+# calc leaves the point out. Lineup points are drawn in LINEUP_COLOR everywhere.
+LINEUP_COLOR = "#ff5ad2"
 ROTATION_ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
 UNITS = ("mm", "cm", "m", "in", "ft")
 CAMERA_KINDS = ("sequence", "reference")
@@ -249,6 +253,9 @@ class Lens(Node):
     dynamic: dict[str, Any] = field(default_factory=dict)
 
 
+NO_FRAME = -(2 ** 31)      # an unset frame number (rootframes)
+
+
 @dataclass
 class Camera(Node):
     KIND: ClassVar[str] = "camera"
@@ -260,7 +267,7 @@ class Camera(Node):
         AttrSpec("stereo_partner_id", "Stereo partner", "ref", group="Camera", ref_kind="camera"),
         AttrSpec("interocular", "Interocular", "float", group="Stereo", minimum=-1e6, maximum=1e6, decimals=4),
         AttrSpec("convergence", "Convergence", "float", "deg", "Stereo", minimum=-90, maximum=90, decimals=4),
-        AttrSpec("footage", "Footage", "str", group="Footage"),
+        AttrSpec("footage", "Live action footage", "str", group="Footage"),
         AttrSpec("input_colorspace", "Colour space", "colorspace", group="Footage"),
         AttrSpec("width", "Plate width", "int", "px", "Footage", minimum=0, maximum=100000),
         AttrSpec("height", "Plate height", "int", "px", "Footage", minimum=0, maximum=100000),
@@ -283,6 +290,9 @@ class Camera(Node):
         AttrSpec("ic_sharpen", "Sharpen", "float", "", "Image controls", minimum=0.0, maximum=5, hidden=True),
         AttrSpec("ic_channel", "Channel", "enum", group="Image controls", choices=CHANNELS, hidden=True),
         AttrSpec("ic_invert", "Invert", "bool", group="Image controls", hidden=True),
+        # 3DE's rootframes: the two frames the calc starts from (Special Frames menu)
+        AttrSpec("rootframe_a", "Rootframe A", "int", group="Calc", hidden=True),
+        AttrSpec("rootframe_b", "Rootframe B", "int", group="Calc", hidden=True),
     )
 
     kind: str = "sequence"
@@ -312,6 +322,11 @@ class Camera(Node):
     ic_sharpen: float = 0.0
     ic_channel: str = "rgb"
     ic_invert: bool = False
+    rootframe_a: int = NO_FRAME       # NO_FRAME: the calc picks its start frames itself
+    rootframe_b: int = NO_FRAME
+    # channel -> {"type": "off"|"smooth"|"fourier"|"median", "value": 0..100}; see solve/postfilter.py
+    postfilter: dict = field(default_factory=dict)
+    locked_frames: dict = field(default_factory=dict)  # channel -> [[first, last], ...] (curves/frame_locks.py)
 
 
 @dataclass
@@ -362,11 +377,13 @@ class Point(Node):
     ATTRS: ClassVar[tuple[AttrSpec, ...]] = (
         _NAME,
         AttrSpec("color", "Colour", "color", group="Display"),
-        AttrSpec("weight", "Weight", "float", group="Solve", minimum=0.0, maximum=100.0),
+        # the weight on cameras without their own settings (Point.weighting); edited per camera
+        AttrSpec("weight", "Weight", "float", group="Solve", minimum=0.0, maximum=100.0, hidden=True),
         AttrSpec("passive", "Passive", "bool", group="Solve"),
         AttrSpec("survey", "Survey", "enum", group="Survey", choices=SURVEY_KINDS),
         AttrSpec("survey_pos", "Survey position", "vec3", group="Survey", decimals=4),
         AttrSpec("survey_weight", "Survey weight", "float", group="Survey", minimum=0.0, maximum=1e6),
+        AttrSpec("survey_source", "Survey from", "str", group="Survey", readonly=True),
         AttrSpec("pos", "Solved position", "vec3", group="Result", decimals=4, readonly=True),
         AttrSpec("solved", "Solved", "bool", group="Result", readonly=True),
         AttrSpec("error_px", "Average error", "float", "px", "Result", decimals=3, readonly=True),
@@ -378,11 +395,19 @@ class Point(Node):
     survey: str = "free"
     survey_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
     survey_weight: float = 1.0
+    survey_source: str = ""        # where the survey position came from ("projected on <model>", ...)
     pos: tuple[float, float, float] = (0.0, 0.0, 0.0)   # in its group's space
     solved: bool = False
     error_px: float = 0.0
     tracks: dict[str, Track2D] = field(default_factory=dict)  # camera id -> track
     errors: dict[str, Curve] = field(default_factory=dict)    # camera id -> per-frame px error
+    weighting: dict = field(default_factory=dict)  # camera id -> weight settings (track/weights.py)
+
+
+def point_color(pt) -> str:
+    """Display colour of a point: lineup points (survey "lineup", e.g. extracted
+    from a model) always show in LINEUP_COLOR, the others in their own colour."""
+    return LINEUP_COLOR if getattr(pt, "survey", "") == "lineup" else getattr(pt, "color", "#ffffff")
 
 
 @dataclass
@@ -407,6 +432,8 @@ class PointGroup(Node):
     pivot_parent_id: str = ""
     solve_channels: str = "tx ty tz rx ry rz"
     points: list[Point] = field(default_factory=list)
+    postfilter: dict = field(default_factory=dict)   # as Camera.postfilter (object groups)
+    locked_frames: dict = field(default_factory=dict)  # as Camera.locked_frames
 
 
 CONSTRAINT_KINDS = (
@@ -509,8 +536,20 @@ class Project(Node):
         yield from self.meshes
 
     def find(self, node_id: str) -> Node:
+        # Points are remembered by place. The place is checked on every use, so
+        # an edit of the lists can only cost time, never give a wrong node.
+        where = self.__dict__.get("_where")
+        if where is not None:
+            gi, pi = where.get(node_id, (-1, -1))
+            if 0 <= gi < len(self.groups):
+                pts = self.groups[gi].points
+                if pi < len(pts) and pts[pi].id == node_id:
+                    return pts[pi]
         for n in self.iter_nodes():
             if n.id == node_id:
+                if n.KIND == "point":
+                    self.__dict__["_where"] = {p.id: (i, j) for i, g in enumerate(self.groups)
+                                               for j, p in enumerate(g.points)}
                 return n
         raise KeyError(f"no node with id {node_id!r}")
 
@@ -590,17 +629,24 @@ class Project(Node):
         """JSON-ready dict. Track, error and curve arrays are left out; project_io stores them."""
         nd = self._node_dict
 
+        def _extras(n) -> dict[str, Any]:
+            return {k: copy.deepcopy(getattr(n, k)) for k in ("postfilter", "locked_frames") if getattr(n, k)}
+
         def point_dict(p: Point) -> dict[str, Any]:
-            return nd(p) | {"tracks": sorted(p.tracks), "errors": sorted(p.errors)}
+            d = nd(p) | {"tracks": sorted(p.tracks), "errors": sorted(p.errors)}
+            if p.weighting:
+                d["weighting"] = copy.deepcopy(p.weighting)
+            return d
 
         def group_dict(g: PointGroup) -> dict[str, Any]:
-            return nd(g) | {"points": [point_dict(p) for p in g.points]}
+            d = nd(g) | {"points": [point_dict(p) for p in g.points]}
+            return d | _extras(g)
 
         d = nd(self)
         d["schema"] = SCHEMA_VERSION
         d["lenses"] = [nd(l) | {"distortion": dict(l.distortion), "dynamic": copy.deepcopy(l.dynamic)}
                        for l in self.lenses]
-        d["cameras"] = [nd(c) for c in self.cameras]
+        d["cameras"] = [nd(c) | _extras(c) for c in self.cameras]
         d["groups"] = [group_dict(g) for g in self.groups]
         d["constraints"] = [nd(c) | {"point_ids": list(c.point_ids), "extra": dict(c.extra)}
                             for c in self.constraints]
@@ -628,13 +674,18 @@ class Project(Node):
         for d in data.get("cameras", []):
             cam = Camera()
             ld_(cam, d)
+            cam.postfilter = copy.deepcopy(dict(d.get("postfilter", {})))
+            cam.locked_frames = copy.deepcopy(dict(d.get("locked_frames", {})))
             proj.cameras.append(cam)
         for gd in data.get("groups", []):
             g = PointGroup()
             ld_(g, gd)
+            g.postfilter = copy.deepcopy(dict(gd.get("postfilter", {})))
+            g.locked_frames = copy.deepcopy(dict(gd.get("locked_frames", {})))
             for pd in gd.get("points", []):
                 p = Point()
                 ld_(p, pd)
+                p.weighting = copy.deepcopy(dict(pd.get("weighting", {})))
                 g.points.append(p)
             proj.groups.append(g)
         for d in data.get("constraints", []):

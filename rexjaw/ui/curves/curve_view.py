@@ -2,7 +2,10 @@
 
 Mouse
   wheel                 zoom about the cursor (Ctrl: frames only, Shift: values only)
-  middle drag / Alt+left drag   pan;  Alt+right drag   zoom
+  middle drag           pan;  right drag   zoom
+  Ctrl+middle           set the current frame
+  Alt+left drag         box-select keys; in the deviation view it selects the
+                        points whose curves run through the box (Shift: add)
   click a key           select it (Shift: add / remove)
   drag on empty space   box-select keys (Shift: add)
   drag selected keys    move them (Move tool) or scale them about the selection
@@ -10,7 +13,7 @@ Mouse
   drag a tangent handle set that slope (a broken key changes only that side)
   Ctrl+click            insert a key on the nearest editable curve at the cursor
   click / drag in the frame ruler (top strip)   set the current frame
-  right click           context menu (supplied by the graph editor)
+  right click (no drag) context menu (supplied by the graph editor)
 
 A drag is drawn from a private copy and written once on release, so one drag
 is one undo step. Locked and read-only channels are drawn dashed and their
@@ -22,7 +25,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from rexjaw.core.curves import keys as K
@@ -55,6 +58,7 @@ class CurveView(QWidget):
     selection_changed = Signal()
     edited = Signal(object)          # CommitResult of a drag or click edit
     context_menu_requested = Signal(object)  # global QPoint
+    points_picked = Signal(list, bool)       # point ids, add (Alt+left in the deviation view)
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
@@ -257,13 +261,14 @@ class CurveView(QWidget):
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(theme.BASE))
+        theme.paint_well(p, self.rect())
         p.setRenderHint(QPainter.Antialiasing, True)
         self._update_transforms()
         self._draw_grid(p)
         if self.mode == "deviation":
             self._draw_deviation(p)
         else:
+            self._draw_frame_locks(p)
             for r in self._visible_refs():
                 self._draw_channel(p, r)
             self._draw_handles(p)
@@ -271,7 +276,7 @@ class CurveView(QWidget):
         self._draw_legend(p)
         if self._drag and self._drag.get("kind") == "box":
             p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.DashLine))
-            p.setBrush(QColor(232, 163, 61, 30))
+            p.setBrush(QColor(235, 235, 228, 30))
             p.drawRect(QRectF(self._drag["start"], self._drag["pos"]).normalized())
         if not self._visible_refs():
             p.setPen(QColor(theme.MUTED))
@@ -312,6 +317,34 @@ class CurveView(QWidget):
                 p.setPen(label)
                 p.drawText(QPointF(r.width() - 70, py - 2), f"{y:.6g}")
             y += step
+
+    def _draw_frame_locks(self, p: QPainter) -> None:
+        """Locked frame ranges of the shown camera / object channels: a hatched
+        band in the channel's colour (core/curves/frame_locks.py)."""
+        from rexjaw.core.curves.frame_locks import ranges
+
+        r = self._plot_rect()
+        refs = self._visible_refs()
+        for i, ref in enumerate(refs):
+            node = self.session.project.try_find(ref.node_id)
+            rs = ranges(node, ref.channel) if node is not None else []
+            if not rs:
+                continue
+            col = QColor(channel_color(ref.channel))
+            col.setAlpha(40)
+            if self.mode == "stacked":
+                top, bot = float(self.sy(len(refs) - i - 0.5)), float(self.sy(len(refs) - 1 - i - 0.5))
+            else:
+                top, bot = r.top(), r.bottom()
+            for a, b in rs:
+                x0, x1 = float(self.sx(a - 0.5)), float(self.sx(b + 0.5))
+                band = QRectF(QPointF(x0, min(top, bot)), QPointF(x1, max(top, bot)))
+                p.fillRect(band, QBrush(col, Qt.BDiagPattern))
+                edge = QColor(col)
+                edge.setAlpha(140)
+                p.setPen(QPen(edge, 1, Qt.DashLine))
+                p.drawLine(QPointF(x0, band.top()), QPointF(x0, band.bottom()))
+                p.drawLine(QPointF(x1, band.top()), QPointF(x1, band.bottom()))
 
     def _draw_ruler(self, p: QPainter) -> None:
         w = self.width()
@@ -471,15 +504,37 @@ class CurveView(QWidget):
             p.setBrush(QColor("#ff3b30"))
             for f, v in zip(d.frames[over], d.values[over]):
                 p.drawEllipse(QPointF(float(self.sx(f)), float(self.sy(v))), 3, 3)
+        mean = self.deviation_average()
+        if mean is not None:
+            f, v = mean
+            p.setPen(QPen(QColor(theme.GOOD), 2.4))
+            pts = [QPointF(float(self.sx(a)), float(self.sy(b))) for a, b in zip(f, v)]
+            for a, b in zip(pts, pts[1:]):
+                p.drawLine(a, b)
+            text = f"Average deviation {float(np.mean(v)):.3f} px  ({len(self._visible_refs())} curves)"
+            p.setFont(QFont(self.font().family(), 9, QFont.Bold))
+            p.drawText(QPointF(rect.width() - p.fontMetrics().horizontalAdvance(text) - 10, rect.top() + 16), text)
         w = max(1.0, rect.width() / (self.x1 - self.x0))
         for f in over_frames:
             x = float(self.sx(f))
             p.fillRect(QRectF(x - w / 2, rect.bottom() - 6, w, 6), QColor(255, 59, 48, 200))
         self.over_threshold = over_frames
 
+    def deviation_average(self):
+        """(frames, mean deviation) over the curves shown, or None."""
+        tot: dict[int, list[float]] = {}
+        for r in self._visible_refs():
+            d = self.data[r]
+            for f, v in zip(d.frames, d.values):
+                tot.setdefault(int(f), []).append(float(v))
+        if not tot:
+            return None
+        frames = sorted(tot)
+        return np.array(frames), np.array([sum(tot[f]) / len(tot[f]) for f in frames])
+
     def _draw_legend(self, p: QPainter) -> None:
         refs = self._visible_refs()
-        if not refs:
+        if not refs or (self.mode == "deviation" and len(refs) > 6):
             return
         proj = self.session.project
         p.setFont(QFont(self.font().family(), 8))
@@ -569,14 +624,19 @@ class CurveView(QWidget):
         alt = bool(e.modifiers() & Qt.AltModifier)
         shift = bool(e.modifiers() & Qt.ShiftModifier)
         ctrl = bool(e.modifiers() & Qt.ControlModifier)
-        if b == Qt.MiddleButton or (alt and b == Qt.LeftButton):
-            self._drag = {"kind": "pan", "last": pos}
-            return
-        if alt and b == Qt.RightButton:
-            self._drag = {"kind": "zoom", "last": pos, "anchor": (self.fx(pos.x()), self.fy(pos.y()))}
+        if b == Qt.MiddleButton:
+            if ctrl:
+                self._drag = {"kind": "scrub"}
+                self.frame_requested.emit(int(round(self.fx(pos.x()))))
+            else:
+                self._drag = {"kind": "pan", "last": pos}
             return
         if b == Qt.RightButton:
-            self.context_menu_requested.emit(e.globalPosition().toPoint())
+            self._drag = {"kind": "zoom", "start": pos, "last": pos, "alt": alt,
+                          "anchor": (self.fx(pos.x()), self.fy(pos.y()))}
+            return
+        if alt and b == Qt.LeftButton:
+            self._drag = {"kind": "box", "start": pos, "pos": pos, "add": shift}
             return
         if b != Qt.LeftButton:
             return
@@ -649,7 +709,12 @@ class CurveView(QWidget):
         self._drag = None
         if not d:
             return
-        if d["kind"] == "box":
+        if d["kind"] == "zoom":
+            if (e.position() - d["start"]).manhattanLength() < HIT_PX and not d["alt"]:
+                self.context_menu_requested.emit(e.globalPosition().toPoint())
+        elif d["kind"] == "box" and self.mode == "deviation":
+            self._pick_points(QRectF(d["start"], d["pos"]).normalized(), d["add"])
+        elif d["kind"] == "box":
             self._box_select(QRectF(d["start"], d["pos"]).normalized(), d["add"])
         elif d["kind"] in ("keys", "handle") and self.override:
             label = {"keys": "Scale keys" if self.tool == "scale" else "Move keys", "handle": "Edit tangent"}
@@ -732,6 +797,25 @@ class CurveView(QWidget):
             if m.any():
                 self.selected.setdefault(r, set()).update(int(f) for f in d.frames[m])
         self.selection_changed.emit()
+
+    def _pick_points(self, rect: QRectF, add: bool) -> None:
+        """Points whose deviation curve passes through the box (a click picks the nearest one)."""
+        if max(rect.width(), rect.height()) < HIT_PX:
+            rect = rect.adjusted(-HIT_PX, -HIT_PX, HIT_PX, HIT_PX)
+        ids = []
+        for r in self._visible_refs():
+            d = self.shown(r)
+            if d is None or not len(d):
+                continue
+            xs, ys = self.sx(d.frames), self.sy(self.to_disp(r, d.values))
+            # look between the frames too, so a steep or stretched curve is not missed
+            fine = np.linspace(rect.left(), rect.right(), 16)
+            fine = fine[(fine >= xs[0]) & (fine <= xs[-1])]
+            yf = np.interp(fine, xs, ys)
+            m = (xs >= rect.left()) & (xs <= rect.right()) & (ys >= rect.top()) & (ys <= rect.bottom())
+            if m.any() or ((yf >= rect.top()) & (yf <= rect.bottom())).any():
+                ids.append(r.node_id)
+        self.points_picked.emit(list(dict.fromkeys(ids)), add)
 
     def insert_at(self, r: ChannelRef, frame: int, value: float | None) -> None:
         from rexjaw.core.curves.channels import empty_data, static_value

@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-_COLORS = {logging.WARNING: "#e8a33d", logging.ERROR: "#e5534b", logging.CRITICAL: "#e5534b"}
+_COLORS = {logging.WARNING: "#f0cf4a", logging.ERROR: "#e0604e", logging.CRITICAL: "#e0604e"}
 
 
 class _Bridge(QObject):

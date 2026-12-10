@@ -109,10 +109,36 @@ def solve(project, options: SolveOptions | None = None, progress=None, cancel=No
     out = run(project, opts, progress, cancel)
     report, cmds = _results(project, out)
     report.messages[:0] = notes
+    cmds += _postfilter(project, opts, report, cmds)
     report.seconds = time.perf_counter() - t0
     if progress is not None:
         progress(1.0, report.summary())
     return SolveResult(report, cmds)
+
+
+def _postfilter(project, opts, report, cmds) -> list[Command]:
+    """Post filter commands for a solve's result (solve/postfilter.py), with the
+    deviation before and after filtering in report.extra["postfilter"]."""
+    from rexjaw.core.solve import postfilter as PF
+
+    solved = {(c.node_id, c.channel) for c in cmds if isinstance(c, SetCurve) and c.curve is not None}
+    if not PF.needed(project, solved):
+        return []
+    trial = copy.deepcopy(project)
+    for c in copy.deepcopy(cmds):
+        c.do(trial)
+    pf, done = PF.after_solve_cmds(trial, solved)
+    if not pf:
+        return []
+    if done:
+        raw_px = evaluate_error(trial, opts)
+        for c in copy.deepcopy(pf):
+            c.do(trial)
+        filt_px = evaluate_error(trial, opts)
+        report.extra["postfilter"] = {"raw_px": raw_px, "filtered_px": filt_px, "channels": done}
+        report.messages.append(f"post filter: {'; '.join(done)} - deviation {raw_px:.3f} px raw, "
+                               f"{filt_px:.3f} px filtered")
+    return pf
 
 
 def evaluate_error(project, options: SolveOptions | None = None) -> float:
@@ -176,10 +202,17 @@ def convert_pivot(project, group_id: str, new_pos, new_rot) -> list[Command]:
 # -------------------------------------------------------------- results
 
 def _merge_curve(node, channel, frames, values):
-    """New curve with keys at ``frames``, keeping existing keys elsewhere."""
+    """New curve with keys at ``frames``, keeping existing keys elsewhere.
+    Frames in a locked range of the channel keep the curve's current values."""
+    from rexjaw.core.curves.frame_locks import mask as locked_mask
+
     old = node.curves.get(channel)
     frames = np.asarray(frames, np.int64)
-    values = np.asarray(values, np.float64)
+    values = np.asarray(values, np.float64).copy()
+    if old is not None and len(old):
+        lk = locked_mask(node, channel, frames)
+        if lk.any():
+            values[lk] = old.evaluate(frames[lk].astype(np.float64))
     if old is not None and len(old):
         keep = ~np.isin(old.frames, frames)
         frames = np.r_[old.frames[keep], frames]
@@ -197,7 +230,7 @@ def _unwrap(v):
 def _results(project, out):
     b, st = out.b, out.st
     p = b.problem
-    rep = SolveReport(messages=list(b.messages), warnings=list(getattr(out, "warnings", [])))
+    rep = SolveReport(messages=list(b.messages), warnings=list(getattr(out, "warnings", [])) + list(b.warnings))
     if b.unknown_size:
         rep.messages.append("plate size unknown, assumed 1920x1080: " + ", ".join(b.unknown_size))
     cmds: list[Command] = []

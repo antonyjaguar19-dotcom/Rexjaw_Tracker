@@ -133,8 +133,12 @@ def test_every_menu_entry(env):
     assert entries
     failures = []
     for path, act in entries:
-        if id(act) in reg:
-            continue
+        try:
+            name = act.objectName()
+        except RuntimeError:            # a dynamic entry, rebuilt since: found again below
+            name = ""
+        if id(act) in reg or name in win.reg.actions:
+            continue            # a registered action, or an entry with 3DE's wording for one: swept as actions
         env.reset()
         # re-find the entry (dynamic menus are rebuilt when shown)
         fresh = dict(H.walk_menus(win.menuBar())).get(path)
@@ -143,7 +147,9 @@ def test_every_menu_entry(env):
             continue
         checkable, was = fresh.isCheckable(), fresh.isChecked()
         c = env.driver.run("menu", path, fresh.trigger)
-        if checkable and shiboken6.isValid(fresh):
+        grp = fresh.actionGroup() if checkable and shiboken6.isValid(fresh) else None
+        radio_on = grp is not None and grp.isExclusive() and was     # picking the picked choice again
+        if checkable and shiboken6.isValid(fresh) and not radio_on:
             if fresh.isChecked() == was:
                 c.status, c.detail = "fail", (c.detail + "\ncheckable entry did not toggle").strip()
             env.driver.run("menu", path + " (toggle back)", fresh.trigger)
@@ -175,11 +181,13 @@ def test_actions_are_reachable(env):
 def test_no_duplicate_hotkeys(env):
     reg = env.win.reg
     clashes = reg.hotkeys.conflicts(list(reg.actions))
+    from rexjaw.core.config import hotkey_scope
+
     by_window = {}
     for aid, a in reg.actions.items():
         k = a.shortcut().toString()
-        if k:
-            by_window.setdefault(k.lower(), []).append(aid)
+        if k:      # the same keys may be used once per place (the mouse picks)
+            by_window.setdefault((k.lower(), hotkey_scope(aid)), []).append(aid)
     real = {k: v for k, v in by_window.items() if len(v) > 1}
     assert not clashes and not real, f"duplicate hotkeys: {clashes or real}"
 
@@ -193,6 +201,11 @@ def test_hotkeys_reach_their_action(env):
     env.reset()
     win = env.win
     acts = _shortcut_targets(env)
+    # keys shared by actions of different places reach one dispatcher shortcut,
+    # which picks the action of the place under the mouse (rexjaw.ui.actions)
+    shared = {a for ids in win.reg.shared.values() for a in ids}
+    acts = {k: v for k, v in acts.items() if k not in shared}
+    acts.update({f"dispatch:{k}": sc for k, sc in win.reg.dispatchers.items()})
     spy = H.ShortcutSpy(acts)
     bad = []
     try:
@@ -206,13 +219,14 @@ def test_hotkeys_reach_their_action(env):
             spy.reset()
             target.setFocus()
             H.settle()
-            H.send_shortcut(target, a.shortcut())
+            seq = a.key() if aid.startswith("dispatch:") else a.shortcut()
+            H.send_shortcut(target, seq)
             H.settle()
             if spy.ambiguous[aid]:
-                bad.append(f"{aid} ({a.shortcut().toString()}): ambiguous")
+                bad.append(f"{aid} ({seq.toString()}): ambiguous")
             elif spy.hits[aid] != 1:
                 others = [k for k, v in spy.hits.items() if v]
-                bad.append(f"{aid} ({a.shortcut().toString()}): fired {spy.hits[aid]}x, went to {others}")
+                bad.append(f"{aid} ({seq.toString()}): fired {spy.hits[aid]}x, went to {others}")
     finally:
         spy.remove()
     for b in bad:
@@ -352,9 +366,9 @@ def test_layouts_switch(env):
         c = env.driver.run("layout", n, lambda n=n: win.apply_layout(n))
         assert c.status != "fail", c.detail
         assert win.layout_combo.currentText() == n
-    # Lineup hides the browser; Solving shows the log
+    # the browser stays in every environment; only Solving shows the log
     win.apply_layout("Lineup")
-    assert win.dock_browser.isHidden()
+    assert not win.dock_browser.isHidden() and win.dock_log.isHidden()
     win.apply_layout("Solving")
     assert not win.dock_log.isHidden()
 
@@ -394,7 +408,7 @@ def test_viewport_navigation(env):
     assert xf.cx == pytest.approx(cx0 - 40 / xf.sx, rel=1e-4), "middle-drag pan is wrong"
     cx1 = xf.cx
     H.drag(vp, Qt.LeftButton, QPoint(100, 100), QPoint(60, 100), Qt.AltModifier)
-    assert xf.cx == pytest.approx(cx1 + 40 / xf.sx, rel=1e-4), "Alt+left pan is wrong"
+    assert xf.cx == cx1, "Alt+left selects points; it must not pan"
     z1 = xf.zoom
     H.drag(vp, Qt.RightButton, QPoint(100, 100), QPoint(150, 100), Qt.AltModifier)
     assert xf.zoom > z1, "Alt+right drag did not zoom in"
@@ -642,7 +656,7 @@ def test_window_fits_1080p(env):
     """The main window must fit a 1920x1080 screen with every built-in layout."""
     win = env.win
     worst = (0, 0)
-    for n in ("Tracking", "Solving", "Lineup"):
+    for n in ("Overview", "Tracking", "Lens", "Solving", "Curves", "Orientation", "Lineup"):
         win.apply_layout(n)
         H.settle(20)
         m = win.minimumSizeHint()
@@ -666,9 +680,7 @@ def test_frame_box_shows_clamped_frame(env):
 def test_in_out_survives_edits(env):
     env.reset()
     win = env.win
-    bar = win.playback_bar
-    bar.in_box.setValue(1003)
-    bar.out_box.setValue(1008)
+    win.playback.set_range(1003, 1008)       # Playback > Adjust Playback Range (3DE deck has no in / out boxes)
     win.session.set_attr(win.session.project.lenses[0].id, "focal_mm", 40.0)
     H.settle()
     assert (win.playback.first, win.playback.last) == (1003, 1008)

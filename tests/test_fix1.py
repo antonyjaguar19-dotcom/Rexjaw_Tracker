@@ -191,13 +191,16 @@ def test_M12_no_default_hotkey_is_alt_plus_a_menu_mnemonic(qapp):
         for aid, key in moved.items():
             assert DEFAULT_HOTKEYS[aid] == key
             assert win.reg[aid].shortcut() == QKeySequence(key)
-        used: dict[str, str] = {}
+        from rexjaw.core.config import hotkey_scope
+
+        used: dict[tuple, str] = {}
         for aid, key in DEFAULT_HOTKEYS.items():
             if not key:
                 continue
             norm = QKeySequence(key).toString()
-            assert norm not in used, f"{aid} and {used[norm]} share {key}"
-            used[norm] = aid
+            place = (norm, hotkey_scope(aid))     # the same keys may be used once per place
+            assert place not in used, f"{aid} and {used[place]} share {key}"
+            used[place] = aid
             m = re.fullmatch(r"Alt\+(\w)", norm)
             assert not (m and m.group(1).upper() in mnemonics), f"{aid}: {key} is a menu mnemonic"
     finally:

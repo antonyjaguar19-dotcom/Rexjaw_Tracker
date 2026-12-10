@@ -26,7 +26,8 @@ log = logging.getLogger("rexjaw.view3d")
 
 UNIT_CM = {"mm": 0.1, "cm": 1.0, "m": 100.0, "in": 2.54, "ft": 30.48}
 FILE_UNITS = ("cm", "mm", "m", "in", "ft")
-_FILTER = "Geometry (*.obj *.abc *.fbx);;OBJ (*.obj);;Alembic (*.abc);;FBX (*.fbx)"
+_FILTER = ("Geometry and scans (*.obj *.abc *.fbx *.ply *.xyz *.pts);;OBJ (*.obj);;Alembic (*.abc);;FBX (*.fbx);;"
+           "PLY scan (*.ply);;XYZ / PTS point cloud (*.xyz *.pts)")
 
 
 class GeometryPanel(QWidget):
@@ -51,6 +52,7 @@ class GeometryPanel(QWidget):
         rm = QPushButton("Remove")
         rm.clicked.connect(self.remove_selected)
         row.addWidget(self.add_btn)
+        self.add_btn.hide()     # the panel's own Add menu (rexjaw.ui.pane_menus) has the same entries
         row.addWidget(rm)
         row.addStretch(1)
         lay.addLayout(row)
@@ -119,7 +121,7 @@ class GeometryPanel(QWidget):
         disp.activated.connect(lambda _i: s.set_attr(m.id, "display", disp.currentText()))
         self.form.addRow("Display", disp)
         col = QPushButton(m.color)
-        col.setStyleSheet(f"color: {m.color};")
+        col.setStyleSheet(f"background: {m.color}; color: #0e0f0e;")
 
         def pick_color():
             c = QColorDialog.getColor(QColor(m.color), self, "Mesh colour")
@@ -160,6 +162,8 @@ class GeometryPanel(QWidget):
             b = QDoubleSpinBox()
             b.setRange(-1e9, 1e9)
             b.setDecimals(dec)
+            b.setButtonSymbols(QDoubleSpinBox.NoButtons)
+            b.setMinimumWidth(56)      # three fit the panel
             b.setValue(float(getattr(m, attr)[i]))
             b.setKeyboardTracking(False)
             boxes.append(b)
@@ -198,8 +202,12 @@ class Geometry:
                 d = float(np.median((xyz - v.center) @ fwd))
                 if d > 0:
                     attrs["translate"] = tuple(float(x) for x in v.center + fwd * d)
+                    s = float(f"{d * 0.15 / 100.0:.2g}")       # primitives are 100 units: about 1/7 of the depth
+                    attrs["scale"] = (s, s, s)
         m = self.ctx.session.add_mesh(f"primitive:{kind}", display="wireframe", **attrs)
         self.ctx.select_meshes([m.id])
+        if self.ctx.tool3d is None:
+            self.ctx.set_mesh_tool("move")      # ready to be placed
 
     def import_file(self, path: str | None = None, unit: str | None = None):
         if not path:
@@ -207,14 +215,28 @@ class Geometry:
             if not path:
                 return None
         if Path(path).suffix.lower() not in FILE_TYPES:
-            QMessageBox.warning(self.w, "Import geometry", "Choose an OBJ, Alembic or FBX file.")
+            QMessageBox.warning(self.w, "Import geometry", "Choose an OBJ, Alembic, FBX, PLY, XYZ or PTS file.")
             return None
+        from PySide6.QtWidgets import QApplication
+
+        self.w.statusBar().showMessage(f"Reading {Path(path).name}...")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
         try:
             md = load_file(path)
         except Exception as exc:
+            QApplication.restoreOverrideCursor()
             QMessageBox.warning(self.w, "Import geometry", f"Could not read {Path(path).name}:\n{exc}")
             log.error("Geometry import failed: %s", exc)
             return None
+        QApplication.restoreOverrideCursor()
+        from rexjaw.core.geometry import heavy
+
+        if heavy.is_heavy(md):
+            heavy.warm_in_background(md)
+            self.w.statusBar().showMessage(
+                f"{Path(path).name}: {len(md.vertices):,} vertices, {len(md.tris):,} triangles. Drawn lighter over "
+                f"the plate (Preferences > System > Heavy Model Display); picking uses the whole scan.", 10000)
         if unit is None:
             default = "cm" if Path(path).suffix.lower() == ".fbx" else self.ctx.project.units
             unit, ok = QInputDialog.getItem(self.w, "Import geometry", "File units:", list(FILE_UNITS),
@@ -282,7 +304,7 @@ def install(window):
         panel.add_menu.addAction(a)
     m.addSeparator()
     panel.add_menu.addSeparator()
-    imp = reg.add("view3d.import_geometry", "Geometry (OBJ, Alembic, FBX)...", geo.import_file)
+    imp = reg.add("view3d.import_geometry", "Geometry (OBJ, Alembic, FBX, PLY, Points)...", geo.import_file)
     window.import_menu.addAction(imp)
     panel.add_menu.addAction(imp)
     fp = reg.add("view3d.mesh_from_points", "Mesh from selected points", geo.from_points,

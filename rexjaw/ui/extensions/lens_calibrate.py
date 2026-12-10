@@ -101,6 +101,7 @@ class LensCalibration(QWidget):
         self.grid_result = None
         self.line_rms: list[float] = []
         self._param_key = None
+        self.show_matrix = True       # Distortion Grid window: View > Show Matrix
 
         lay = QVBoxLayout(self)
         self.target = QLabel()
@@ -426,7 +427,7 @@ class LensCalibration(QWidget):
             if self.tool.hover is not None:
                 path.lineTo(QPointF(*xf.image_to_widget(*self.tool.hover)))
             p.drawPath(path)
-        det = self.detections.get(frame)
+        det = self.detections.get(frame) if self.show_matrix else None
         if det is not None:
             p.setPen(QPen(QColor(80, 220, 120), 1))
             for q in to_w(det.corners):

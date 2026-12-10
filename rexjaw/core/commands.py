@@ -92,9 +92,17 @@ class SetAttr(Command):
             _check_no_cycle(project, node.id, new)
         self.old = copy.deepcopy(getattr(node, self.attr))
         setattr(node, self.attr, new)
+        # a survey position typed in no longer comes from where it came from
+        self.old_source = None
+        if self.attr == "survey_pos" and hasattr(node, "survey_source") and new != self.old:
+            self.old_source = node.survey_source
+            node.survey_source = ""
 
     def undo(self, project: Project) -> None:
-        setattr(project.find(self.node_id), self.attr, self.old)
+        node = project.find(self.node_id)
+        setattr(node, self.attr, self.old)
+        if getattr(self, "old_source", None) is not None:
+            node.survey_source = self.old_source
 
 
 class SetCurve(Command):

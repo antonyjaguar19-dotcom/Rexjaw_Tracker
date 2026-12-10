@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenuBar, QSplitter, QVBoxLayout, QWidget
 
 from rexjaw.ui.viewport import Viewport2D
 
@@ -24,6 +24,8 @@ LAYOUT_LABELS = {"single": "One view", "side": "Two side by side", "stacked": "T
 PANE_TYPES = ("2d", "perspective", "top", "front", "side", "camera")
 PANE_LABELS = {"2d": "2D plate", "perspective": "3D", "top": "Top", "front": "Front", "side": "Side",
                "camera": "Through camera"}
+PANE_TITLES = {"perspective": "3D Orientation", "top": "Top View", "front": "Front View", "side": "Side View",
+               "camera": "Through Camera"}
 DEFAULT_TYPES = ["2d", "perspective", "top", "camera"]
 
 
@@ -63,10 +65,16 @@ class Mirror2D(Viewport2D):
 
 
 class Pane(QWidget):
+    """One view of the central area, with a 3DE header: the view's name, its
+    menus ("Edit  View  Tracking ..."), and up / down marks that switch the view
+    type (3DE's pane arrows)."""
+
     focused = Signal(object)
 
     def __init__(self, area: "ViewArea", index: int):
         super().__init__()
+        from rexjaw.ui.dock_title import HEIGHT, HeadButton
+
         self.area = area
         self.index = index
         self.kind = "2d"
@@ -76,21 +84,56 @@ class Pane(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.header = QWidget()
+        self.header.setObjectName("paneHeader")
+        self.header.setAttribute(Qt.WA_StyledBackground, True)
+        self.header.setFixedHeight(HEIGHT)
         hl = QHBoxLayout(self.header)
-        hl.setContentsMargins(4, 1, 4, 1)
-        self.combo = QComboBox()
-        self.combo.setFrame(False)
+        hl.setContentsMargins(6, 0, 2, 0)
+        hl.setSpacing(0)
+        from rexjaw.ui.dock_title import TitleLabel
+
+        self.title = TitleLabel("")
+        self.title.setObjectName("paneTitle")
+        self.title.pressed.connect(self._open_title_menu)
+        self.menus = QMenuBar()
+        self.menus.setObjectName("paneMenu")
+        self.menus.setNativeMenuBar(False)
+        self.menus.setMinimumWidth(40)         # a narrow view folds its menus into ">>"
+        self.title.setMinimumWidth(30)
+        self._menus_kind = None
+        self.combo = QComboBox()                # the view types, for scripts and the context menu
         for k in PANE_TYPES:
             self.combo.addItem(PANE_LABELS[k], k)
-        self.combo.activated.connect(lambda _i: self.area.set_pane_type(self.index, self.combo.currentData()))
+        self.combo.hide()
         self.mark = QLabel()
-        hl.addWidget(self.combo)
-        hl.addStretch(1)
+        self.b_up = HeadButton("up", "Previous view type")
+        self.b_down = HeadButton("down", "Next view type")
+        self.b_up.clicked.connect(lambda: self._cycle(-1))
+        self.b_down.clicked.connect(lambda: self._cycle(1))
+        hl.addWidget(self.title)
+        hl.addSpacing(10)
+        hl.addWidget(self.menus, 1)
         hl.addWidget(self.mark)
+        hl.addWidget(self.b_up)
+        hl.addWidget(self.b_down)
         lay.addWidget(self.header)
         self.body = QVBoxLayout()
         self.body.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self.body, 1)
+
+    def _open_title_menu(self) -> None:
+        m = self.area.title_menu_of(self.kind)
+        if m is not None:
+            m.exec(self.title.mapToGlobal(self.title.rect().bottomLeft()))
+
+    def hotkey_scope(self) -> str:
+        """Hotkeys over the header are those of the view below it (rexjaw.ui.actions)."""
+        s = self.content.property("hotkey_scope") if self.content is not None else None
+        return s if isinstance(s, str) else ""
+
+    def _cycle(self, step: int) -> None:
+        i = PANE_TYPES.index(self.kind) if self.kind in PANE_TYPES else 0
+        self.area.set_pane_type(self.index, PANE_TYPES[(i + step) % len(PANE_TYPES)])
 
     def set_content(self, w: QWidget) -> None:
         if self.content is w:
@@ -107,13 +150,22 @@ class Pane(QWidget):
         w.show()
         w.installEventFilter(self.area)
 
-    def show_header(self, on: bool, active: bool) -> None:
-        self.header.setVisible(on)
+    def show_header(self, multi: bool, active: bool) -> None:
+        self.header.setVisible(True)
+        self.title.setText(self.area.title_of(self.kind))
+        menu = self.area.title_menu_of(self.kind)
+        self.title.is_menu = menu is not None
+        self.title.setCursor(Qt.PointingHandCursor if menu is not None else Qt.ArrowCursor)
+        self.title.setToolTip(f"{self.title.text()} menu" if menu is not None else "")
         self.combo.blockSignals(True)
         self.combo.setCurrentIndex(max(0, self.combo.findData(self.kind)))
         self.combo.blockSignals(False)
-        self.mark.setText("●" if active and on else "")
-        self.mark.setStyleSheet("color: #e8a33d;")
+        self.mark.setText("●  " if active and multi else "")
+        if self._menus_kind != (self.kind, self.area.menu_version):
+            self._menus_kind = (self.kind, self.area.menu_version)
+            self.menus.clear()
+            for m in self.area.menus_of(self.kind):
+                self.menus.addMenu(m)
 
 
 class ViewArea(QWidget):
@@ -126,6 +178,11 @@ class ViewArea(QWidget):
         super().__init__(parent)
         self.primary = primary
         self.factory_3d = None       # kind -> 3D widget; set by the view3d extension
+        self.title_2d = PANE_LABELS["2d"]   # the plate view's name in the header (set per environment)
+        self.titles: dict[str, str] = {}     # other view names of the environment (kind -> name)
+        self.menus_of = lambda _kind: []    # kind -> QMenus in the pane header (set by the window)
+        self.title_menu_of = lambda _kind: None   # kind -> the menu under the view's name (or None)
+        self.menu_version = 0
         self.layout_name = "single"
         self.active = 0
         self._park = QWidget(self)
@@ -199,6 +256,16 @@ class ViewArea(QWidget):
         self.apply()
         self.layout_changed.emit(self.layout_name)
 
+    def title_of(self, kind: str) -> str:
+        if kind == "2d":
+            return self.title_2d
+        return self.titles.get(kind) or PANE_TITLES.get(kind, kind)
+
+    def refresh_headers(self) -> None:
+        """Names and menus of the pane headers again (environment or menus changed)."""
+        self.menu_version += 1
+        self.apply(headers_only=True)
+
     def set_pane_type(self, index: int, kind: str) -> None:
         if kind not in PANE_TYPES:
             raise ValueError(f"pane type must be one of {PANE_TYPES}")
@@ -270,7 +337,8 @@ class ViewArea(QWidget):
             if self.layout_name != getattr(self, "_sized_for", None):
                 self._sized_for = self.layout_name
                 self._equalize()
-                QTimer.singleShot(0, self._equalize)   # again once the splitters have their real size
+                QTimer.singleShot(0, self, self._equalize)   # again once the splitters have their real size
+                # (self as context: dropped if the window is deleted first)
         for i, p in enumerate(self.panes):
             p.show_header(multi, i == self.active)
 

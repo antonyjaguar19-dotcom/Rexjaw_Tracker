@@ -23,17 +23,71 @@ uniform float psize;
 out vec4 vcol;
 void main() { vcol = col; gl_Position = mvp * vec4(pos, 1.0); gl_PointSize = psize; }
 """
-_LINE_FS = """
+_POINT_FS = """
 #version 330 core
 in vec4 vcol;
-uniform int round_pts;
 out vec4 color;
 void main() {
-    if (round_pts == 1) {
-        vec2 d = gl_PointCoord - vec2(0.5);
-        if (dot(d, d) > 0.25) discard;
-    }
-    color = vcol;
+    float r = length(gl_PointCoord - vec2(0.5));
+    float edge = max(fwidth(r), 1e-4);
+    float a = 1.0 - smoothstep(0.5 - edge, 0.5, r);
+    if (a <= 0.0) discard;
+    color = vec4(vcol.rgb, vcol.a * a);
+}
+"""
+
+# Lines are drawn as strips of two triangles with soft edges: smooth at any
+# width, also where the driver refuses wide GL lines (core profile).
+_SEG_VS = """
+#version 330 core
+layout(location = 0) in vec3 pos;
+layout(location = 1) in vec4 col;
+uniform mat4 mvp;
+out vec4 gcol;
+void main() { gcol = col; gl_Position = mvp * vec4(pos, 1.0); }
+"""
+_SEG_GS = """
+#version 330 core
+layout(lines) in;
+layout(triangle_strip, max_vertices = 4) out;
+in vec4 gcol[];
+uniform vec2 viewport;
+uniform float width;
+out vec4 vcol;
+noperspective out float across;
+void main() {
+    vec4 a = gl_in[0].gl_Position, b = gl_in[1].gl_Position;
+    vec4 ca = gcol[0], cb = gcol[1];
+    // cut the segment at the near plane, so it can be placed on the screen
+    float da = a.z + a.w, db = b.z + b.w;
+    if (da <= 0.0 && db <= 0.0) return;
+    float eps = 1e-6;
+    if (da < 0.0) { float t = da / (da - db) + eps; a = mix(a, b, t); ca = mix(ca, cb, t); }
+    else if (db < 0.0) { float t = db / (db - da) + eps; b = mix(b, a, t); cb = mix(cb, ca, t); }
+    if (a.w <= 0.0 || b.w <= 0.0) return;
+    vec2 sa = a.xy / a.w * viewport * 0.5, sb = b.xy / b.w * viewport * 0.5;
+    vec2 d = sb - sa;
+    float len = length(d);
+    d = len > 1e-6 ? d / len : vec2(1.0, 0.0);
+    float half_w = width * 0.5 + 1.0;                 // one pixel of soft edge
+    vec2 n = vec2(-d.y, d.x) * half_w * 2.0 / viewport;
+    vcol = ca; across = -half_w; gl_Position = a + vec4(-n * a.w, 0.0, 0.0); EmitVertex();
+    vcol = ca; across = half_w; gl_Position = a + vec4(n * a.w, 0.0, 0.0); EmitVertex();
+    vcol = cb; across = -half_w; gl_Position = b + vec4(-n * b.w, 0.0, 0.0); EmitVertex();
+    vcol = cb; across = half_w; gl_Position = b + vec4(n * b.w, 0.0, 0.0); EmitVertex();
+    EndPrimitive();
+}
+"""
+_SEG_FS = """
+#version 330 core
+in vec4 vcol;
+noperspective in float across;
+uniform float width;
+out vec4 color;
+void main() {
+    float a = clamp(width * 0.5 + 0.5 - abs(across), 0.0, 1.0);
+    if (a <= 0.0) discard;
+    color = vec4(vcol.rgb, vcol.a * a);
 }
 """
 
@@ -121,8 +175,17 @@ void main() {
 }
 """
 
+# the 3D drawn off screen (premultiplied alpha), laid over the plate on a warp grid
+_COMP_FS = """
+#version 330 core
+in vec2 vuv;
+uniform sampler2D scene;
+out vec4 color;
+void main() { color = texture(scene, vuv); }
+"""
 
-def _compile(vs: str, fs: str) -> int:
+
+def _compile(vs: str, fs: str, gs: str | None = None) -> int:
     def sh(src, kind):
         s = GL.glCreateShader(kind)
         GL.glShaderSource(s, src)
@@ -135,11 +198,16 @@ def _compile(vs: str, fs: str) -> int:
     p = GL.glCreateProgram()
     GL.glAttachShader(p, a)
     GL.glAttachShader(p, b)
+    g = sh(gs, GL.GL_GEOMETRY_SHADER) if gs else None
+    if g is not None:
+        GL.glAttachShader(p, g)
     GL.glLinkProgram(p)
     if not GL.glGetProgramiv(p, GL.GL_LINK_STATUS):
         raise RuntimeError(GL.glGetProgramInfoLog(p).decode(errors="replace"))
     GL.glDeleteShader(a)
     GL.glDeleteShader(b)
+    if g is not None:
+        GL.glDeleteShader(g)
     return p
 
 
@@ -177,11 +245,46 @@ class Texture:
         return True
 
 
+class Offscreen:
+    """An RGBA8 colour texture plus depth target to draw the 3D into, resized on demand."""
+
+    def __init__(self):
+        self.fbo = GL.glGenFramebuffers(1)
+        self.tex = GL.glGenTextures(1)
+        self.depth = GL.glGenRenderbuffers(1)
+        self.size = (0, 0)
+
+    def bind(self, w: int, h: int) -> None:
+        w, h = max(1, int(w)), max(1, int(h))
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.fbo)
+        if (w, h) != self.size:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.tex)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, w, h, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+            for p in (GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, p, GL.GL_CLAMP_TO_EDGE)
+            for p in (GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, p, GL.GL_LINEAR)
+            GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, self.tex, 0)
+            GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, self.depth)
+            GL.glRenderbufferStorage(GL.GL_RENDERBUFFER, GL.GL_DEPTH_COMPONENT24, w, h)
+            GL.glFramebufferRenderbuffer(GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_RENDERBUFFER, self.depth)
+            if GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER) != GL.GL_FRAMEBUFFER_COMPLETE:
+                raise RuntimeError("offscreen framebuffer incomplete")
+            self.size = (w, h)
+        GL.glViewport(0, 0, w, h)
+        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glClearDepth(1.0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+
+
 class Renderer:
     def __init__(self):
-        self.line = _compile(_LINE_VS, _LINE_FS)
+        self.point = _compile(_LINE_VS, _POINT_FS)
+        self.line = _compile(_SEG_VS, _SEG_FS, _SEG_GS)
         self.mesh = _compile(_MESH_VS, _MESH_FS)
         self.img = _compile(_IMG_VS, _IMG_FS)
+        self.comp = _compile(_IMG_VS, _COMP_FS)
+        self.offscreen = None      # Offscreen, made on first use
         self.vao = GL.glGenVertexArrays(1)
         self.vbo = GL.glGenBuffers(1)
         self.plate = Texture()     # texture projected onto geometry / shown behind
@@ -192,6 +295,9 @@ class Renderer:
         self.exposure = 0.0
         self._u: dict[tuple[int, str], int] = {}
         self._saved = (0, 0)
+        # key -> (buffer, vertex count): geometry that stays the same from frame
+        # to frame (a model, a lidar scan) is uploaded once, not on every draw
+        self._static: dict = {}
 
     # ------------------------------------------------------------- plumbing
 
@@ -264,6 +370,92 @@ class Renderer:
             GL.glUniform2f(self.u(prog, "shaper_range"), 0.0, 1.0)
         GL.glUniform1f(self.u(prog, "exposure"), float(self.exposure))
 
+    STATIC_MAX = 16
+
+    def _static_buffer(self, key, make) -> tuple[int, int]:
+        hit = self._static.pop(key, None)
+        if hit is None:
+            data = np.ascontiguousarray(make(), np.float32).reshape(-1, 3)
+            buf = int(GL.glGenBuffers(1))
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, buf)
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data if len(data) else None, GL.GL_STATIC_DRAW)
+            hit = (buf, len(data))
+            while len(self._static) >= self.STATIC_MAX:          # least recently used goes
+                old = self._static.pop(next(iter(self._static)))
+                GL.glDeleteBuffers(1, [old[0]])
+        self._static[key] = hit                                  # most recent last
+        return hit
+
+    def _bind_static(self, buf: int, rgba) -> None:
+        GL.glBindVertexArray(self.vao)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, buf)
+        for loc in range(4):
+            GL.glDisableVertexAttribArray(loc)
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, 12, ctypes.c_void_p(0))
+        GL.glVertexAttrib4f(1, *[float(x) for x in rgba])        # one colour for all
+
+    def lines_static(self, key, mvp, make, rgba, width: float = 1.0, depth: bool = True) -> None:
+        """lines() for geometry that does not change between draws: make() gives
+        the (2n, 3) segment ends the first time `key` is seen."""
+        buf, n = self._static_buffer(("lines", key), make)
+        if n == 0:
+            return
+        self._bind_static(buf, rgba)
+        GL.glUseProgram(self.line)
+        GL.glUniformMatrix4fv(self.u(self.line, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
+        vp = GL.glGetIntegerv(GL.GL_VIEWPORT)
+        GL.glUniform2f(self.u(self.line, "viewport"), float(vp[2]), float(vp[3]))
+        GL.glUniform1f(self.u(self.line, "width"), float(width))
+        self._state(depth, blend=True)
+        GL.glDepthMask(GL.GL_FALSE)
+        GL.glDrawArrays(GL.GL_LINES, 0, n)
+        GL.glDepthMask(GL.GL_TRUE)
+
+    def points_static(self, key, mvp, make, rgba, size: float, depth: bool = True) -> None:
+        """points() for a point cloud that does not change between draws."""
+        buf, n = self._static_buffer(("points", key), make)
+        if n == 0:
+            return
+        self._bind_static(buf, rgba)
+        GL.glUseProgram(self.point)
+        GL.glUniformMatrix4fv(self.u(self.point, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
+        GL.glUniform1f(self.u(self.point, "psize"), float(size))
+        GL.glEnable(GL.GL_PROGRAM_POINT_SIZE)
+        self._state(depth, blend=True)
+        GL.glDrawArrays(GL.GL_POINTS, 0, n)
+
+    def triangles_static(self, key, mvp, mv, make, rgba, write_depth: bool = True, blend: bool = False) -> None:
+        """Untextured triangles() for geometry that does not change between
+        draws: make() gives the (3n, 3) corners the first time `key` is seen."""
+        buf, n = self._static_buffer(("tris", key), make)
+        if n == 0:
+            return
+        self._bind_static(buf, (0.0, 0.0, 0.0, 0.0))        # location 1 = plate uv: none
+        p = self.mesh
+        GL.glUseProgram(p)
+        GL.glUniformMatrix4fv(self.u(p, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
+        GL.glUniformMatrix4fv(self.u(p, "mv"), 1, GL.GL_FALSE, _mat(mv))
+        GL.glUniform4f(self.u(p, "base"), *[float(x) for x in rgba])
+        GL.glUniform1i(self.u(p, "textured"), 0)
+        GL.glActiveTexture(GL.GL_TEXTURE1)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.plate.id)
+        GL.glUniform1i(self.u(p, "plate"), 1)
+        GL.glActiveTexture(GL.GL_TEXTURE2)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.cur.id)
+        GL.glUniform1i(self.u(p, "cur_plate"), 2)
+        GL.glUniform2f(self.u(p, "viewport_px"), 1.0, 1.0)
+        GL.glUniform4f(self.u(p, "plate_rect"), 0.0, 0.0, 1.0, 1.0)
+        GL.glUniform1f(self.u(p, "gain"), 4.0)
+        self._lut_uniforms(p)
+        self._state(True, blend=blend)
+        GL.glDepthMask(GL.GL_TRUE if write_depth else GL.GL_FALSE)
+        GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glPolygonOffset(1.0, 1.0)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, n)
+        GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glDepthMask(GL.GL_TRUE)
+
     # ---------------------------------------------------------------- draws
 
     def lines(self, mvp, seg: np.ndarray, rgba, width: float = 1.0, depth: bool = True,
@@ -274,25 +466,22 @@ class Renderer:
         self._upload(np.c_[np.asarray(seg, np.float32), col], [(0, 3), (1, 4)])
         GL.glUseProgram(self.line)
         GL.glUniformMatrix4fv(self.u(self.line, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
-        GL.glUniform1i(self.u(self.line, "round_pts"), 0)
-        GL.glUniform1f(self.u(self.line, "psize"), 1.0)
+        vp = GL.glGetIntegerv(GL.GL_VIEWPORT)
+        GL.glUniform2f(self.u(self.line, "viewport"), float(vp[2]), float(vp[3]))
+        GL.glUniform1f(self.u(self.line, "width"), float(width))
         self._state(depth, blend=True)
-        try:
-            GL.glLineWidth(float(width))
-        except Exception:  # core profiles may reject wide lines
-            pass
+        GL.glDepthMask(GL.GL_FALSE)      # soft edges must not hide what is drawn later
         GL.glDrawArrays(prim, 0, len(seg))
-        GL.glLineWidth(1.0)
+        GL.glDepthMask(GL.GL_TRUE)
 
     def points(self, mvp, pts: np.ndarray, rgba: np.ndarray, size: float, depth: bool = True) -> None:
         if len(pts) == 0:
             return
         col = np.broadcast_to(np.asarray(rgba, np.float32), (len(pts), 4))
         self._upload(np.c_[np.asarray(pts, np.float32), col], [(0, 3), (1, 4)])
-        GL.glUseProgram(self.line)
-        GL.glUniformMatrix4fv(self.u(self.line, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
-        GL.glUniform1i(self.u(self.line, "round_pts"), 1)
-        GL.glUniform1f(self.u(self.line, "psize"), float(size))
+        GL.glUseProgram(self.point)
+        GL.glUniformMatrix4fv(self.u(self.point, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
+        GL.glUniform1f(self.u(self.point, "psize"), float(size))
         GL.glEnable(GL.GL_PROGRAM_POINT_SIZE)
         self._state(depth, blend=True)
         GL.glDrawArrays(GL.GL_POINTS, 0, len(pts))
@@ -361,6 +550,27 @@ class Renderer:
         self._state(False, blend=False)
         GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(data))
 
+    def composite_grid(self, tex: int, ndc: np.ndarray, uv: np.ndarray, nx: int, ny: int) -> None:
+        """Lay a premultiplied-alpha texture (the offscreen 3D) over what is drawn,
+        on a (ny, nx) grid of NDC positions with texture uvs (the lens warp)."""
+        idx = []
+        for j in range(ny - 1):
+            for i in range(nx - 1):
+                a = j * nx + i
+                idx += [a, a + 1, a + nx, a + 1, a + nx + 1, a + nx]
+        idx = np.array(idx, np.int64)
+        data = np.c_[np.asarray(ndc, np.float32)[idx], np.asarray(uv, np.float32)[idx]]
+        self._upload(data, [(0, 2), (1, 2)])
+        GL.glUseProgram(self.comp)
+        GL.glActiveTexture(GL.GL_TEXTURE1)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
+        GL.glUniform1i(self.u(self.comp, "scene"), 1)
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(data))
+        GL.glDisable(GL.GL_BLEND)
+
     @staticmethod
     def _state(depth: bool, blend: bool) -> None:
         if depth:
@@ -370,6 +580,6 @@ class Renderer:
             GL.glDisable(GL.GL_DEPTH_TEST)
         if blend:
             GL.glEnable(GL.GL_BLEND)
-            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
         else:
             GL.glDisable(GL.GL_BLEND)

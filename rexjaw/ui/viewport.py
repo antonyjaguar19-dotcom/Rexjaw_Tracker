@@ -124,12 +124,16 @@ def restore_qt_gl_state(units: int = 4) -> None:
         pass
 
 
+MSAA_SAMPLES = 8        # smooth edges of everything drawn in the 2D and 3D views
+
+
 def set_default_gl_format() -> None:
     """Call before creating the QApplication."""
     fmt = QSurfaceFormat()
     fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.CoreProfile)
     fmt.setSwapInterval(1)
+    fmt.setSamples(MSAA_SAMPLES)
     QSurfaceFormat.setDefaultFormat(fmt)
 
 
@@ -139,6 +143,7 @@ class Viewport2D(QOpenGLWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setProperty("hotkey_scope", "image")      # hotkeys of the Image View (rexjaw.ui.actions)
         self.setMinimumSize(320, 200)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
@@ -169,6 +174,10 @@ class Viewport2D(QOpenGLWidget):
         # handled the event; navigation (wheel, middle/alt drags) always wins.
         self.overlays: list = []
         self.tool = None
+        # Grabbers: objects asked first on every press (press(e, ix, iy) -> True
+        # takes the drag), then sent move / release / cancel (Esc) until release.
+        # The Lineup environment's camera / object moves (Shift + drag) use this.
+        self.grabbers: list = []
         # Optional warp (the lens extension's undistorted view). When set, the
         # view shows a different image space: overlays and tools that work in
         # plate pixels map their points with plate_to_view / view_to_plate.
@@ -178,6 +187,8 @@ class Viewport2D(QOpenGLWidget):
         self._warp_inv = None
         self._warp_tex = 0
         self._dirty_warp = False
+
+    _fit_state = None    # view values as fit() left them
 
     def set_warp(self, warp, rect=None, plate_to_view=None, view_to_plate=None) -> None:
         """Show the plate through a warp map, or the plain plate with None.
@@ -224,6 +235,7 @@ class Viewport2D(QOpenGLWidget):
         if self.xf.set_image(w, h, pixel_aspect) or not self._fitted:
             self.xf.resize(self.width(), self.height())
             self.xf.fit()
+            self._remember_fit()
             self._fitted = True
         self.update()
 
@@ -247,6 +259,7 @@ class Viewport2D(QOpenGLWidget):
     def fit(self) -> None:
         self.xf.resize(self.width(), self.height())
         self.xf.fit()
+        self._remember_fit()
         self.view_changed.emit()
         self.update()
 
@@ -361,17 +374,34 @@ class Viewport2D(QOpenGLWidget):
         self._dirty_warp = False
 
     def resizeGL(self, w: int, h: int) -> None:
-        self.xf.resize(self.width(), self.height())
+        self._resized()
+
+    def _resized(self) -> None:
+        """New widget size. A view that is still exactly as fit() left it is
+        fitted again; one the artist zoomed or panned keeps its zoom."""
+        xf = self.xf
+        if (self.width(), self.height()) == (xf.ww, xf.wh):
+            return
+        was_fit = self._fit_state is not None and self._fit_state == (xf.zoom, xf.cx, xf.cy, xf.img_w, xf.img_h)
+        xf.resize(self.width(), self.height())
+        if was_fit:
+            xf.fit()
+            self._remember_fit()
+
+    def _remember_fit(self) -> None:
+        xf = self.xf
+        self._fit_state = (xf.zoom, xf.cx, xf.cy, xf.img_w, xf.img_h)
 
     def paintGL(self) -> None:
-        self.xf.resize(self.width(), self.height())
+        self._resized()
         painter = QPainter(self)
         painter.beginNativePainting()
         # QPainter's core-profile engine keeps its own vertex array bound; put it
         # back after our drawing or every overlay below silently disappears.
         qt_vao = GL.glGetIntegerv(GL.GL_VERTEX_ARRAY_BINDING)
         qt_buf = GL.glGetIntegerv(GL.GL_ARRAY_BUFFER_BINDING)
-        GL.glClearColor(0.08, 0.086, 0.094, 1.0)
+        from rexjaw.ui import theme as _theme
+        GL.glClearColor(*_theme.gl_rgb(_theme.VIEW_BG), 1.0)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         drew = False
         if self._gl_ok and self._image is not None and not self.missing:
@@ -452,7 +482,7 @@ class Viewport2D(QOpenGLWidget):
     # --------------------------------------------------------------- overlays
 
     def _draw_overlays(self, p: QPainter, drew: bool) -> None:
-        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setRenderHint(QPainter.Antialiasing, True)
         xf = self.xf
         x0, y0 = xf.image_to_widget(0, 0)
         x1, y1 = xf.image_to_widget(xf.img_w, xf.img_h)
@@ -460,7 +490,7 @@ class Viewport2D(QOpenGLWidget):
             p.setPen(QPen(QColor(120, 126, 133), 1))
             p.drawRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)))
         if self.show_safe_areas:
-            for frac, col in ((0.9, QColor(232, 163, 61, 150)), (0.8, QColor(232, 163, 61, 90))):
+            for frac, col in ((0.9, QColor(235, 235, 228, 150)), (0.8, QColor(235, 235, 228, 90))):
                 mx, my = (x1 - x0) * (1 - frac) / 2, (y1 - y0) * (1 - frac) / 2
                 p.setPen(QPen(col, 1, Qt.DashLine))
                 p.drawRect(QRectF(QPointF(x0 + mx, y0 + my), QPointF(x1 - mx, y1 - my)))
@@ -495,14 +525,38 @@ class Viewport2D(QOpenGLWidget):
         steps = e.angleDelta().y() / 120.0
         if steps:
             pos = e.position()
-            self.xf.zoom_about(pos.x(), pos.y(), 1.2 ** steps)
+            if getattr(self, "wheel_invert", False):      # Preferences: Invert Mousewheel, Zooming Only
+                steps = -steps
+            self.xf.zoom_about(pos.x(), pos.y(), getattr(self, "wheel_zoom", 1.2) ** steps)
             self.view_changed.emit()
             self.update()
 
+    def enterEvent(self, e) -> None:
+        # keys follow the mouse: over the plate they are the tracking keys again
+        from rexjaw.ui.view3d.widget3d import typing
+
+        if not typing():
+            self.setFocus(Qt.MouseFocusReason)
+        super().enterEvent(e)
+
     def mousePressEvent(self, e) -> None:
         pos = e.position()
+        ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
+        for g in list(self.grabbers):
+            try:
+                took = bool(g.press(e, ix, iy))
+            except Exception:
+                log.exception("Viewport grabber press failed")
+                took = False
+            if took:
+                self._drag = ("grab", g, None)
+                self.update()
+                return
         alt = e.modifiers() & Qt.AltModifier
-        if e.button() == Qt.MiddleButton or (alt and e.button() == Qt.LeftButton):
+        if alt and e.button() == Qt.LeftButton and hasattr(self.tool, "alt_press") and self.tool.alt_press(e):
+            self._drag = ("alt", pos.x(), pos.y())      # the tool selects with Alt+left
+            self.update()
+        elif e.button() == Qt.MiddleButton or (alt and e.button() == Qt.LeftButton):
             self._drag = ("pan", pos.x(), pos.y())
         elif alt and e.button() == Qt.RightButton:
             self._drag = ("zoom", pos.x(), pos.y())
@@ -510,6 +564,9 @@ class Viewport2D(QOpenGLWidget):
         elif self._tool_call("press", e, *self.xf.widget_to_image(pos.x(), pos.y())):
             self._drag = ("tool", pos.x(), pos.y())
             self.update()
+        elif e.button() == Qt.RightButton:
+            self._drag = ("zoom", pos.x(), pos.y())
+            self._zoom_anchor = (pos.x(), pos.y())
         elif e.button() == Qt.LeftButton and e.modifiers() & Qt.ShiftModifier:
             ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
             self._drag = ("roi", ix, iy)
@@ -521,11 +578,23 @@ class Viewport2D(QOpenGLWidget):
         pos = e.position()
         ix, iy = self.xf.widget_to_image(pos.x(), pos.y())
         self.pixel_hover.emit(ix, iy, self.sample(ix, iy))
+        if self._drag and self._drag[0] == "grab":
+            try:
+                self._drag[1].move(e, ix, iy)
+            except Exception:
+                log.exception("Viewport grabber move failed")
+            self.update()
+            return
         if not self._drag or self._drag[0] == "tool":
             if self._tool_call("move", e, ix, iy):
                 self.update()
             return
         mode, lx, ly = self._drag
+        if mode == "alt":
+            if hasattr(self.tool, "alt_move"):
+                self.tool.alt_move(e)
+            self.update()
+            return
         if mode == "pan":
             self.xf.pan(pos.x() - lx, pos.y() - ly)
             self._drag = ("pan", pos.x(), pos.y())
@@ -539,9 +608,20 @@ class Viewport2D(QOpenGLWidget):
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:
+        if self._drag and self._drag[0] == "grab":
+            pos = e.position()
+            g, self._drag = self._drag[1], None
+            try:
+                g.release(e, *self.xf.widget_to_image(pos.x(), pos.y()))
+            except Exception:
+                log.exception("Viewport grabber release failed")
+            self.update()
+            return
         if self._drag and self._drag[0] == "tool":
             pos = e.position()
             self._tool_call("release", e, *self.xf.widget_to_image(pos.x(), pos.y()))
+        if self._drag and self._drag[0] == "alt" and hasattr(self.tool, "alt_release"):
+            self.tool.alt_release(e)
         if self._drag and self._drag[0] == "roi" and self.roi is not None and self.roi.width() < 2:
             self.roi = None
         self._drag = None
@@ -556,6 +636,14 @@ class Viewport2D(QOpenGLWidget):
             self.update()
 
     def keyPressEvent(self, e) -> None:
+        if self._drag and self._drag[0] == "grab" and e.key() == Qt.Key_Escape:
+            g, self._drag = self._drag[1], None
+            try:
+                g.cancel()
+            except Exception:
+                log.exception("Viewport grabber cancel failed")
+            self.update()
+            return
         if self._tool_call("key", e):
             self.update()
             return

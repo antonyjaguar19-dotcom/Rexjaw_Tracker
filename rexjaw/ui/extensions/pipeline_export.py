@@ -292,7 +292,7 @@ def install(window):
     reg = window.reg
     m = window.export_menu
     m.addAction(reg.add("pipeline.export", "Scene &Export...", lambda: open_dialog(window),
-                        "Export the scene to another package", default="Ctrl+E"))
+                        "Export the scene to another package", default="Ctrl+Alt+P"))
     m.addAction(reg.add("pipeline.export_again", "&Repeat Last Export", lambda: repeat_last(window),
                         "Export again with the last format, file and options", default="Ctrl+Shift+E"))
     m.addAction(reg.add("pipeline.export_tracks", "2D &Tracks...", lambda: open_dialog(window, "tracks"),

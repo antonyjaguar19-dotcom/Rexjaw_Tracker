@@ -6,8 +6,10 @@ from __future__ import annotations
 import fnmatch
 import re
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QBrush, QColor
+import numpy as np
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -29,13 +31,17 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from rexjaw.core.commands import AddNode, Macro, RemoveNode
+from rexjaw.core.scene import LINEUP_COLOR, point_color
 from rexjaw.core.track import data as D
 from rexjaw.core.track import masks as Mk
+from rexjaw.core.track import weights as W
+from rexjaw.ui import icons
 
 ID_ROLE = Qt.UserRole + 7
 
@@ -64,10 +70,16 @@ _CHANNEL_LABELS = {"auto": "Automatic", "luma": "Luminance", "red": "Red", "gree
 _POL_LABELS = {"auto": "Automatic", "bright": "Bright dots", "dark": "Dark dots"}
 
 
-def _debounced(widget, fn):
+def _swatch(color: str) -> QIcon:
+    pm = QPixmap(8, 8)
+    pm.fill(QColor(color))
+    return QIcon(pm)
+
+
+def _debounced(widget, fn, ms: int = 30):
     t = QTimer(widget)
     t.setSingleShot(True)
-    t.setInterval(30)
+    t.setInterval(ms)
     t.timeout.connect(fn)
     return t.start
 
@@ -106,12 +118,38 @@ class TrackingPanel(QWidget):
         self.b_both.clicked.connect(lambda: ctl.track("both"))
         self.b_fwd.clicked.connect(lambda: ctl.track("forward"))
         self.b_stop.clicked.connect(ctl.stop)
-        for b in (self.b_bwd, self.b_both, self.b_fwd, self.b_stop):
+        from rexjaw.ui.extensions.track_main import DIRECTIONS
+
+        self.direction = _Combo(DIRECTIONS)
+        self.direction.setToolTip("Which way the Track button runs")
+        self.direction.activated.connect(lambda _i: ctl.set_direction(self.direction.value()))
+        ctl.state_changed.connect(lambda: self.direction.set_value(ctl.direction))
+        self.b_track = QPushButton("Track")
+        self.b_track.clicked.connect(ctl.track_selected)
+        self.b_end = QPushButton("End Point")
+        self.b_end.setToolTip("End the selected points on this frame (E)")
+        self.b_end.clicked.connect(ctl.end_here)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Direction"))
+        top.addWidget(self.direction, 1)
+        for b in (self.b_track, self.b_stop, self.b_end):
             run.addWidget(b)
-        lay.addLayout(run)
+        # Direction, Track, Stop and End Point are on the control bar under the
+        # plate (F2) and in the Tracking menu: not repeated here (3DE: one place).
+        self.run_box = QWidget()
+        rb = QVBoxLayout(self.run_box)
+        rb.setContentsMargins(0, 0, 0, 0)
+        rb.addLayout(top)
+        rb.addLayout(run)
+        lay.addWidget(self.run_box)
+        self.run_box.hide()
+        for b in (self.b_bwd, self.b_both, self.b_fwd):   # the Direction menu replaces these
+            b.setParent(self)
+            b.hide()
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setValue(0)
+        self.progress.setVisible(False)     # only while tracking (3DE shows no idle bars)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         lay.addWidget(self.progress)
@@ -259,6 +297,7 @@ class TrackingPanel(QWidget):
         for b in (self.b_bwd, self.b_both, self.b_fwd):
             b.setEnabled(not busy)
         self.b_stop.setEnabled(busy)
+        self.progress.setVisible(busy)
         if not busy:
             self.progress.setValue(0)
             self.status.setText(self.ctl.last_summary)
@@ -323,7 +362,75 @@ class TrackingPanel(QWidget):
 
 # ========================================================================= Points
 
-COLUMNS = ("Name", "Group", "Frames", "Error", "Weight", "Mode", "Locked", "Hidden")
+COLUMNS = ("Name", "Group", "Frames", "Error", "Weight", "Mode", "Locked", "Hidden",
+           "Status", "Survey", "In Frame", "Calc")
+# shown at first, in this order (as in 3DE's Point Browser); the rest from the header menu
+C_WEIGHT = 4
+
+
+def weight_anim_text(ws) -> str:
+    """Which animated weighting a point uses on a camera ("" for a static weight)."""
+    bits = []
+    if ws.curve:
+        bits.append("keyframed curve")
+    if ws.timeline:
+        bits.append(f"timeline {ws.fade_in}/{ws.fade_out} fr")
+    if ws.position:
+        bits.append(f"border {ws.border:g} %")
+    if ws.auto:
+        bits.append(f"quality >= {ws.min_quality:g}")
+    return ", ".join(bits)
+
+
+_SHOWN = ("Name", "Status", "Survey", "Mode", "Weight", "In Frame", "Calc", "Error")
+C_STATUS, C_SURVEY, C_INFRAME, C_CALC = 8, 9, 10, 11
+
+
+def survey_text(p) -> str:
+    """3DE-style survey column: Free / Exact / Approx / Lineup, and where it came from."""
+    if p.survey == "free":
+        return "Free"
+    kind = {"exact": "Exact", "approximate": "Approx", "lineup": "Lineup"}.get(p.survey, p.survey.title())
+    src = getattr(p, "survey_source", "")
+    if src.startswith("projected"):
+        return f"{kind}, projected"
+    if src.startswith("extracted"):
+        return f"{kind}, from model"
+    return kind
+
+
+def track_mode_text(p, cam_id, st) -> str:
+    """Tracking mode and direction, as 3DE's "Pattern, Fw": Fw when the first key
+    starts the track, Bw when the last key ends it and the first does not."""
+    mode = _MODE_LABELS.get(st.mode, st.mode).split(" ")[0]
+    t = p.tracks.get(cam_id)
+    if t is None or not len(t.frames):
+        return mode
+    valid = np.asarray(t.valid, bool)
+    keyed = np.asarray(t.keyed, bool)
+    if not valid.any() or not keyed.any():
+        return mode
+    fr = np.asarray(t.frames)[valid]
+    kf = np.asarray(t.frames)[keyed]
+    fw, bw = kf.min() <= fr.min(), kf.max() >= fr.max()
+    d = "Fw" if fw and not bw else "Bw" if bw and not fw else "Fw/Bw" if len(kf) > 1 else "Fw"
+    return f"{mode}, {d}"
+
+
+def in_frame_text(p, cam_id, frame: int) -> str:
+    t = p.tracks.get(cam_id)
+    if t is None or not len(t.frames):
+        return "no track"
+    if t.at(int(frame)) is not None:
+        return "in frame"
+    fr = np.asarray(t.frames)[np.asarray(t.valid, bool)]
+    if not len(fr):
+        return "no track"
+    if frame < fr.min():
+        return "not yet"
+    if frame > fr.max():
+        return "ended"
+    return "gap"
 
 
 class PointsPanel(QWidget):
@@ -351,12 +458,23 @@ class PointsPanel(QWidget):
         for w in (self.f_name, self.f_set):
             flt.addWidget(w, 1)
         lay.addLayout(flt)
+        self.b_filter = QToolButton()
+        icons.put(self.b_filter, "filter")
+        self.b_filter.setFixedSize(26, 22)
+        self.b_filter.setCheckable(True)
+        self.b_filter.setToolTip("Filter by deviation and number of frames")
+        self.b_filter.toggled.connect(lambda on: self.filter_box.setVisible(on))
+        flt.addWidget(self.b_filter)
         flt2 = QHBoxLayout()
         for w in (self.f_err, self.f_frames, self.f_max):
             # huge ranges plus prefixes would ask for ~260 px each (QA m6)
             w.setMinimumWidth(64)
             flt2.addWidget(w)
-        lay.addLayout(flt2)
+        self.filter_box = QWidget()
+        flt2.setContentsMargins(0, 0, 0, 0)
+        self.filter_box.setLayout(flt2)
+        self.filter_box.hide()
+        lay.addWidget(self.filter_box)
         self.f_name.textChanged.connect(lambda _t: self.refresh())
         self.f_set.activated.connect(lambda _i: self.refresh())
         for w in (self.f_err, self.f_frames, self.f_max):
@@ -367,14 +485,28 @@ class PointsPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        # only the Weight cell edits (double-click)
+        self.table.cellDoubleClicked.connect(
+            lambda r, c: self.table.editItem(self.table.item(r, c)) if c == C_WEIGHT and self.table.item(r, c) else None)
         self.table.verticalHeader().setVisible(False)
         # Columns sized to their content and Name to a fixed start width, so Name,
         # Group, Frames and Error fit the 380 px left dock; the rest scroll (QA m6).
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(0, QHeaderView.Interactive)
-        hh.resizeSection(0, 110)
+        hh.resizeSection(0, 70)
+        for col, name in enumerate(COLUMNS):  # right-click the header to show the others
+            self.table.setColumnHidden(col, name not in _SHOWN)
+        hh.setContextMenuPolicy(Qt.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self._columns_menu)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setMinimumSectionSize(18)
+        self.table.verticalHeader().setDefaultSectionSize(19)
+        self.table.setIconSize(QSize(8, 8))
+        for visual, name in enumerate(_SHOWN):   # 3DE's order: name, status, survey, mode, weight, frame, calc
+            hh.moveSection(hh.visualIndex(COLUMNS.index(name)), visual)
         self.table.setSortingEnabled(True)
+        self.table.sortByColumn(0, Qt.AscendingOrder)
         self.table.itemSelectionChanged.connect(self._table_selected)
         self.table.itemChanged.connect(self._item_changed)
         lay.addWidget(self.table, 1)
@@ -396,7 +528,26 @@ class PointsPanel(QWidget):
             b = QPushButton(text)
             b.clicked.connect(fn)
             sg.addWidget(b, 1 + n // 3, n % 3)
-        lay.addWidget(sbox)
+        # Sets and the batch actions fold away: the list is what the artist works with.
+        def foldable(title, w):
+            head = QPushButton(title)
+            head.setIcon(icons.mark("closed"))
+            head.setObjectName("sectionHead")
+            head.setCheckable(True)
+            head.setFocusPolicy(Qt.NoFocus)
+
+            def fold(on):
+                head.setIcon(icons.mark("open" if on else "closed"))
+                w.setVisible(on)
+
+            head.toggled.connect(fold)
+            lay.addWidget(head)
+            lay.addWidget(w)
+            w.setTitle("")
+            w.hide()
+            return head
+
+        self.sets_head = foldable("Sets", sbox)
 
         # batch actions
         box = QGroupBox("Selected points")
@@ -465,14 +616,48 @@ class PointsPanel(QWidget):
         # them their full width whenever the dock is wide enough (QA m6).
         for wdg in (self.d_first, self.d_last, self.weight, self.fade_in, self.fade_out, self.group_combo):
             wdg.setMinimumWidth(56)
-        lay.addWidget(box)
+        self.batch_head = foldable("Edit selected points", box)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
 
-        self._schedule = _debounced(self, self.refresh)
+        self._dirty = False
+        self._schedule = _debounced(self, self._refresh_if_shown, 60)
         ctl.session.subscribe(self._schedule)
         ctl.state_changed.connect(self._sync_selection)
         ctl.window.playback.range_changed.connect(self._range)
+        ctl.window.playback.frame_changed.connect(lambda _f: self._update_in_frame())
         self._range(*ctl.frame_range())
         self.refresh()
+
+    def _columns_menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+
+        m = QMenu(self)
+        for col in range(1, len(COLUMNS)):
+            a = m.addAction(COLUMNS[col])
+            a.setCheckable(True)
+            a.setChecked(not self.table.isColumnHidden(col))
+            a.toggled.connect(lambda on, col=col: self.table.setColumnHidden(col, not on))
+        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+
+        reg = self.ctl.window.reg
+        m = QMenu(self)
+        m.addAction(reg["track.run"])
+        m.addAction(reg["track.end_here"])
+        mod = m.addMenu("Modify")
+        mod.addAction(reg["track.hide"])
+        mod.addAction(reg["track.show_hidden"])
+        mod.addAction("Passive On/Off", self.toggle_passive)
+        mod.addAction("Colour...", self.pick_colour)
+        cut = m.addMenu("Delete Curve")
+        for aid in ("track.delete_curve", "track.cut_after", "track.cut_before"):
+            cut.addAction(reg[aid])
+        m.addSeparator()
+        m.addAction(reg["edit.delete"])
+        m.exec(self.table.viewport().mapToGlobal(pos))
 
     def _range(self, first: int, last: int) -> None:
         self.d_first.setValue(first)
@@ -530,17 +715,49 @@ class PointsPanel(QWidget):
         self._syncing = True
         self.table.setSortingEnabled(False)
         self.table.blockSignals(True)
+        # A column that fits its contents measures every row again for each cell
+        # set: with 660 points that froze the window for 19 s after every edit.
+        head = self.table.horizontalHeader()
+        modes = [head.sectionResizeMode(c) for c in range(self.table.columnCount())]
+        for c in range(self.table.columnCount()):
+            head.setSectionResizeMode(c, QHeaderView.Fixed)
+        self.table.setUpdatesEnabled(False)
         self.table.setRowCount(len(rows))
+        cam_id = self.ctl.camera_id
+        frame = int(self.ctl.window.playback.frame)
         for r, (p, g, n) in enumerate(rows):
             st = D.settings_for(proj, p.id)
-            vals = (p.name, g.name, n, round(p.error_px, 3), p.weight, st.mode)
+            ws = W.settings(p, cam_id)
+            vals = (p.name, g.name, n, round(p.error_px, 3), round(ws.weight, 3), track_mode_text(p, cam_id, st))
             for c, v in enumerate(vals):
                 it = _TableItem()
                 it.setData(Qt.DisplayRole, v)
                 it.setData(ID_ROLE, p.id)
                 if c == 0:
-                    it.setForeground(QBrush(QColor(p.color)))
-                    it.setData(Qt.DecorationRole, QColor(p.color))
+                    it.setIcon(_swatch(point_color(p)))
+                    if p.survey == "lineup":
+                        it.setForeground(QColor(LINEUP_COLOR))
+                if c == C_WEIGHT:
+                    # double-click edits the weight on the active camera
+                    it.setFlags(it.flags() | Qt.ItemIsEditable)
+                    anim = weight_anim_text(ws)
+                    it.setToolTip(f"Weight on this camera, 0..100 (double-click to edit)"
+                                  + (f"; animated: {anim}" if anim else ""))
+                    if anim:
+                        it.setForeground(QColor(120, 190, 255))
+                self.table.setItem(r, c, it)
+            extra = {C_STATUS: "Passive" if p.passive else "Active", C_SURVEY: survey_text(p),
+                     C_INFRAME: in_frame_text(p, cam_id, frame), C_CALC: "(CALC)" if p.solved else ""}
+            for c, v in extra.items():
+                it = _TableItem()
+                it.setData(Qt.DisplayRole, v)
+                it.setData(ID_ROLE, p.id)
+                if c == C_SURVEY and getattr(p, "survey_source", "") and p.survey != "free":
+                    it.setToolTip(p.survey_source)
+                if c in (C_SURVEY, C_CALC) and p.survey == "lineup":
+                    it.setForeground(QColor(LINEUP_COLOR))
+                if c == C_STATUS and p.passive:
+                    it.setForeground(QColor(150, 150, 150))
                 self.table.setItem(r, c, it)
             for c, on in ((6, D.is_locked(p)), (7, D.is_hidden(proj, p.id))):
                 it = QTableWidgetItem()
@@ -548,11 +765,45 @@ class PointsPanel(QWidget):
                 it.setCheckState(Qt.Checked if on else Qt.Unchecked)
                 it.setData(ID_ROLE, p.id)
                 self.table.setItem(r, c, it)
+        for c, m in enumerate(modes):
+            head.setSectionResizeMode(c, m)
+        self.table.setUpdatesEnabled(True)
         self.table.blockSignals(False)
         self.table.setSortingEnabled(True)
         self._syncing = False
         self.count.setText(f"{len(rows)} of {sum(1 for _ in proj.points())} points")
         self._sync_selection()
+
+    def _refresh_if_shown(self) -> None:
+        """Rebuilding the table costs tens of ms on big projects: a hidden
+        browser (another tab in front) only notes it and refreshes when shown."""
+        if not self.isVisible():
+            self._dirty = True
+            return
+        self._dirty = False
+        self.refresh()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        if self._dirty:
+            self._dirty = False
+            self.refresh()
+
+    def _update_in_frame(self) -> None:
+        """The In Frame column follows the current frame (only that column)."""
+        if self.table.isColumnHidden(C_INFRAME) or not self.isVisible():
+            return
+        proj, cam_id = self.ctl.project, self.ctl.camera_id
+        frame = int(self.ctl.window.playback.frame)
+        self.table.setSortingEnabled(False)
+        self.table.blockSignals(True)
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, C_INFRAME)
+            p = proj.try_find(it.data(ID_ROLE)) if it is not None else None
+            if p is not None:
+                it.setData(Qt.DisplayRole, in_frame_text(p, cam_id, frame))
+        self.table.blockSignals(False)
+        self.table.setSortingEnabled(True)
 
     def _sync_selection(self) -> None:
         want = {p.id for p in self.ctl.selected_points()}
@@ -577,7 +828,21 @@ class PointsPanel(QWidget):
             self.ctl.select(self.selected_ids())
 
     def _item_changed(self, it: QTableWidgetItem) -> None:
-        if self._syncing or it.column() not in (6, 7):
+        if self._syncing:
+            return
+        if it.column() == C_WEIGHT:
+            p = self.ctl.project.try_find(it.data(ID_ROLE))
+            try:
+                v = float(it.data(Qt.DisplayRole))
+            except (TypeError, ValueError):
+                v = None
+            cam_id = self.ctl.camera_id
+            if p is not None and v is not None and cam_id and abs(v - W.static_weight(p, cam_id)) > 1e-12:
+                cmds = W.settings_cmds(p, [cam_id], weight=v)
+                if cmds:
+                    QTimer.singleShot(0, lambda: self.ctl.batch("Set weight", cmds))
+            return
+        if it.column() not in (6, 7):
             return
         pid = it.data(ID_ROLE)
         p = self.ctl.project.try_find(pid)
@@ -636,7 +901,12 @@ class PointsPanel(QWidget):
 
     def set_weight(self) -> None:
         pts = self._points()
-        self.ctl.session.set_attrs([(p.id, "weight", self.weight.value()) for p in pts], "Set weight")
+        cam_id = self.ctl.camera_id
+        cmds = []
+        for p in pts:
+            cmds += W.settings_cmds(p, [cam_id] if cam_id else list(p.tracks), weight=float(self.weight.value()))
+        if cmds:
+            self.ctl.batch("Set weight", cmds)
 
     def set_fades(self) -> None:
         pts = self._points()
@@ -678,9 +948,9 @@ def install_panels(window, ctl) -> None:
     ctl.points_panel = PointsPanel(ctl)
     ctl.zoom = ZoomView(ctl)
     ctl.strip = FrameStrip(ctl)
-    ctl.dock_tracking = window.add_dock(ctl.tracking_panel, "Tracking", "dock.track_settings",
+    ctl.dock_tracking = window.add_dock(ctl.tracking_panel, "Manual Tracking Controls", "dock.track_settings",
                                         Qt.RightDockWidgetArea, ("Tracking",))
-    ctl.dock_points = window.add_dock(ctl.points_panel, "Points", "dock.track_points",
+    ctl.dock_points = window.add_dock(ctl.points_panel, "Point Browser", "dock.track_points",
                                       Qt.LeftDockWidgetArea, ("Tracking", "Solving"))
     ctl.dock_zoom = window.add_dock(ctl.zoom, "Pattern Zoom", "dock.track_zoom", Qt.RightDockWidgetArea,
                                     ("Tracking",))
