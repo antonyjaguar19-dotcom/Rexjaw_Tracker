@@ -104,7 +104,7 @@ _OR = dict(edge_left=(("*lu.toggle_survey", "Toggle Survey"), ("*or.subdivide", 
                       None, ("or.local", "Local")),
            edge_right=(("or.center_origin", "Origin"), ("or.center_selected", "Center"), None,
                        ("or.view.front", "Front"), ("or.view.side", "Side"), ("or.view.top", "Top"), None,
-                       ("or.view.perspective", "Persp")))
+                       ("or.view.persp", "Persp")))
 
 # 3DE's Lineup window (extensions/windows_lineup.py builds the actions)
 _LU = dict(edge_left=(("*lu.trans_poses", "Trans Poses"), ("*lu.toggle_survey", "Toggle Survey"),
@@ -121,7 +121,7 @@ _LU = dict(edge_left=(("*lu.trans_poses", "Trans Poses"), ("*lu.toggle_survey", 
                        ("view.lens_undistort", "Undistort"), None, ("lu.full_frame", "Full Frame")))
 
 # 3DE's Manual Tracking window (extensions/track_window.py builds the actions)
-_MT = dict(edge_left=(("*mt.deform.deform", "Deform Track"), ("*mt.toggle_lock", "Lock Curve"),
+_MT = dict(edge_left=(("*mt.deform_tool", "Deform Track"), ("*mt.toggle_lock", "Lock Curve"),
                       ("*mt.toggle_hide", "Hide"), ("*mt.anim_img_ctrls", "Anim Img Ctrls"),
                       ("*mt.edit_tracks", "Edit Tracks"), ("*mt.point_defaults", "Point Defaults"),
                       ("*mt.align_key", "Align to Key")),

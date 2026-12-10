@@ -132,8 +132,6 @@ class MainWindow(QMainWindow):
 
         n = 0 if self.prefs.auto_cpus else self.prefs.decode_processes      # Autom. Determine # CPUs
         procs = default_process_count() if n == 0 else max(0, n)
-        from rexjaw.core.resources import safe_cache_mb
-
         from rexjaw.core.resources import total_ram_mb
 
         self.buffers = ImageBuffers(self.prefs.buffer_settings(), total_ram_mb() or 0,
@@ -297,8 +295,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, "track"):
             self.track.state_changed.connect(self.control_bar.sync_direction)
         self.playback_bar.strip.bind(self)
+        self._dragging_slider = False
+        self.playback_bar.strip.drag_state.connect(self._on_drag_state)
         self.hint = HintLabel(self)
         self.statusBar().insertWidget(0, self.hint)
+        from rexjaw.ui.toast import Toast
+
+        self.toast = Toast(self)
+        self.toast.enabled = bool(getattr(self.prefs, "hint_popups", True))
 
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self._autosave_tick)
@@ -508,10 +512,17 @@ class MainWindow(QMainWindow):
 
     def _next_camera(self) -> None:
         cams = self.session.project.cameras
-        if cams:
-            ids = [c.id for c in cams]
-            i = ids.index(self.camera_id) if self.camera_id in ids else -1
-            self.set_active_camera(ids[(i + 1) % len(ids)])
+        if not cams:
+            self.statusBar().showMessage("Set Next Camera: no cameras in project.", 4000)
+            return
+        if len(cams) == 1:
+            self.statusBar().showMessage(f"Set Next Camera: only '{cams[0].name}' in project.", 4000)
+            return
+        ids = [c.id for c in cams]
+        i = ids.index(self.camera_id) if self.camera_id in ids else -1
+        nxt = ids[(i + 1) % len(ids)]
+        self.set_active_camera(nxt)
+        self.statusBar().showMessage(f"Active camera: {self.session.project.find(nxt).name}", 4000)
 
     def _dock(self, title: str, name: str, widget) -> QDockWidget:
         d = QDockWidget(title, self)
@@ -1076,6 +1087,13 @@ class MainWindow(QMainWindow):
                 frame = f'"{Path(path).name}"'
         text += f"  -  Frame: {frame}"
         if cam is not None:
+            from rexjaw.core.scene import NO_FRAME
+
+            cur_f = int(self.playback.frame)
+            rf = [l for l, v in (("A", getattr(cam, "rootframe_a", NO_FRAME)),
+                                 ("B", getattr(cam, "rootframe_b", NO_FRAME))) if v == cur_f]
+            if rf:
+                text += f"  [ROOTFRAME {''.join(rf)}]"
             text += f"  [{'MAIN' if cam.kind != 'reference' else 'REF'}]"
         self.status_line.setText(text)
 
@@ -1113,6 +1131,8 @@ class MainWindow(QMainWindow):
         SD.DIRS.update(projects=pf.path_projects, images=pf.path_images, python=pf.path_python, objs=pf.path_objs)
         SD.TEXTEDITOR["command"] = pf.texteditor
         collapse_changed = SD.FLAGS.get("collapse_menus") != pf.collapse_menus
+        if getattr(self, "toast", None) is not None:
+            self.toast.enabled = bool(pf.hint_popups)
         SD.FLAGS.update(collapse_menus=pf.collapse_menus, auto_close_progress=pf.auto_close_progress,
                         latest_scripts_only=pf.latest_scripts_only, switch_attr_tab=pf.switch_attr_tab)
         units_changed = SD.UNITS != {"filmback": pf.filmback_units, "focal": pf.focal_units,
@@ -1384,11 +1404,21 @@ class MainWindow(QMainWindow):
         k = self._key(frame)
         return k is None or self.plates.cache.contains(k) or not self.plates.plate(k.pattern).sequence.has(frame)
 
+    def _on_drag_state(self, dragging: bool) -> None:
+        self._dragging_slider = bool(dragging)
+        if not dragging:
+            self._show_frame(self.playback.frame)
+
     def _show_frame(self, frame: int) -> None:
         cam = self.active_camera()
         if cam is None or not cam.footage:
             self.viewport.set_image(None, frame)
             return
+        if getattr(self, "_dragging_slider", False):
+            act = self.reg.actions.get("mt.images_dragging")
+            if act is not None and not act.isChecked():
+                self.viewport.set_image(None, frame)
+                return
         proxy = self._proxy_for(cam)
         k = self.plates.key(cam, frame, proxy)
         if k is None:
@@ -1525,6 +1555,11 @@ class MainWindow(QMainWindow):
     def _cache_range(self) -> None:
         self._fill_paused = False
         self._fill_cache()
+        cam = self.active_camera()
+        if cam is not None and cam.footage:
+            self.statusBar().showMessage(f"Caching frames {self.playback.first}..{self.playback.last}...", 4000)
+        else:
+            self.statusBar().showMessage("Load Buffer: no footage loaded for this camera.", 4000)
 
     def _refresh_cache_views(self) -> None:
         cam = self.active_camera()
@@ -1760,6 +1795,8 @@ class MainWindow(QMainWindow):
             if d.objectName() == target:
                 d.show()
                 d.raise_()
+                if d.widget() is not None:
+                    d.widget().setFocus()
                 return
 
     def define_shortcut(self, action_id: str) -> None:
@@ -1822,9 +1859,13 @@ class MainWindow(QMainWindow):
             return
         if which in ("a", "b"):
             self.session.set_attr(cam.id, f"rootframe_{which}", int(self.playback.frame))
+            self.playback_bar.strip.reload()
+            self._refresh_status()
         elif which == "clear":
             self.session.set_attrs([(cam.id, "rootframe_a", NO_FRAME), (cam.id, "rootframe_b", NO_FRAME)],
                                    "Automatic rootframes")
+            self.playback_bar.strip.reload()
+            self._refresh_status()
         else:
             f = getattr(cam, f"rootframe_{which[-1]}")
             if f == NO_FRAME:
@@ -1870,6 +1911,7 @@ class MainWindow(QMainWindow):
         self._arrange_builtin(name)
         self._set_environment_views(name)
         self._show_environment(name)
+        self.statusBar().showMessage(f"Environment '{name}' reset to defaults", 4000)
 
     def _refresh_layout_combo(self) -> None:
         self.layout_combo.clear()

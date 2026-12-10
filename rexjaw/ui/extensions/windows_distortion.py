@@ -322,7 +322,12 @@ class DistortionWindow(ControlWindow):
             pan.detections = {d.frame: d for d in dets}
         elif not pan.detections:
             self.snap()
-        return pan.calibrate()
+        res = pan.calibrate()
+        if res is None:
+            self.message(pan.grid_label.text() or "Calc Distortion: detect a chart or snap matrix points first.")
+        else:
+            self.message(f"Distortion calibration: {res.rms_px:.3f} px RMS ({res.max_px:.3f} px max)")
+        return res
 
     def regular_points(self) -> None:
         m = self._need()
@@ -583,12 +588,21 @@ class DistortionWindow(ControlWindow):
 
     def reset_matrix(self) -> None:
         cam = self._cam()
-        if cam is not None and self.matrix() is not None:
-            self._store(None, "Reset matrix")
         pan = self.panel
         pan.detections.clear()
         pan.grid_result = None
         pan.frame_list.clear()
+        pan.grid_label.clear()
+        self.selected = set()
+        if cam is not None:
+            w, h = cam.width or 1920, cam.height or 1080
+            pan.show_matrix = True
+            self._store(MX.regular(5, 5, w, h), "Reset matrix")
+            self.w.viewport.set_tool(self.tool)
+            self._sync_checks()
+            self.message("Reset matrix to 5x5 uniform grid")
+        else:
+            self.message("Reset Matrix: no camera.")
         self.w.viewport.update()
 
 

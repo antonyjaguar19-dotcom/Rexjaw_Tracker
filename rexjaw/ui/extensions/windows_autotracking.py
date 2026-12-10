@@ -50,6 +50,7 @@ class AutotrackingWindow(ControlWindow):
         self._add("at.delete_spline_masks", "Delete Spline Masks", lambda: self.delete_masks(spline=True))
         self._add("at.join_spline_masks", "Join Spline Masks", lambda: self.join_masks(spline=True))
         self._add("at.split_spline_masks", "Split Spline Masks", lambda: self.split_masks(spline=True))
+        self._add("at.remove_keyframe", "Remove Keyframe", self.remove_keyframe)
         self._add("at.sync_keyframes", "Synchronize Keyframes", self.sync_keyframes)
         self._add("at.toggle_visibility", "Toggle Visibility State", self.toggle_visibility)
         self._add("at.select_all_cvs", "Select All CVs", self.select_all_cvs)
@@ -157,25 +158,76 @@ class AutotrackingWindow(ControlWindow):
             self.ctl.message("Select masks with six or more CVs to split.")
         self._run("Split masks", cmds)
 
+    def remove_keyframe(self) -> None:
+        sel = self._sel()
+        if not sel:
+            self.ctl.message("Remove Keyframe: select spline mask(s) first.")
+            return
+        f = str(int(self.w.playback.frame))
+        cmds = []
+        only_one = False
+        for k, m in sel.items():
+            keys = dict(m.get("keys", {}))
+            if f in keys:
+                if len(keys) <= 1:
+                    only_one = True
+                    continue
+                keys.pop(f)
+                mm = {**m, "keys": keys}
+                if "vis_keys" in mm and f in mm["vis_keys"]:
+                    vk = dict(mm["vis_keys"])
+                    vk.pop(f, None)
+                    mm["vis_keys"] = vk
+                cmds.append(Mk.set_mask_cmd(k, mm, "Remove mask keyframe"))
+        if cmds:
+            self._run("Remove mask keyframe", cmds)
+            self.ctl.message(f"Removed keyframe at frame {f} from {len(cmds)} mask(s)")
+        elif only_one:
+            self.ctl.message("Remove Keyframe: cannot remove the only keyframe of a mask.")
+        else:
+            self.ctl.message(f"Remove Keyframe: no mask keyframe at frame {f}.")
+
     def sync_keyframes(self) -> None:
         sel = self._sel() or Mk.masks_for(self.ctl.project, self.ctl.camera_id, auto=True)
+        if not sel:
+            self.ctl.message("Synchronize Keyframes: no autotracking spline masks.")
+            return
         ids = list(sel)
         synced = Mk.sync_keys([sel[k] for k in ids])
-        self._run("Synchronize keyframes", [Mk.set_mask_cmd(k, m, "Synchronize keyframes")
-                                            for k, m in zip(ids, synced)])
+        cmds = [Mk.set_mask_cmd(k, m, "Synchronize keyframes")
+                for k, m in zip(ids, synced) if m != sel[k]]
+        if cmds:
+            self._run("Synchronize keyframes", cmds)
+            self.ctl.message(f"Synchronized keyframes across {len(cmds)} mask(s)")
+        else:
+            self.ctl.message("Synchronize Keyframes: mask keyframes already match.")
 
     def toggle_visibility(self) -> None:
         ms = Mk.masks_for(self.ctl.project, self.ctl.camera_id, auto=True)
         sel = self._sel() or ms
-        self._run("Toggle mask visibility", [Mk.set_mask_cmd(k, {**m, "visible": not m.get("visible", True)})
-                                             for k, m in sel.items()])
+        if not sel:
+            self.ctl.message("Toggle Visibility State: no autotracking spline masks.")
+            return
+        f = int(self.w.playback.frame)
+        cmds = []
+        for k, m in sel.items():
+            vk = dict(m.get("vis_keys", {}))
+            vk[str(f)] = not Mk.mask_visible_at(m, f)
+            cmds.append(Mk.set_mask_cmd(k, {**m, "vis_keys": vk}, "Toggle mask visibility"))
+        self._run("Toggle mask visibility", cmds)
+        self.ctl.message(f"Toggled visibility of {len(cmds)} mask(s) from frame {f}")
 
     def select_all_cvs(self) -> None:
         t = self._tool()
         sel = self._sel() or Mk.masks_for(self.ctl.project, self.ctl.camera_id, auto=True)
+        if not sel:
+            self.ctl.message("Select All CVs: no autotracking spline masks.")
+            return
         t.selected = set(sel)
         t.cv_sel = {(k, i) for k, m in sel.items() for i in range(len(next(iter(m["keys"].values()), [])))}
+        self.w.viewport.set_tool(t)
         self.ctl.state_changed.emit()
+        self.ctl.message(f"Selected {len(t.cv_sel)} CV(s) in {len(sel)} mask(s)")
 
     def _cvs(self) -> dict[str, list[int]]:
         out: dict[str, list[int]] = {}
@@ -214,8 +266,16 @@ class AutotrackingWindow(ControlWindow):
     def enable_masks(self, on: bool) -> None:
         ms = Mk.masks_for(self.ctl.project, self.ctl.camera_id, auto=True)
         sel = ms if on else self._sel()
-        self._run("Enable masks" if on else "Disable masks",
-                  [Mk.set_mask_cmd(k, {**m, "enabled": on}) for k, m in sel.items()])
+        if not sel:
+            self.ctl.message("Enable All Masks: no autotracking masks." if on
+                             else "Disable Selected Masks: select masks first.")
+            return
+        cmds = [Mk.set_mask_cmd(k, {**m, "enabled": on}) for k, m in sel.items() if m.get("enabled", True) != on]
+        if cmds:
+            self._run("Enable masks" if on else "Disable masks", cmds)
+            self.ctl.message(f"{'Enabled' if on else 'Disabled'} {len(cmds)} mask(s)")
+        else:
+            self.ctl.message(f"Masks are already {'enabled' if on else 'disabled'}.")
 
     def duplicate_from_previous(self) -> None:
         p, cam = self.ctl.project, self.ctl.camera()
@@ -344,7 +404,7 @@ class AutotrackingWindow(ControlWindow):
         P = self._proxy
         edit = self._menu("Edit", [
             "at.add_spline_mask", "at.delete_spline_masks", "at.join_spline_masks", "at.split_spline_masks",
-            P("Remove Keyframe", "track.delete_key"), "at.sync_keyframes", "at.toggle_visibility",
+            "at.remove_keyframe", "at.sync_keyframes", "at.toggle_visibility",
             "at.select_all_cvs", "at.delete_cvs", "at.toggle_linear", None,
             "at.disable_masks", "at.duplicate_masks", "at.enable_masks", ("Clipboard", ["at.copy"], True),
             ("Transform Masks", ["at.transform"], True), ("Lock 2D Curve", ["mt.toggle_lock", "mt.unlock_all"], True)])

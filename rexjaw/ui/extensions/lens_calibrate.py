@@ -309,13 +309,14 @@ class LensCalibration(QWidget):
         cmds = editing.apply_values_commands(lens, res.params, frame, cam)
         txt_f = ""
         if self.solve_focal.isChecked():
+            f_val = float(np.clip(round(res.focal_mm, 6), 0.1, 5000.0))
             animated = "focal_mm" in lens.curves and len(lens.curves["focal_mm"])
             if animated:
                 cmds.append(SetCurve(lens.id, "focal_mm", editing._key_curve(lens.curves["focal_mm"], frame,
-                                                                             res.focal_mm)))
+                                                                             f_val)))
             else:
-                cmds.append(SetAttr(lens.id, "focal_mm", round(res.focal_mm, 6)))
-            txt_f = f", focal {res.focal_mm:.3f} mm"
+                cmds.append(SetAttr(lens.id, "focal_mm", f_val))
+            txt_f = f", focal {f_val:.3f} mm"
         self.session.batch("Calibrate lens from chart", cmds)
         per = ", ".join(f"frame {f}: {v:.3f}" for f, v in sorted(res.per_frame_rms.items()))
         self.grid_label.setText(f"Residual {res.rms_px:.3f} px RMS, {res.max_px:.3f} px max{txt_f}. ({per})")
@@ -482,6 +483,7 @@ def install(window):
     def show_panel():
         dock.show()
         dock.raise_()
+        panel.setFocus()
 
     m = window.lens_menu
     m.addAction(window.reg.add("lens.calibration", "Lens &Calibration", show_panel))

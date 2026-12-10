@@ -320,6 +320,8 @@ class PivotEditor(QWidget):
     def _say(self, text: str, warn: bool = False) -> None:
         self.status.setText(text)
         (log.warning if warn else log.info)("%s", text)
+        if hasattr(self.win, "statusBar"):
+            self.win.statusBar().showMessage(text, 5000)
 
     # ------------------------------------------------------------------ picks
     def picks_from_selection(self) -> None:
@@ -476,7 +478,11 @@ class PivotEditor(QWidget):
 
     def solve_group(self, wait: bool = False) -> None:
         g = self.group()
-        if g is None or self.running:
+        if g is None:
+            self._say("Solve Selected Group: select a point group first.")
+            return
+        if self.running:
+            self._say("Solve Selected Group: calculation already in progress.")
             return
         try:
             from rexjaw.ui.extensions.solve_panel import _Worker

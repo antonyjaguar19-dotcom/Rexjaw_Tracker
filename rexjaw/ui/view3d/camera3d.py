@@ -67,6 +67,7 @@ class ViewCamera:
     pitch: float = -25.0       # degrees, negative looks down
     fov_y: float = 40.0
     ortho_half: float = 500.0  # half height of an ortho view, scene units
+    ortho: bool | None = None  # None = kind default (_ORTHO); True/False overrides Persp mode
     width: int = 800
     height: int = 600
     # through-camera: the solved camera at the current frame, plus a 2D zoom/pan
@@ -89,6 +90,21 @@ class ViewCamera:
     def aspect(self) -> float:
         return self.width / self.height
 
+    @property
+    def is_ortho(self) -> bool:
+        return (self.kind in _ORTHO) if self.ortho is None else bool(self.ortho)
+
+    def set_ortho(self, on: bool) -> None:
+        on = bool(on)
+        if on == self.is_ortho:
+            return
+        tan_half = max(1e-6, float(np.tan(np.radians(self.fov_y) / 2)))
+        if on:
+            self.ortho_half = float(np.clip(self.distance * tan_half, 1e-3, 1e8))
+        else:
+            self.distance = float(np.clip(self.ortho_half / tan_half, 1e-3, 1e9))
+        self.ortho = on
+
     def forward(self) -> np.ndarray:
         if self.kind in _ORTHO:
             return _ORTHO[self.kind][0].copy()
@@ -109,7 +125,7 @@ class ViewCamera:
     clip_range: tuple[float, float] | None = None   # the project's clipping planes, when set
 
     def clip(self) -> tuple[float, float]:
-        if self.kind in _ORTHO:
+        if self.is_ortho:
             return -1e6, 1e6
         if self.kind == "camera" and self.clip_range is not None:
             near, far = self.clip_range
@@ -151,8 +167,6 @@ class ViewCamera:
 
     def proj_matrix(self) -> np.ndarray:
         near, far = self.clip()
-        if self.kind in _ORTHO:
-            return ortho(self.ortho_half, self.aspect, near, far)
         if self.kind == "camera" and self.shot is not None and self.fbo_ideal is not None:
             # offscreen: the ideal plate rect fbo_ideal fills the whole target
             p = self.shot.gl_projection(max(near, 0.1), far)
@@ -172,6 +186,8 @@ class ViewCamera:
             oy = 1 - (y0 + y1) / self.height
             a = np.array([[sx, 0, 0, ox], [0, sy, 0, oy], [0, 0, 1, 0], [0, 0, 0, 1]], np.float64)
             return a @ p
+        if self.is_ortho:
+            return ortho(self.ortho_half, self.aspect, near, far)
         return perspective(self.fov_y, self.aspect, near, far)
 
     def mvp(self) -> np.ndarray:
@@ -184,7 +200,7 @@ class ViewCamera:
         p = np.asarray(pts, np.float64).reshape(-1, 3)
         h = np.c_[p, np.ones(len(p))] @ self.mvp().T
         w = h[:, 3]
-        ok = w > 1e-12 if self.kind not in _ORTHO else np.ones(len(p), bool)
+        ok = w > 1e-12 if not self.is_ortho else np.ones(len(p), bool)
         ws = np.where(ok, w, 1.0)
         x = (h[:, 0] / ws + 1) * 0.5 * self.width
         y = (1 - h[:, 1] / ws) * 0.5 * self.height
@@ -209,12 +225,12 @@ class ViewCamera:
 
     def pixel_size_at(self, point) -> float:
         """World units per widget pixel at a point (for handles and picking)."""
-        if self.kind in _ORTHO:
-            return 2 * self.ortho_half / self.height
         if self.kind == "camera" and self.shot is not None:
             depth = max(1e-6, -(self.shot.world2cam @ np.r_[point, 1.0])[2])
             x0, _y0, x1, _y1 = self.plate_rect()
             return depth / self.shot.fx * self.shot.width / max(1.0, x1 - x0)
+        if self.is_ortho:
+            return 2 * self.ortho_half / self.height
         depth = max(1e-6, float(np.dot(np.asarray(point) - self.eye(), self.forward())))
         return 2 * depth * np.tan(np.radians(self.fov_y) / 2) / self.height
 
@@ -241,7 +257,7 @@ class ViewCamera:
         if self.kind == "camera":
             self.film_zoom = float(np.clip(self.film_zoom / f, 0.05, 200))
             return
-        if self.kind in _ORTHO:
+        if self.is_ortho:
             if about is not None:
                 before = self.ray(*about)[0]
                 self.ortho_half = float(np.clip(self.ortho_half * f, 1e-3, 1e8))
@@ -265,7 +281,7 @@ class ViewCamera:
             self.film_zoom, self.film_pan = 1.0, np.zeros(2)
             return
         self.target = c
-        if self.kind in _ORTHO:
+        if self.is_ortho:
             self.ortho_half = r * margin / min(1.0, self.aspect)
         else:
             half = np.radians(self.fov_y) / 2
@@ -276,6 +292,7 @@ class ViewCamera:
         """Become a perspective view at the solved camera's position and direction."""
         fwd = -shot.cam2world[:3, 2]
         self.kind = "perspective"
+        self.ortho = False
         self.pitch = float(np.degrees(np.arcsin(np.clip(fwd[1], -1, 1))))
         self.yaw = float(np.degrees(np.arctan2(-fwd[0], -fwd[2])))
         self.target = shot.center + fwd * self.distance

@@ -410,6 +410,8 @@ class SolverPanel(QWidget):
         if self.worker is not None:
             self.worker.cancelled = True
             self.status.setText("Cancelling...")
+        elif hasattr(self.win, "statusBar"):
+            self.win.statusBar().showMessage("Cancel Calc: no calculation is currently running.", 4000)
 
     def _progress(self, frac: float, text: str) -> None:
         self.bar.setValue(int(1000 * max(0.0, min(1.0, frac))))
@@ -551,6 +553,20 @@ class OutlierPanel(QWidget):
             self.list.addItem(it)
         return found
 
+    def find_and_show(self) -> list:
+        found = self.find()
+        dock = getattr(self, "dock", None)
+        if dock is not None:
+            dock.show()
+            dock.raise_()
+        self.setFocus()
+        if hasattr(self.win, "statusBar"):
+            thr = self.threshold.value()
+            msg = (f"Badly tracked points (>{thr:.2f} px): {len(found)} found"
+                   if found else f"No badly tracked points over {thr:.2f} px")
+            self.win.statusBar().showMessage(msg, 6000)
+        return found
+
     def _ids(self, selected_only: bool) -> list[str]:
         items = self.list.selectedItems() if selected_only else [self.list.item(i) for i in range(self.list.count())]
         return [it.data(Qt.UserRole) for it in items]
@@ -565,6 +581,10 @@ class OutlierPanel(QWidget):
         if ids:
             self.win.session.batch(f"Disable {len(ids)} outliers", survey.disable_commands(ids))
             self.find()
+            if hasattr(self.win, "statusBar"):
+                self.win.statusBar().showMessage(f"Disabled {len(ids)} outlier point(s)", 5000)
+        elif hasattr(self.win, "statusBar"):
+            self.win.statusBar().showMessage("Disable outliers: run Find outliers first (no outliers listed).", 5000)
 
 
 def _overlay(window, panel: SolverPanel):
@@ -644,7 +664,8 @@ def install(window):
     panel = SolverPanel(window)
     outliers = OutlierPanel(window)
     window.add_dock(panel, "Calc Settings", "dock.solve", Qt.RightDockWidgetArea, layouts=("Solving",))
-    window.add_dock(outliers, "Outliers", "dock.solve_outliers", Qt.RightDockWidgetArea, layouts=("Solving",))
+    outliers.dock = window.add_dock(outliers, "Outliers", "dock.solve_outliers", Qt.RightDockWidgetArea,
+                                    layouts=("Solving",))
     reg = window.reg
     m = window.solve_menu
     m.addAction(reg.add("solve.run", "Calc All From &Scratch", lambda: panel.start(False), "Solve cameras and points", default="Alt+C"))
@@ -655,7 +676,7 @@ def install(window):
                         "Re-solve only the current frame", default="Ctrl+F5"))
     m.addAction(reg.add("solve.cancel", "Ca&ncel Calc", panel.cancel, default="Alt+F5"))
     m.addSeparator()
-    m.addAction(reg.add("solve.find_outliers", "Find &outliers", outliers.find, default="F8"))
+    m.addAction(reg.add("solve.find_outliers", "Find &outliers", outliers.find_and_show, default="F8"))
     m.addAction(reg.add("solve.disable_outliers", "&Disable outliers", lambda: outliers.disable(False),
                         default="Shift+F8"))
     m.addSeparator()

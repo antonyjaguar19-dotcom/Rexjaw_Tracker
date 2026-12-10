@@ -9,8 +9,8 @@ Playback menu (``menu_actions``), as in 3DE.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QPainter
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -146,7 +146,10 @@ class PlaybackBar(QWidget):
         # Playback menu entries (3DE keeps these in the menu, not on the deck)
         self.a_loop = QAction("Loop", self, checkable=True)
         self.a_loop.setChecked(ctrl.loop)
-        self.a_loop.toggled.connect(lambda v: setattr(ctrl, "loop", v))
+        self.a_swing = QAction("Swing", self, checkable=True)
+        self.a_swing.setChecked(ctrl.swing)
+        self.a_loop.toggled.connect(self._on_loop)
+        self.a_swing.toggled.connect(self._on_swing)
         self.mode_group = QActionGroup(self)
         self.a_realtime = QAction("Real Time", self, checkable=True)
         self.a_every = QAction("Every Frame", self, checkable=True)
@@ -185,6 +188,7 @@ class PlaybackBar(QWidget):
         mode.addAction(self.a_every)
         mode.addSeparator()
         mode.addAction(self.a_loop)
+        mode.addAction(self.a_swing)
         speed = menu.addMenu("Playback Size")
         for a in self.proxy_actions:
             speed.addAction(a)
@@ -207,10 +211,23 @@ class PlaybackBar(QWidget):
         if d.exec() == QDialog.Accepted:
             self.ctrl.set_range(d.first.value(), d.last.value())
 
+    def _on_loop(self, on: bool) -> None:
+        self.ctrl.loop = bool(on)
+        if on and self.a_swing.isChecked():
+            self.a_swing.setChecked(False)
+
+    def _on_swing(self, on: bool) -> None:
+        self.ctrl.swing = bool(on)
+        if on and self.a_loop.isChecked():
+            self.a_loop.setChecked(False)
+
     def reset_range(self) -> None:
         if self.full_range is not None:
             first, last = self.full_range()
             self.ctrl.set_range(first, last)
+            win = self.window()
+            if hasattr(win, "statusBar"):
+                win.statusBar().showMessage(f"Playback range: {first}..{last}", 4000)
 
     # ------------------------------------------------------------------ deck
 

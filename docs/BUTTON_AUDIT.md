@@ -1,0 +1,844 @@
+# RexJaw button / menu audit
+
+801 menu entries and view buttons were triggered one by one on a solved demo shot
+(plate, 3 points selected, middle frame), after the fixes made from the first audit.
+
+## Result
+
+- No entry crashes or hangs.
+- The 65 entries the automatic run marked "no effect" were each re-tested by hand in a
+  fresh window. None is broken:
+  - about 25 work (the automatic run missed the change: rootframes, Hide Selected Points,
+    Smart Reset Matrix, Calc range, Play/Stop, Select Next Point, Python Console,
+    Add Horizontal Pane, End Point, ...);
+  - about 12 are options that were already on (Show 3D Models > All, Real Time,
+    Full size, Edit Mode > Regular, ...);
+  - about 15 change only the 3D view (Top View, Look Through Current Camera, Reset View,
+    Center On Selected, Move wipe, Move Model tool);
+  - a few correctly report there is nothing to do (Jump to Rootframe A when none is set,
+    Flatten Lens Rotation on a lens without rotation, Remove Key where there is no key);
+  - Python Command Help opens docs/api/index.md in the system's default program.
+- "Status-bar hint only" entries ran but had nothing to act on and said why. Those hints
+  now also pop up over the views (Preferences > Show Messages Over The Views), so a
+  command that cannot run no longer looks dead.
+- "Message box only" entries asking for a selection although 3 points were selected are
+  an artefact of the automatic run (its 3D selection was not set); re-tested by hand,
+  for example Display Distance, they work.
+
+The lists below are the raw automatic run.
+
+## ERROR / HANG (0)
+
+## NO EFFECT (65)
+- autotracking_window: Edit > Duplicate Masks from Previous Camera  [orange]
+- button Default: End Point
+- button Default: Remove Key
+- button Default: Reset
+- button Lineup: Store Pose
+- distortion_window: Edit > Export Lens File...
+- distortion_window: Edit > Flatten Lens Rotation...  [orange]
+- distortion_window: Edit > Import Lens File...
+- distortion_window: Edit > Normalize Squeeze X/Y for Focus Driven Anamorphic  [orange]
+- distortion_window: Edit > Save Lens to Library...
+- distortion_window: Edit > Smart Reset Matrix...  [orange]
+- lineup_window: Edit > Edit Mode > Regular
+- lineup_window: Edit > Redo Point Editing
+- lineup_window: Edit > Reset Camera
+- lineup_window: Edit > Transform 3D Camera/Object Move to Poses...  [orange]
+- lineup_window: Options > Modify Focal Length/Distortion > Keep Position  Rotations
+- lineup_window: View > Geometry Over Plate > Move wipe left
+- lineup_window: View > Geometry Over Plate > Move wipe right
+- lineup_window: View > Geometry Over Plate > Use this frame as projection reference
+- lineup_window: View > Show 3D Models > All
+- lineup_window: View > Show Geo > All
+- main_menu: Calc > Calc All From Scratch...
+- main_menu: Calc > Finetune All Objects...
+- main_menu: Calc > Frame Range Calculation > Calc Whole Shot
+- main_menu: Calc > Frame Range Calculation > Set Calc Range End Here
+- main_menu: Calc > Frame Range Calculation > Set Calc Range Start Here
+- main_menu: Config > Add Horizontal Pane > 2D plate
+- main_menu: Config > Add Horizontal Pane > 3D
+- main_menu: Playback > Import Buffer Compression File
+- main_menu: Playback > Play / Stop
+- main_menu: Playback > Play Backwards
+- main_menu: Playback > Playback Mode > Every Frame
+- main_menu: Playback > Playback Mode > Loop
+- main_menu: Playback > Playback Mode > Real Time
+- main_menu: Playback > Playback Mode > Swing
+- main_menu: Playback > Playback Size > Full size
+- main_menu: Playback > Playback Size > Half size
+- main_menu: Playback > Playback Size > Quarter size
+- main_menu: Python > Python Command Help...  [orange]
+- main_menu: Python > Select Next Point  [orange]
+- main_menu: Python > Select Previous Point  [orange]
+- main_menu: Special Frames > Automatic Rootframes
+- main_menu: Special Frames > Jump to Rootframe A
+- main_menu: Special Frames > Jump to Rootframe B
+- main_menu: Special Frames > Set Rootframe A
+- main_menu: Special Frames > Set Rootframe B
+- main_menu: Windows > Python Console Window...
+- manual_tracking: Edit > Reset FOV
+- manual_tracking: Options > Extrapolate Tracking Position > Using Current Point Only
+- manual_tracking: View > Hide Selected Points  [orange]
+- manual_tracking: View > Toggle Hide Selected Points  [orange]
+- orientation_window: 3D Models > Model Tool > Move Model
+- orientation_window: Config > Add Horizontal Pane > 2D plate
+- orientation_window: Config > Add Horizontal Pane > 3D
+- orientation_window: Geo > Select All
+- orientation_window: View > Center On Selected Objects
+- orientation_window: View > Look Through Current Camera
+- orientation_window: View > Reset View
+- orientation_window: View > Show 3D Models > All
+- orientation_window: View > Show Camera Paths > All
+- orientation_window: View > Show Geo > All
+- orientation_window: View > Show Points > All
+- orientation_window: View > Top View
+- overview_window: View > Show 3D Models > All
+- overview_window: View > Show Geo > All
+
+## STATUS-BAR HINT ONLY (218)
+- autotracking_window: Config > Add Horizontal Pane > Front — The view area already shows four panes
+- autotracking_window: Config > Add Horizontal Pane > Side — The view area already shows four panes
+- autotracking_window: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- autotracking_window: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- autotracking_window: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- autotracking_window: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- autotracking_window: Config > Add Vertical Pane > Front — The view area already shows four panes
+- autotracking_window: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- autotracking_window: Config > Add Vertical Pane > Top — The view area already shows four panes
+- autotracking_window: Edit > Add New Spline Mask — No camera.
+- autotracking_window: Edit > Delete CVs — Select the CVs to delete.
+- autotracking_window: Edit > Delete Spline Masks — Select the masks to delete.
+- autotracking_window: Edit > Disable Selected Masks  [orange] — Disable Selected Masks: select masks first.
+- autotracking_window: Edit > Enable All Masks  [orange] — Enable All Masks: no autotracking masks.
+- autotracking_window: Edit > Join Spline Masks — Select two or more masks to join.
+- autotracking_window: Edit > Split Spline Masks — Select masks with six or more CVs to split.
+- autotracking_window: Edit > Synchronize Keyframes — Synchronize Keyframes: no autotracking spline masks.
+- autotracking_window: Edit > Toggle CV Linear/Spline State — Select the CVs to toggle.
+- autotracking_window: Edit > Toggle Visibility State — Toggle Visibility State: no autotracking spline masks.
+- autotracking_window: Edit > Transform Masks > Transform Mask Settings...  [orange] — Select the masks to transform.
+- button Autotracking: Add Mask — No camera.
+- button Autotracking: Split Masks — Select masks with six or more CVs to split.
+- button Default: Track — Tracking needs a camera with footage.
+- button Default: ▶ — Tracking needs a camera with footage.
+- button Default: ◀ — Tracking needs a camera with footage.
+- button Edit Distortion: Disable Points — No matrix on this frame: Edit > Reset Distortion Grid first.
+- button Edit Distortion: Enable Points — No matrix on this frame: Edit > Reset Distortion Grid first.
+- button Edit Distortion: Snap — Snap: chart found on 0 of 1 frame(s)
+- button Lineup: Match Frame — Survey Lineup: no surveyed point has a 2D position at this frame (set Survey to exact, approximate or lineup on tracked points, or drag a li
+- button Lineup: Recall Pose — Recall Pose: no pose stored for this camera / object
+- button Lineup: Remove Pose — Remove Pose: no pose stored for this camera / object
+- distortion_window: Config > Add Horizontal Pane > Front — The view area already shows four panes
+- distortion_window: Config > Add Horizontal Pane > Side — The view area already shows four panes
+- distortion_window: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- distortion_window: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- distortion_window: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- distortion_window: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- distortion_window: Config > Add Vertical Pane > Front — The view area already shows four panes
+- distortion_window: Config > Add Vertical Pane > Side — The view area already shows four panes
+- distortion_window: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- distortion_window: Config > Add Vertical Pane > Top — The view area already shows four panes
+- distortion_window: Edit > Add Points > Bottom Row — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Add Points > Lefthand Column — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Add Points > Righthand Column — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Add Points > Top Row — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Create Regular Points from Matrix  [orange] — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Delete Points > Righthand Column — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Delete Points > Top Row — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Disable Matrix Points — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Distortion 2D Lookup Table Tool...  [orange] — No lens.
+- distortion_window: Edit > Distortion Animation Tool...  [orange] — No lens.
+- distortion_window: Edit > Enable Matrix Points — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Image Warp  [orange] — Image Warp: needs a lens and an image.
+- distortion_window: Edit > Reset Distortion Grid — No camera.
+- distortion_window: Edit > Reset Matrix — Reset Matrix: no camera.
+- distortion_window: Edit > Set Matrix Point Status to > Automatically Snapped — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Set Matrix Point Status to > Manually Snapped — No matrix on this frame: Edit > Reset Distortion Grid first.
+- distortion_window: Edit > Set Matrix Point Status to > Released — No matrix on this frame: Edit > Reset Distortion Grid first.
+- lineup_window: Config > Add Horizontal Pane > Side — The view area already shows four panes
+- lineup_window: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- lineup_window: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- lineup_window: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- lineup_window: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- lineup_window: Config > Add Vertical Pane > Front — The view area already shows four panes
+- lineup_window: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- lineup_window: Config > Add Vertical Pane > Top — The view area already shows four panes
+- lineup_window: Edit > Center Camera On 3D Models — Center Camera On 3D Models: add a camera and a 3D model first.
+- lineup_window: Edit > Match Current Frame — Survey Lineup: no surveyed point has a 2D position at this frame (set Survey to exact, approximate or lineup on tracked points, or drag a li
+- lineup_window: Edit > Match Current Frame + Focal Length — Survey Lineup: no surveyed point has a 2D position at this frame (set Survey to exact, approximate or lineup on tracked points, or drag a li
+- lineup_window: Edit > Object PGroup Z Distance Tool...  [orange] — Object PGroup Z Distance: make an object point group current, and calc the camera.
+- lineup_window: Edit > Project Points on 3D Models using multiple Frames — Project Points (multiple frames): calc the camera first.
+- lineup_window: Edit > Remove Point Calc Status  [orange] — Remove Point Calc Status: select calculated points first.
+- lineup_window: View > Geometry Over Plate > Next compare mode — Compare: wipe
+- lineup_window: View > Geometry Over Plate > Next overlay mode — Overlay mode: shaded
+- main_menu: Adjustment > Adjust 2DLUT Samples...  [orange] — Adjustment: the current camera needs a lens with a distortion model.
+- main_menu: Adjustment > Adjust 2DLUT Samples...  [orange] — Adjustment: the current camera needs a lens with a distortion model.
+- main_menu: Adjustment > Adjust Curve Vertices...  [orange] — Adjustment: select curve keys in the Curve Editor first.
+- main_menu: Adjustment > Adjust Curve Vertices...  [orange] — Adjustment: select curve keys in the Curve Editor first.
+- main_menu: Adjustment > Adjust Distance Constraint...  [orange] — Adjustment: select distance constraints first.
+- main_menu: Adjustment > Adjust Distance Constraint...  [orange] — Adjustment: select distance constraints first.
+- main_menu: Adjustment > Adjust Multiple Survey Points...  [orange] — Adjustment: select survey points first.
+- main_menu: Adjustment > Adjust Multiple Survey Points...  [orange] — Adjustment: select survey points first.
+- main_menu: Adjustment > Adjust Plane Constraint...  [orange] — Adjustment: select plane constraints first.
+- main_menu: Adjustment > Adjust Plane Constraint...  [orange] — Adjustment: select plane constraints first.
+- main_menu: Calc > Add constraint from selection  [orange] — Distance constraint: select two points
+- main_menu: Calc > Cancel Calc — Cancel Calc: no calculation is currently running.
+- main_menu: Calc > Extract Overall Motion of Mocap PGroup  [orange] — Extract Overall Motion: no mocap point group.
+- main_menu: Calc > Scale Stereo Project Interocular  [orange] — Scale Stereo Project Interocular: Cam has no stereo partner camera.
+- main_menu: Calc > Solve selected group  [orange] — Solve Selected Group: select a point group first.
+- main_menu: Calc > Triangulate Mocap Points From Sync'ed Cameras  [orange] — Triangulated 0 mocap point(s)
+- main_menu: Config > Add Horizontal Pane > Front — The view area already shows four panes
+- main_menu: Config > Add Horizontal Pane > Side — The view area already shows four panes
+- main_menu: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- main_menu: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- main_menu: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- main_menu: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- main_menu: Config > Add Vertical Pane > Front — The view area already shows four panes
+- main_menu: Config > Add Vertical Pane > Side — The view area already shows four panes
+- main_menu: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- main_menu: Config > Add Vertical Pane > Top — The view area already shows four panes
+- main_menu: Environments > Reset to Defaults — Environment 'Autotracking' reset to defaults
+- main_menu: Options > Save Current Window Layout... — Window layout of Tracking Only saved
+- main_menu: Playback > Clear Imagebuffers... — Image buffers and render cache cleared
+- main_menu: Playback > Clear Render Cache Only... — Decoded frames freed; the image buffers stay
+- main_menu: Playback > Export Buffer Compression File — Export Buffer Compression File: the camera has no footage
+- main_menu: Playback > Load Buffer (Cache Footage) — Load Buffer: no footage loaded for this camera.
+- main_menu: Playback > Reset Playback Range  [orange] — Playback range: 1001..1012
+- main_menu: Python > Rescan Python Directories — Python directories rescanned: 0 custom tools
+- main_menu: Python > Set Next Camera  [orange] — Set Next Camera: no cameras in project.
+- manual_tracking: Config > Add Horizontal Pane > Front — The view area already shows four panes
+- manual_tracking: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- manual_tracking: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- manual_tracking: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- manual_tracking: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- manual_tracking: Config > Add Vertical Pane > Front — The view area already shows four panes
+- manual_tracking: Config > Add Vertical Pane > Side — The view area already shows four panes
+- manual_tracking: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- manual_tracking: Edit > Apply/Remove Lens Distortion  [orange] — Apply/Remove Lens Distortion: select a point first.
+- manual_tracking: Edit > Convert Long-Lat Conversion to Regular  [orange] — Select the points to convert.
+- manual_tracking: Edit > Convert Regular to Long-Lat Conversion  [orange] — Select the points to convert.
+- manual_tracking: Edit > Deform Track > Auto Extend  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Deform Track > Buffer Track  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Deform Track > Create Key  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Deform Track > Deform Track  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Deform Track > Import Keys  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Deform Track > Remove Key  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Deform Track > Restore Track  [orange] — Deform Track: select a point first.
+- manual_tracking: Edit > Delete Curve > Entirely — Select the points whose curves to delete.
+- manual_tracking: Edit > Delete Curve > From Beginning — Select the points whose curves to delete.
+- manual_tracking: Edit > Delete Curve > Until End — Select the points whose curves to delete.
+- manual_tracking: Edit > Display Distortion Values...  [orange] — Display Distortion Values: select a point tracked on this frame.
+- manual_tracking: Edit > Edit 2D Tracks Tool...  [orange] — Edit 2D Tracks Tool: select a point first.
+- manual_tracking: Edit > Image Controls Animation Tool...  [orange] — Image Controls Animation Tool: select a camera first.
+- manual_tracking: Edit > Insert Track > Insert Track  [orange] — Insert Track: select 2 points first.
+- manual_tracking: Edit > Lock 2D Curve > Toggle Lock Selected Points Only  [orange] — Toggle Lock: select points first.
+- manual_tracking: Edit > Lock 2D Curve > Unlock All Points...  [orange] — No point is locked.
+- manual_tracking: Edit > Merge Points — Merge Points: select 2 points first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point East  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point North  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point North East  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point North West  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point South  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point South East  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point South West  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Nudge Tool > Nudge Point West  [orange] — Nudge Point: select a point first.
+- manual_tracking: Edit > Reel in Points Current Frame  [orange] — Reel in Points: select a point first.
+- manual_tracking: Edit > Reel in Points...  [orange] — Reel in Points: select a point first.
+- manual_tracking: Edit > Reverse Reel in Points...  [orange] — Reverse Reel in Points: select a point first.
+- manual_tracking: Edit > Reverse Tracking Curves  [orange] — Reverse Tracking Curves: select a point first.
+- manual_tracking: Edit > Set Curve > Obsolete — Set Curve: select a point first.
+- manual_tracking: Edit > Set Curve > Tracked — Set Curve: select a point first.
+- manual_tracking: Edit > Set FOV Crop Mask...  [orange] — Add a camera first.
+- manual_tracking: Edit > Set FOV...  [orange] — Add a camera first.
+- manual_tracking: Edit > Swap Curves — Swap Curves: select 2 points first.
+- manual_tracking: Edit > Synchronize Tracking Areas — Synchronize Tracking Areas: select a point first.
+- manual_tracking: Tracking > Align Point To Previous/Next Keyframe  [orange] — Select an unlocked point first.
+- manual_tracking: Tracking > Align Point To Reference Pattern...  [orange] — Align Point To Reference Pattern: select a point first.
+- manual_tracking: Tracking > Display Marker Size...  [orange] — Display Marker Size: select a point first.
+- manual_tracking: Tracking > Match Point To Other Stereo Camera  [orange] — Match Point To Other Stereo Camera: select a point first.
+- manual_tracking: Tracking > Track Homologous Stereo Points...  [orange] — Track Homologous Stereo Points: select a point first.
+- manual_tracking: View > Overlay Grid > Set Aim Point — Set Aim Point: select a point first.
+- orientation_window: 3D Models > Align 3D Model to 3D Model...  [orange] — Align 3D Model to 3D Model: select two 3D models (the first one is moved).
+- orientation_window: 3D Models > Attach 3D Model to Point Pair  [orange] — Attach 3D Model to Point Pair: select one 3D model and two calculated points.
+- orientation_window: 3D Models > Generate UV Texture Map... — Generate UV Texture Map: select one 3D model.
+- orientation_window: 3D Models > Lambertizer... — Lambertizer: select one 3D model.
+- orientation_window: 3D Models > Merge 3D Models  [orange] — Merge 3D Models: select two or more 3D models.
+- orientation_window: 3D Models > Mesh From Points > Advanced Skinning... — Advanced Skinning: select 3 or more calculated points.
+- orientation_window: 3D Models > Model Tool > Show Hidden Models — Show Hidden Models: all 3D models are visible.
+- orientation_window: 3D Models > Move 3D Model Pivot to Origin  [orange] — Move 3D Model Pivot to Origin: select one 3D model.
+- orientation_window: 3D Models > Move 3D Model Pivot to Point  [orange] — Move 3D Model Pivot to Point: select one 3D model and one calculated point.
+- orientation_window: 3D Models > Refine Polygons... — Refine Polygons: select one 3D model.
+- orientation_window: 3D Models > Reload 3D Models...  [orange] — Reloaded 3 3D model(s)
+- orientation_window: 3D Models > Setup UV Coordinates... — Setup UV Coordinates: select one 3D model.
+- orientation_window: 3D Models > Subdivide Point Mesh  [orange] — Subdivide Point Mesh: select one points mesh and two of its points.
+- orientation_window: Config > Add Horizontal Pane > Front — The view area already shows four panes
+- orientation_window: Config > Add Horizontal Pane > Side — The view area already shows four panes
+- orientation_window: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- orientation_window: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- orientation_window: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- orientation_window: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- orientation_window: Config > Add Vertical Pane > Front — The view area already shows four panes
+- orientation_window: Config > Add Vertical Pane > Side — The view area already shows four panes
+- orientation_window: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- orientation_window: Config > Add Vertical Pane > Top — The view area already shows four panes
+- orientation_window: Constraints > Add Points to Plane Constraint  [orange] — Select one plane constraint and the points in the Object Browser.
+- orientation_window: Constraints > Align Plane Constraint to Selected Points  [orange] — Align Plane Constraint: select one plane constraint and three or more points.
+- orientation_window: Constraints > Constraint Attributes...  [orange] — Constraint Attributes: select constraints in the Object Browser.
+- orientation_window: Constraints > Create > Create Distance Constraint... — Create Distance Constraint: select exactly two points.
+- orientation_window: Constraints > Create > Create Plane Constraint... — Create Plane Constraint: select three or more points.
+- orientation_window: Constraints > Delete... — Delete Constraints: select constraints in the Object Browser first.
+- orientation_window: Constraints > Remove Points from Plane Constraint  [orange] — Select one plane constraint and the points in the Object Browser.
+- orientation_window: Constraints > Select All — Select All Constraints: no constraints in project.
+- orientation_window: Constraints > Select Linked Points  [orange] — Select Linked Points: no constraint points to select.
+- orientation_window: Edit > Bake Scene  [orange] — Bake Scene: solve points first (nothing to bake).
+- orientation_window: Edit > Convert To Surveyed  [orange] — Convert To Surveyed: select calculated points first.
+- orientation_window: Edit > Copy Mocap Animation Data...  [orange] — Copy Mocap Animation Data: select an animated mocap point, then the points to copy to.
+- orientation_window: Edit > Duplicate Survey Points  [orange] — Duplicate Survey Points: select surveyed points first.
+- orientation_window: Edit > Extract Overall Motion of Mocap PGroup  [orange] — Extract Overall Motion: no mocap point group.
+- orientation_window: Edit > Reset Transformations — Reset Transformations: select 3D models first.
+- orientation_window: Edit > Transform Survey Points...  [orange] — Transform Survey Points: select surveyed points.
+- orientation_window: Geo > Convert To 3D Model...  [orange] — Convert To 3D Model: select geo objects.
+- orientation_window: Geo > Create > Line Loop — Geo: select 2 or more points.
+- orientation_window: Geo > Create > Line Strip — Geo: select 2 or more points.
+- orientation_window: Geo > Create > Locators — Geo: select 1 or more points.
+- orientation_window: Geo > Delete... — Delete Geo: there are no geo objects.
+- orientation_window: Geo > Export OBJ...  [orange] — Export OBJ: there are no geo objects.
+- orientation_window: Geo > Scale Down Locators...  [orange] — Scale Locators: there are no locators.
+- orientation_window: Geo > Scale Up Locators...  [orange] — Scale Locators: there are no locators.
+- overview_window: Config > Add Horizontal Pane > Front — The view area already shows four panes
+- overview_window: Config > Add Horizontal Pane > Side — The view area already shows four panes
+- overview_window: Config > Add Horizontal Pane > Through camera — The view area already shows four panes
+- overview_window: Config > Add Horizontal Pane > Top — The view area already shows four panes
+- overview_window: Config > Add Vertical Pane > 2D plate — The view area already shows four panes
+- overview_window: Config > Add Vertical Pane > 3D — The view area already shows four panes
+- overview_window: Config > Add Vertical Pane > Front — The view area already shows four panes
+- overview_window: Config > Add Vertical Pane > Side — The view area already shows four panes
+- overview_window: Config > Add Vertical Pane > Through camera — The view area already shows four panes
+- overview_window: Config > Add Vertical Pane > Top — The view area already shows four panes
+
+## MESSAGE BOX ONLY (32)
+- distortion_window: Edit > Load Lens from Library... — The library is empty.
+C:\Users\anton\AppData\Local\Temp\tmp04e28zai\lenses
+- lineup_window: Calc > Align mesh to lineup — Select one mesh with lineup points.
+- lineup_window: Calc > Align mesh to lineup with scale — Select one mesh with lineup points.
+- lineup_window: Calc > Project Points (Solved Position Only) — Add a camera first.
+- lineup_window: Edit > Edit Mode > Extract Survey From Polygon — Add or import a 3D model first.
+- lineup_window: Edit > Edit Mode > Extract Survey From Vertex — Add or import a 3D model first.
+- lineup_window: Edit > Project Points on 3D Models — Add a camera first.
+- main_menu: Calc > Calc Lens Distortion Overscan Bounding Box  [orange] — Undistorted plate: 320 x 180 px
+Box: x 0 .. 320, y 0 .. 180
+Overscan: 1.0000 x 1.0000
+- main_menu: Calc > Restore 3DEqualizer Solve  [orange] — This project has no 3DEqualizer reference.
+- main_menu: Options > Delete or Reset Layout — Reset layout 'Tracking Only'?
+- main_menu: Options > Restore Default Shortcuts... — Put every shortcut back to its default?
+- main_menu: Playback > Delete Buffer Compression Files... — Free the image buffers and delete the buffer compression files in use? Plates are decoded again the next time they are shown.
+- main_menu: RexJaw > Import > Lens Metadata (CSV/JSON)... — Create a camera or a lens first.
+- orientation_window: 3D Models > Align Model to Points  [orange] — Align Model to Points needs three calculated points.
+- orientation_window: 3D Models > Delete... — Delete 1 3D model(s)?
+- orientation_window: 3D Models > Mesh From Points > Legacy... — Select three or more solved points first.
+- orientation_window: 3D Models > Snap Points > Snap points to mesh surface — Select points (Object Browser or 3D view) and one mesh.
+- orientation_window: 3D Models > Snap To Point — Select at least 1 point first.
+- orientation_window: Edit > Align 2 Points To > Y Axis — Select at least 2 points first.
+- orientation_window: Edit > Align 2 Points To > Z Axis — Select at least 2 points first.
+- orientation_window: Edit > Align 2 Points To Negative Axis > -X Axis — Select at least 2 points first.
+- orientation_window: Edit > Align 2 Points To Negative Axis > -Y Axis — Select at least 2 points first.
+- orientation_window: Edit > Align 2 Points To Negative Axis > -Z Axis — Select at least 2 points first.
+- orientation_window: Edit > Align 3 Points To > XY Plane — Select at least 3 points first.
+- orientation_window: Edit > Align 3 Points To > XZ Plane — Select at least 3 points first.
+- orientation_window: Edit > Align 3 Points To > YZ Plane — Select at least 3 points first.
+- orientation_window: Edit > Align Multiple Points > XY Plane  [orange] — Select at least 3 points first.
+- orientation_window: Edit > Align Multiple Points > XZ Plane  [orange] — Select at least 3 points first.
+- orientation_window: Edit > Align Multiple Points > YZ Plane  [orange] — Select at least 3 points first.
+- orientation_window: Edit > Display Distance  [orange] — Select at least 2 points first.
+- orientation_window: Edit > Move 1 Point To > XY Plane — Select at least 1 point first.
+- orientation_window: Edit > Move 1 Point To > YZ Plane — Select at least 1 point first.
+
+## DISABLED (3)
+- main_menu: Python > Custom Tools > (no tools: drop .py files into a tools folder)
+- main_menu: RexJaw > Redo
+- main_menu: RexJaw > Undo
+
+## WORKS (483)
+- autotracking_window: Config > Add Horizontal Pane > 2D plate
+- autotracking_window: Config > Add Horizontal Pane > 3D
+- autotracking_window: Config > Add Vertical Pane > Side
+- autotracking_window: Edit > Clipboard > Copy  [orange]
+- autotracking_window: Edit > Remove Keyframe
+- autotracking_window: Edit > Select All CVs
+- autotracking_window: Options > Enable Image Controls
+- autotracking_window: View > Configure Point Infos > Show Keyframe Status
+- autotracking_window: View > Configure Point Infos > Show Point Names
+- autotracking_window: View > Configure Point Infos > Show Survey Mode
+- autotracking_window: View > Configure Point Infos > Show Weight
+- autotracking_window: View > Show 3D Points > Not At All
+- autotracking_window: View > Show 3D Points > With Distortion
+- autotracking_window: View > Show 3D Points > Without Distortion
+- autotracking_window: View > Show 3D Points Perspectively
+- autotracking_window: View > Show Autotracking Mask
+- autotracking_window: View > Show FOV
+- autotracking_window: View > Show Invalid Points
+- autotracking_window: View > Show Motion Vectors
+- autotracking_window: View > Show Point Infos > All
+- autotracking_window: View > Show Point Infos > None
+- autotracking_window: View > Show Point Infos > Selected
+- autotracking_window: View > Show Points > Of All Pointgroups
+- autotracking_window: View > Show Points > Of Current Pointgroup
+- autotracking_window: View > Show Points > Selected Points Only
+- autotracking_window: View > Show Rolling Shutter Shift
+- autotracking_window: View > Show Tracked 3D Points Only
+- autotracking_window: View > Show Tracking Areas > All
+- autotracking_window: View > Show Tracking Areas > None
+- autotracking_window: View > Show Tracking Areas > Selected
+- autotracking_window: View > Show Tracking Curves
+- button Autotracking: Auto...
+- button Autotracking: Delete Masks
+- button Autotracking: Full Frame
+- button Autotracking: Join Masks
+- button Default: Center Box
+- button Default: Fast
+- button Default: Full Frame
+- button Default: Gauge Marker
+- button Default: Pick +
+- button Default: Pick -
+- button Edit Distortion: Full Frame
+- button Edit Distortion: Undistort
+- button Lineup: 3D Models
+- button Lineup: Full Frame
+- button Lineup: Geo
+- button Lineup: Motion Blur
+- button Orientation: Local
+- button Orientation: Remove Poly
+- distortion_window: Calc > Calc Distortion/Camera Geometry...
+- distortion_window: Calc > Calc Lens Distortion Overscan Bounding Box  [orange]
+- distortion_window: Calc > Lens Calibration
+- distortion_window: Calc > Lens Editor
+- distortion_window: Calc > Lens STMaps (EXR)...
+- distortion_window: Config > Add Horizontal Pane > 2D plate
+- distortion_window: Config > Add Horizontal Pane > 3D
+- distortion_window: Edit > Convert stMap Image File to Matrix...  [orange]
+- distortion_window: Edit > Delete Points > Bottom Row
+- distortion_window: Edit > Delete Points > Lefthand Column
+- distortion_window: Edit > Distortion Conversion...  [orange]
+- distortion_window: Edit > Draw Straight Lines
+- distortion_window: Edit > Transform Matrix Points...  [orange]
+- distortion_window: Options > Automatically Snap Added Points
+- distortion_window: Options > Automatically Snap on Release
+- distortion_window: Options > Enable Image Controls
+- distortion_window: View > Remove Rolling Shutter
+- distortion_window: View > Show Disabled Matrix Points
+- distortion_window: View > Show Distortion Grid
+- distortion_window: View > Show FOV
+- distortion_window: View > Show Matrix
+- distortion_window: View > Undistort Footage
+- lineup_window: Calc > Match Frame All...  [orange]
+- lineup_window: Calc > Show Projected Points
+- lineup_window: Config > Add Horizontal Pane > 2D plate
+- lineup_window: Config > Add Horizontal Pane > 3D
+- lineup_window: Config > Add Horizontal Pane > Front
+- lineup_window: Config > Add Vertical Pane > Side
+- lineup_window: Edit > Edit Mode > Extract Survey From Line
+- lineup_window: Edit > Remove All Stored 3D Poses
+- lineup_window: Edit > Remove Keyframe
+- lineup_window: Edit > Rotomation Editor...  [orange]
+- lineup_window: Edit > Toggle 3D Model Survey Mode...  [orange]
+- lineup_window: Edit > Toggle Endframe
+- lineup_window: Edit > Undo Point Editing
+- lineup_window: Options > Auto Center > 2D Tracking Point
+- lineup_window: Options > Auto Center > 3D Point
+- lineup_window: Options > Auto Center > Off
+- lineup_window: Options > Auto Match Frame
+- lineup_window: Options > Enable Image Controls
+- lineup_window: Options > Force Center 3D if 2D Invisible
+- lineup_window: Options > Match Frame Lineup Points Only
+- lineup_window: Options > Modify Focal Length/Distortion > Make Position  Rotations Consistent
+- lineup_window: Options > Modify Focal Length/Distortion > Make Rotations Consistent
+- lineup_window: Options > Move Object
+- lineup_window: Options > Respect Locks
+- lineup_window: Options > Respect Survey
+- lineup_window: Options > Rotate Camera > Around Target Point
+- lineup_window: Options > Rotate Camera > Nodal
+- lineup_window: Options > Translate Camera > Keep Rotations  Focal Length
+- lineup_window: Options > Translate Camera > Make Rotations  Focal Length Consistent
+- lineup_window: Options > Translate Camera > Make Rotations  Translate Z Consistent
+- lineup_window: Options > Translate Camera > Make Rotations Consistent
+- lineup_window: Options > Whole Shot
+- lineup_window: View > Geometry Over Plate > Flicker
+- lineup_window: View > Remove Rolling Shutter
+- lineup_window: View > Render Motion Blur
+- lineup_window: View > Show 2D Points At All
+- lineup_window: View > Show 3D Models > Current Point Group Only
+- lineup_window: View > Show 3D Models > None
+- lineup_window: View > Show 3D Points > Not At All
+- lineup_window: View > Show 3D Points > With Distortion
+- lineup_window: View > Show 3D Points > Without Distortion
+- lineup_window: View > Show 3D Points Perspectively
+- lineup_window: View > Show Cameras
+- lineup_window: View > Show FOV
+- lineup_window: View > Show FOV Crop Mask
+- lineup_window: View > Show Geo > Current Point Group Only
+- lineup_window: View > Show Geo > None
+- lineup_window: View > Show Horizon Line
+- lineup_window: View > Show Motion Vectors
+- lineup_window: View > Show Point Names > All
+- lineup_window: View > Show Point Names > None
+- lineup_window: View > Show Point Names > Selected
+- lineup_window: View > Show Points > Of All Pointgroups
+- lineup_window: View > Show Points > Of Current Pointgroup
+- lineup_window: View > Show Points > Selected Points Only
+- lineup_window: View > Show Rolling Shutter/Time Shift
+- lineup_window: View > Show Tracked 3D Points Only
+- lineup_window: View > Undistort Footage
+- main_menu: Adjustment > Adjust Camera Path...  [orange]
+- main_menu: Adjustment > Adjust Camera Path...  [orange]
+- main_menu: Adjustment > Adjust Focus Curve Scale  Offset...  [orange]
+- main_menu: Adjustment > Adjust Focus Curve Scale  Offset...  [orange]
+- main_menu: Adjustment > Adjust I/O Curve Scale  Offset...  [orange]
+- main_menu: Adjustment > Adjust I/O Curve Scale  Offset...  [orange]
+- main_menu: Adjustment > Adjust Near Nodal Camera Move...  [orange]
+- main_menu: Adjustment > Adjust Near Nodal Camera Move...  [orange]
+- main_menu: Adjustment > Adjust Piggyback Cameras Constraint...  [orange]
+- main_menu: Adjustment > Adjust Piggyback Cameras Constraint...  [orange]
+- main_menu: Adjustment > Adjust Secondary Stereo Zoom Offset...  [orange]
+- main_menu: Adjustment > Adjust Secondary Stereo Zoom Offset...  [orange]
+- main_menu: Adjustment > Adjust Zoom Curve Scale  Offset...  [orange]
+- main_menu: Adjustment > Adjust Zoom Curve Scale  Offset...  [orange]
+- main_menu: Calc > Calc LSF - Current Point Group...  [orange]
+- main_menu: Calc > Calc LSF - Single Frame Only  [orange]
+- main_menu: Calc > Compare with 3DEqualizer...  [orange]
+- main_menu: Calc > Convert To Stereo  [orange]
+- main_menu: Calc > Disable outliers  [orange]
+- main_menu: Calc > Filter All Curves...
+- main_menu: Calc > Find Badly Tracked Points...
+- main_menu: Calc > Frame Range Calculation > Calc Current Frame
+- main_menu: Calc > Frame Range Calculation > Jump to Calc Range End
+- main_menu: Calc > Frame Range Calculation > Jump to Calc Range Start
+- main_menu: Calc > LSF Sequence Tool...  [orange]
+- main_menu: Calc > Parameter adjustment...  [orange]
+- main_menu: Calc > Pivot editor  [orange]
+- main_menu: Calc > Triangulate Points  [orange]
+- main_menu: Environments > Autotracking
+- main_menu: Environments > Basic
+- main_menu: Environments > Calc
+- main_menu: Environments > Configure Environments...
+- main_menu: Environments > Default
+- main_menu: Environments > Edit Distortion
+- main_menu: Environments > Lineup
+- main_menu: Environments > Motion Curves
+- main_menu: Environments > Orientation
+- main_menu: Environments > Overview
+- main_menu: Environments > Timeline
+- main_menu: Environments > Tracking Only
+- main_menu: Options > Hotkeys...
+- main_menu: Options > Preferences...
+- main_menu: Options > Save Layout As...
+- main_menu: Playback > Adjust Playback Range...  [orange]
+- main_menu: Playback > Export Fast Buffer Compression File...  [orange]
+- main_menu: Playback > First Frame
+- main_menu: Playback > First Frame (Second Shortcut)
+- main_menu: Playback > Import Reference Camera Footage...  [orange]
+- main_menu: Playback > Last Frame
+- main_menu: Playback > Last Frame (Second Shortcut)
+- main_menu: Playback > Next Frame
+- main_menu: Playback > Next Frame (Second Shortcut)
+- main_menu: Playback > Previous Frame
+- main_menu: Playback > Previous Frame (Second Shortcut)
+- main_menu: Python > Run Script File...
+- main_menu: Python > Script DB Installer...  [orange]
+- main_menu: Python > Script Editor  [orange]
+- main_menu: RexJaw > About...
+- main_menu: RexJaw > Export Project > 3DS MAX...  [orange]
+- main_menu: RexJaw > Export Project > After Effects...  [orange]
+- main_menu: RexJaw > Export Project > Alembic...  [orange]
+- main_menu: RexJaw > Export Project > Blender...  [orange]
+- main_menu: RexJaw > Export Project > Cinema 4D...  [orange]
+- main_menu: RexJaw > Export Project > FBX...  [orange]
+- main_menu: RexJaw > Export Project > Fusion...  [orange]
+- main_menu: RexJaw > Export Project > Houdini...  [orange]
+- main_menu: RexJaw > Export Project > LightWave...  [orange]
+- main_menu: RexJaw > Export Project > Maya...  [orange]
+- main_menu: RexJaw > Export Project > Nuke...  [orange]
+- main_menu: RexJaw > Export Project > Softimage XSI...  [orange]
+- main_menu: RexJaw > Export Project > USD...  [orange]
+- main_menu: RexJaw > File > 3DE Ascii > Export...  [orange]
+- main_menu: RexJaw > File > 3DE Ascii > Import...  [orange]
+- main_menu: RexJaw > File > 3DE Ascii > Merge...  [orange]
+- main_menu: RexJaw > File > Export > Export 2D Track Plain Ascii...  [orange]
+- main_menu: RexJaw > File > Export > Export 2D Tracks to After Effects...  [orange]
+- main_menu: RexJaw > File > Export > Export 2D Tracks to Flame...  [orange]
+- main_menu: RexJaw > File > Export > Export 2D Tracks...  [orange]
+- main_menu: RexJaw > File > Export > Export 3D Models as OBJ...  [orange]
+- main_menu: RexJaw > File > Export > Export Convergence Distance  [orange]
+- main_menu: RexJaw > File > Export > Export Distortion as Flame Matchbox Node  [orange]
+- main_menu: RexJaw > File > Export > Export Distortion to After Effects Mesh Warp...  [orange]
+- main_menu: RexJaw > File > Export > Export Kuper...  [orange]
+- main_menu: RexJaw > File > Export > Export Lens...  [orange]
+- main_menu: RexJaw > File > Export > Export Matrix...  [orange]
+- main_menu: RexJaw > File > Export > Export Multiple Tracks To Nuke...  [orange]
+- main_menu: RexJaw > File > Export > Export Nuke CornerPin2D Node Stereo Stabilizing  [orange]
+- main_menu: RexJaw > File > Export > Export Nuke Grid Warp Rolling Shutter  Distortion...  [orange]
+- main_menu: RexJaw > File > Export > Export Nuke LD_3DE4 Lens Distortion Node  [orange]
+- main_menu: RexJaw > File > Export > Export Survey Textfile...  [orange]
+- main_menu: RexJaw > File > Import > Import 2D Tracks...  [orange]
+- main_menu: RexJaw > File > Import > Import 3ality Metadata  [orange]
+- main_menu: RexJaw > File > Import > Import Alembic...  [orange]
+- main_menu: RexJaw > File > Import > Import Distortion from STMap Sequence...  [orange]
+- main_menu: RexJaw > File > Import > Import Kuper...  [orange]
+- main_menu: RexJaw > File > Import > Import Lens...  [orange]
+- main_menu: RexJaw > File > Import > Import Matrix...  [orange]
+- main_menu: RexJaw > File > Import > Import Multiple Reference Frames...  [orange]
+- main_menu: RexJaw > File > Import > Import OBJ Sequence...  [orange]
+- main_menu: RexJaw > File > Import > Import Raw LIDAR Scan...  [orange]
+- main_menu: RexJaw > File > Import > Import Survey Textfile...  [orange]
+- main_menu: RexJaw > File > Import > Import USD...  [orange]
+- main_menu: RexJaw > File > Import > Import Zeiss Extended Metadata...  [orange]
+- main_menu: RexJaw > Import > Geometry (OBJ, Alembic, FBX, PLY, Points)...
+- main_menu: RexJaw > Import > Save 3DE Export Script...
+- main_menu: RexJaw > Import > Survey...
+- main_menu: RexJaw > Import Footage...
+- main_menu: RexJaw > New Project
+- main_menu: RexJaw > Open Project...
+- main_menu: RexJaw > Render > Playblast...
+- main_menu: RexJaw > Render > Redistort CG...
+- main_menu: RexJaw > Render > STMaps...
+- main_menu: RexJaw > Render > Undistorted Plate...
+- main_menu: RexJaw > Render > Wireframe and Cones...
+- main_menu: RexJaw > Save Project As...
+- main_menu: RexJaw > Save Project...
+- main_menu: RexJaw > Scene Export > 2D Tracks, After Effects keyframe data...
+- main_menu: RexJaw > Scene Export > 2D Tracks, Nuke Tracker4 node...
+- main_menu: RexJaw > Scene Export > 2D Tracks, matchmove text layout...
+- main_menu: RexJaw > Scene Export > 2D Tracks, one text file per point...
+- main_menu: RexJaw > Scene Export > 2D Tracks...
+- main_menu: RexJaw > Scene Export > 3DEqualizer (JSON + import script)...
+- main_menu: RexJaw > Scene Export > 3DS MAX script (.ms)...
+- main_menu: RexJaw > Scene Export > After Effects script (.jsx)...
+- main_menu: RexJaw > Scene Export > Alembic (.abc)...
+- main_menu: RexJaw > Scene Export > Blender script (.py)...
+- main_menu: RexJaw > Scene Export > Cinema 4D script (.py)...
+- main_menu: RexJaw > Scene Export > FBX ASCII (.fbx)...
+- main_menu: RexJaw > Scene Export > Flame (ASCII + FBX)...
+- main_menu: RexJaw > Scene Export > Fusion nodes (.setting)...
+- main_menu: RexJaw > Scene Export > Houdini script (.py)...
+- main_menu: RexJaw > Scene Export > LightWave scene (.lws)...
+- main_menu: RexJaw > Scene Export > Maya ASCII (.ma)...
+- main_menu: RexJaw > Scene Export > Nuke lens-distortion node...
+- main_menu: RexJaw > Scene Export > Nuke script (.nk)...
+- main_menu: RexJaw > Scene Export > Repeat Last Export
+- main_menu: RexJaw > Scene Export > Scene Export...
+- main_menu: RexJaw > Scene Export > Softimage XSI script (.py)...
+- main_menu: RexJaw > Scene Export > USD...
+- main_menu: Windows > Attribute Editor...
+- main_menu: Windows > Calc Settings
+- main_menu: Windows > Curve Editor...
+- main_menu: Windows > Deviation Browser...
+- main_menu: Windows > Image Controls Window...
+- main_menu: Windows > Object Browser...
+- main_menu: Windows > Online Help Window...
+- main_menu: Windows > Panels > Attribute Editor
+- main_menu: Windows > Panels > Calc Settings
+- main_menu: Windows > Panels > Constraints
+- main_menu: Windows > Panels > Curve Editor
+- main_menu: Windows > Panels > Deviation Browser
+- main_menu: Windows > Panels > Footage
+- main_menu: Windows > Panels > Geometry
+- main_menu: Windows > Panels > Image Controls
+- main_menu: Windows > Panels > Lens Calibration
+- main_menu: Windows > Panels > Lens Editor
+- main_menu: Windows > Panels > Log
+- main_menu: Windows > Panels > Manual Tracking Controls
+- main_menu: Windows > Panels > Object Browser
+- main_menu: Windows > Panels > Outliers
+- main_menu: Windows > Panels > Pattern Zoom
+- main_menu: Windows > Panels > Pivot Editor
+- main_menu: Windows > Panels > Point Browser
+- main_menu: Windows > Panels > Python Console
+- main_menu: Windows > Panels > Survey
+- main_menu: Windows > Panels > Timeline Editor
+- main_menu: Windows > Panels > Track Frames
+- main_menu: Windows > Parameter Adjustment Window...
+- main_menu: Windows > Point Browser
+- main_menu: Windows > Timeline Editor...
+- manual_tracking: Config > Add Horizontal Pane > 2D plate
+- manual_tracking: Config > Add Horizontal Pane > 3D
+- manual_tracking: Config > Add Horizontal Pane > Side
+- manual_tracking: Config > Add Vertical Pane > Top
+- manual_tracking: Edit > Define Point Defaults...  [orange]
+- manual_tracking: Edit > Deform Track > Deform Track Tool...  [orange]
+- manual_tracking: Edit > Nudge Tool > Nudge Tool Settings...  [orange]
+- manual_tracking: Edit > Push Points Tool...  [orange]
+- manual_tracking: Edit > Redo Point Editing
+- manual_tracking: Edit > Remove Keyframe
+- manual_tracking: Edit > Set Default Tracking Area Size
+- manual_tracking: Edit > Transform 2D Tracks...  [orange]
+- manual_tracking: Edit > Undo Point Editing
+- manual_tracking: Manual Tracking > 3D Orientation Controls
+- manual_tracking: Manual Tracking > Autotracking Controls
+- manual_tracking: Manual Tracking > Distortion Grid Controls
+- manual_tracking: Manual Tracking > Lineup Controls
+- manual_tracking: Manual Tracking > Manual Tracking Controls
+- manual_tracking: Manual Tracking > Overview Controls
+- manual_tracking: Options > Apply ICtrls to Tracking Boxes Only
+- manual_tracking: Options > Auto Center > 2D Tracking Point
+- manual_tracking: Options > Auto Center > 3D Point
+- manual_tracking: Options > Auto Center > Off
+- manual_tracking: Options > Enable Image Controls
+- manual_tracking: Options > Extrapolate Tracking Position > Using Neighboring Points
+- manual_tracking: Options > Force Center 3D if 2D Invisible
+- manual_tracking: Options > Gauge Markers Automatically
+- manual_tracking: Options > Track Points > All Obsolete Ones
+- manual_tracking: Options > Track Points > Only Selected Ones
+- manual_tracking: Tracking > Align Point To Explicit Frame...  [orange]
+- manual_tracking: View > Configure Point Infos > Show Keyframe Status
+- manual_tracking: View > Configure Point Infos > Show Point Names
+- manual_tracking: View > Configure Point Infos > Show Survey Mode
+- manual_tracking: View > Configure Point Infos > Show Tracking Deviation
+- manual_tracking: View > Configure Point Infos > Show Weight
+- manual_tracking: View > Overlay Grid > Grid Color > Black
+- manual_tracking: View > Overlay Grid > Grid Color > Blue
+- manual_tracking: View > Overlay Grid > Grid Color > Cyan
+- manual_tracking: View > Overlay Grid > Grid Color > Gray
+- manual_tracking: View > Overlay Grid > Grid Color > Green
+- manual_tracking: View > Overlay Grid > Grid Color > Light Blue
+- manual_tracking: View > Overlay Grid > Grid Color > Light Green
+- manual_tracking: View > Overlay Grid > Grid Color > Light Red
+- manual_tracking: View > Overlay Grid > Grid Color > Purple
+- manual_tracking: View > Overlay Grid > Grid Color > Red
+- manual_tracking: View > Overlay Grid > Grid Color > Yellow
+- manual_tracking: View > Overlay Grid > Reset Grid
+- manual_tracking: View > Overlay Grid > Rotate Grid CCW
+- manual_tracking: View > Overlay Grid > Rotate Grid CW
+- manual_tracking: View > Overlay Grid > Rotate Grid To Aim Point
+- manual_tracking: View > Overlay Grid > Scale Grid Down
+- manual_tracking: View > Overlay Grid > Scale Grid Up
+- manual_tracking: View > Overlay Grid > Shear Grid CCW
+- manual_tracking: View > Overlay Grid > Shear Grid CW
+- manual_tracking: View > Overlay Grid > Show Circle
+- manual_tracking: View > Overlay Grid > Show Grid
+- manual_tracking: View > Overlay Grid > Snap Grid to Point
+- manual_tracking: View > Show 3D Points > Not At All
+- manual_tracking: View > Show 3D Points > With Distortion
+- manual_tracking: View > Show 3D Points > Without Distortion
+- manual_tracking: View > Show 3D Points Perspectively
+- manual_tracking: View > Show FOV
+- manual_tracking: View > Show FOV Crop Mask
+- manual_tracking: View > Show Images While Dragging
+- manual_tracking: View > Show Invalid Points
+- manual_tracking: View > Show Motion Vectors
+- manual_tracking: View > Show Point Infos > All
+- manual_tracking: View > Show Point Infos > None
+- manual_tracking: View > Show Point Infos > Selected
+- manual_tracking: View > Show Points > Of All Pointgroups
+- manual_tracking: View > Show Points > Of Current Pointgroup
+- manual_tracking: View > Show Points > Selected Points Only
+- manual_tracking: View > Show Rolling Shutter/Time Shift
+- manual_tracking: View > Show Tracked 3D Points Only
+- manual_tracking: View > Show Tracking Boxes
+- manual_tracking: View > Show Tracking Curves > +/- 10 Frames
+- manual_tracking: View > Show Tracking Curves > All Frames
+- manual_tracking: View > Show Tracking Curves > None
+- manual_tracking: View > Unhide All Points  [orange]
+- manual_tracking: View > Unhide Selected Points  [orange]
+- manual_tracking: View > Visualize Tracking Process
+- orientation_window: 3D Models > Align To Global Space
+- orientation_window: 3D Models > Create > Cone
+- orientation_window: 3D Models > Create > Cube
+- orientation_window: 3D Models > Create > Cylinder
+- orientation_window: 3D Models > Create > Import Obj File...
+- orientation_window: 3D Models > Create > Import Raw LIDAR Scan...  [orange]
+- orientation_window: 3D Models > Create > Plane  [orange]
+- orientation_window: 3D Models > Create > Sphere
+- orientation_window: 3D Models > Decimate 3D Model...  [orange]
+- orientation_window: 3D Models > Duplicate
+- orientation_window: 3D Models > Export 3D Models as OBJ...  [orange]
+- orientation_window: 3D Models > Mesh From Points > Blocking Objects...
+- orientation_window: 3D Models > Model Tool > Rotate Model
+- orientation_window: 3D Models > Model Tool > Scale Model
+- orientation_window: 3D Models > Model Tool > Select Model
+- orientation_window: 3D Models > Snap Points > Snap points to mesh along camera ray
+- orientation_window: Edit > 3D Manipulator > None
+- orientation_window: Edit > 3D Manipulator > Rotate
+- orientation_window: Edit > 3D Manipulator > Scale
+- orientation_window: Edit > 3D Manipulator > Translate
+- orientation_window: Edit > Align 2 Points To > X Axis
+- orientation_window: Edit > Manipulator Size > Decrease
+- orientation_window: Edit > Manipulator Size > Increase
+- orientation_window: Edit > Manipulator Size > Reset
+- orientation_window: Edit > Move 1 Point To > Origin
+- orientation_window: Edit > Move 1 Point To > XZ Plane
+- orientation_window: Edit > Set Scale From Distance...
+- orientation_window: Edit > Transform Scene...
+- orientation_window: Geo > Create > Cross Locators...  [orange]
+- orientation_window: Geo > Geo Line Attributes...  [orange]
+- orientation_window: Options > Allow Selection of 3D Models
+- orientation_window: Options > Allow Selection of Constraints
+- orientation_window: Options > Allow Selection of Geo Objects
+- orientation_window: Options > Allow Selection of Points
+- orientation_window: View > Center On Origin
+- orientation_window: View > Center View > Keep Centered On Selected Objects
+- orientation_window: View > Center View > None
+- orientation_window: View > Center View > Parent To Current Object Point Group
+- orientation_window: View > Footage > Remove Rolling Shutter
+- orientation_window: View > Footage > Undistort
+- orientation_window: View > Front View
+- orientation_window: View > Persp
+- orientation_window: View > Perspective View
+- orientation_window: View > Show 3D Models > Current Point Group Only
+- orientation_window: View > Show 3D Models > None
+- orientation_window: View > Show All Cameras
+- orientation_window: View > Show Camera Paths > Current Camera Only
+- orientation_window: View > Show Camera Paths > None
+- orientation_window: View > Show Cameras > All Cameras
+- orientation_window: View > Show Cameras > Current Camera Only
+- orientation_window: View > Show Cameras > Reference Cameras Only
+- orientation_window: View > Show Cameras > Sequence Cameras Only
+- orientation_window: View > Show Constraints
+- orientation_window: View > Show Geo > Current Point Group Only
+- orientation_window: View > Show Geo > None
+- orientation_window: View > Show Grid
+- orientation_window: View > Show Imageplanes > All
+- orientation_window: View > Show Imageplanes > Current Camera Only
+- orientation_window: View > Show Imageplanes > None
+- orientation_window: View > Show Mocap Point Trajectories > All
+- orientation_window: View > Show Mocap Point Trajectories > None
+- orientation_window: View > Show Mocap Point Trajectories > Selected Points Only
+- orientation_window: View > Show Point Groups > All
+- orientation_window: View > Show Point Groups > Current Point Group Only
+- orientation_window: View > Show Point Groups > None
+- orientation_window: View > Show Point Groups Paths > All
+- orientation_window: View > Show Point Groups Paths > Current Point Group Only
+- orientation_window: View > Show Point Groups Paths > None
+- orientation_window: View > Show Point Names
+- orientation_window: View > Show Points > Current Point Group Only
+- orientation_window: View > Show Points > None
+- orientation_window: View > Side View
+- overview_window: Config > Add Horizontal Pane > 2D plate
+- overview_window: Config > Add Horizontal Pane > 3D
+- overview_window: Options > Cache Rendered Frames
+- overview_window: Options > Cache Resolution > Full 1:1
+- overview_window: Options > Cache Resolution > Half 1:2
+- overview_window: Options > Cache Resolution > Quarter 1:4
+- overview_window: Options > Display Cache in Native Resolution
+- overview_window: Render > Save out Depth Maps...  [orange]
+- overview_window: Render > Save out Rendered Frames...  [orange]
+- overview_window: View > Anaglyph Stereoscopic Rendering
+- overview_window: View > Overscan
+- overview_window: View > Remove Rolling Shutter
+- overview_window: View > Render Foreground Mask
+- overview_window: View > Render Motion Blur
+- overview_window: View > Show 3D Models > Current Point Group Only
+- overview_window: View > Show 3D Models > None
+- overview_window: View > Show 3D Points > Not At All
+- overview_window: View > Show 3D Points > With Distortion
+- overview_window: View > Show 3D Points > Without Distortion
+- overview_window: View > Show 3D Points Perspectively
+- overview_window: View > Show FOV
+- overview_window: View > Show FOV Crop Mask
+- overview_window: View > Show Geo > Current Point Group Only
+- overview_window: View > Show Geo > None
+- overview_window: View > Show Horizon Line
+- overview_window: View > Show Point Names
+- overview_window: View > Show Points > Of All Pointgroups
+- overview_window: View > Show Points > Of Current Pointgroup
+- overview_window: View > Show Points > Selected Points Only
+- overview_window: View > Show Tracked 3D Points Only
+- overview_window: View > Undistort Footage

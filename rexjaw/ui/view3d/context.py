@@ -248,7 +248,7 @@ class View3DContext(QObject):
             self.mesh_selection = []
             self.session.remove(ids)
 
-    def duplicate_meshes(self) -> None:
+    def duplicate_meshes(self) -> int:
         """Copies of the selected models, on the spot, selected and ready to move."""
         from rexjaw.core.commands import AddNode
         import copy
@@ -271,6 +271,7 @@ class View3DContext(QObject):
             self.session.batch("Duplicate model" if len(cmds) == 1 else f"Duplicate {len(cmds)} models", cmds)
             self.select_meshes(ids)
             self.set_mesh_tool("move")
+        return len(ids)
 
     def show_meshes(self, display: str, every: bool = False) -> None:
         """Display mode of the selected models (all of them when none is selected)."""
@@ -282,9 +283,11 @@ class View3DContext(QObject):
         if self.selected_meshes():
             self.show_meshes("hidden")
 
-    def show_hidden_meshes(self) -> None:
-        self.session.set_attrs([(m.id, "display", "shaded") for m in self.project.meshes if m.display == "hidden"],
-                               label="Show hidden models")
+    def show_hidden_meshes(self) -> int:
+        cmds = [(m.id, "display", "shaded") for m in self.project.meshes if m.display == "hidden"]
+        if cmds:
+            self.session.set_attrs(cmds, label="Show hidden models")
+        return len(cmds)
 
     def selected_meshes(self):
         p = self.project

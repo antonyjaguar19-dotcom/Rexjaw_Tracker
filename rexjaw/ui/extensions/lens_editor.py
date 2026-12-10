@@ -562,6 +562,7 @@ def install(window):
     def show_editor():
         dock.show()
         dock.raise_()
+        editor.setFocus()
 
     m = window.lens_menu
     m.addAction(window.reg.add("lens.editor", "Lens &Editor", show_editor, default="F7"))

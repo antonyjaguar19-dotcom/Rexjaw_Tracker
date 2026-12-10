@@ -23,7 +23,7 @@ import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QActionGroup, QColor, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QInputDialog, QLineEdit, QMenu, QMessageBox)
+                               QInputDialog, QLineEdit, QMenu, QMessageBox, QVBoxLayout)
 
 from rexjaw.core.commands import AddNode, RemoveNode, SetAttr, SetLocked
 from rexjaw.core.scene import Point, Track2D, point_color
@@ -90,6 +90,7 @@ class MTOptions:
     track_points: str = "selected"     # Track Points: obsolete (All Obsolete Ones) | selected
     extrapolate: str = "current"       # Extrapolate Tracking Position: current | neighbors
     gauge_auto: bool = False           # Gauge Markers Automatically (marker / corner points snap when put down)
+    images_dragging: bool = True       # View > Show Images While Dragging
     fast: bool = False
     full_frame: bool = False
     nudge_px: float = 1.0
@@ -230,6 +231,7 @@ class ManualTracking(ControlWindow):
                         ("deform", "Deform Track"), ("import_keys", "Import Keys"), ("remove_key", "Remove Key"),
                         ("restore", "Restore Track")):
             self._add(f"mt.deform.{k}", text, lambda k=k: self.deform_track(k), **s)
+        self._add("mt.deform_tool", "Deform Track Tool...", self.deform_tool, **s)
         self._add("mt.point_defaults", "Define Point Defaults...", self.point_defaults, **s)
         self._add("mt.distortion_values", "Display Distortion Values...", self.distortion_values, **s)
         self._add("mt.edit_tracks", "Edit 2D Tracks Tool...", self.edit_tracks, **s)
@@ -271,10 +273,8 @@ class ManualTracking(ControlWindow):
         self._choice("mt.points.", "show_points", (("all_groups", "Of All Pointgroups"),
                                                    ("current", "Of Current Pointgroup"),
                                                    ("selected", "Selected Points Only")))
-        act = self._add("mt.images_dragging", "Show Images While Dragging", lambda: None, checkable=True)
-        act.setChecked(True)
-        act.setEnabled(False)
-        act.setToolTip("Always on in RexJaw: the plate follows the frame slider")
+        self._toggle("mt.images_dragging", "Show Images While Dragging", "images_dragging",
+                     lambda: getattr(self.w, "_show_frame", lambda _f: None)(self.w.playback.frame))
         self._toggle("mt.grid.show", "Show Grid", "grid")
         self._toggle("mt.grid.circle", "Show Circle", "circle")
         self._toggle("mt.grid.snap", "Snap Grid to Point", "snap_grid")
@@ -338,8 +338,8 @@ class ManualTracking(ControlWindow):
             "mt.merge_points", "mt.swap_curves", P("Remove Keyframe", "track.delete_key"), None,
             "mt.sync_areas", "mt.default_area", "mt.reset_fov", None,
             "mt.lens_distortion", "mt.llc_to_regular", "mt.regular_to_llc",
-            ("Deform Track", [f"mt.deform.{k}" for k in ("auto_extend", "buffer", "create_key", "deform",
-                                                          "import_keys", "remove_key", "restore")], True),
+            ("Deform Track", ["mt.deform_tool", None] + [f"mt.deform.{k}" for k in (
+                "auto_extend", "buffer", "create_key", "deform", "import_keys", "remove_key", "restore")], True),
             "mt.point_defaults", "mt.distortion_values", "mt.edit_tracks", "mt.anim_img_ctrls",
             ("Insert Track", ["mt.insert_track"], True),
             ("Lock 2D Curve", ["mt.toggle_lock", "mt.unlock_all"], True),
@@ -935,6 +935,17 @@ class ManualTracking(ControlWindow):
         self.ctl.batch(self.reg[f"mt.deform.{step}"].text().split("\t")[0], cmds)
         return True
 
+    def deform_tool(self) -> "DeformTrackPanel":
+        """Deform Track (the button): a small tool window with the steps in
+        order - buffer the track, fix it on some frames and key them, deform."""
+        pan = getattr(self, "_deform_panel", None)
+        if pan is None:
+            pan = self._deform_panel = DeformTrackPanel(self)
+        pan.refresh()
+        pan.show()
+        pan.raise_()
+        return pan
+
     def edit_tracks(self, values: dict | None = None) -> bool:
         """Edit 2D Tracks Tool...: move and/or smooth the selected tracks in a range."""
         from rexjaw.core.track.edit_scripts import edit_track
@@ -1120,18 +1131,19 @@ class ManualTracking(ControlWindow):
 
     # --------------------------------------------- image controls animation
 
-    def anim_img_ctrls(self) -> None:
-        """Image Controls Animation Tool: key the camera's image controls at
-        this frame (they then follow their keys), or remove the keys."""
-        from PySide6.QtWidgets import QInputDialog
-
-        cam = self.w.active_camera()
-        if cam is None:
-            return
-        items = ["Key image controls at this frame", "Remove key at this frame", "Remove all keys"]
-        what, ok = QInputDialog.getItem(self.w, "Image Controls Animation Tool", "Image controls:", items, 0, False)
-        if ok:
-            self.key_image_controls(items.index(what))
+    def anim_img_ctrls(self):
+        """Image Controls Animation Tool: interactive live panel for keying
+        image-control curves across frames (3DE: Image Controls Animation Tool)."""
+        if self.w.active_camera() is None:
+            self.ctl.message("Image Controls Animation Tool: select a camera first.")
+            return None
+        dlg = getattr(self, "_ic_anim_dlg", None)
+        if dlg is None:
+            dlg = self._ic_anim_dlg = ImageControlsAnimDialog(self)
+        dlg.sync()
+        dlg.show()
+        dlg.raise_()
+        return dlg
 
     def key_image_controls(self, mode: int = 0, frame: int | None = None) -> int:
         from rexjaw.core import image_controls as IC
@@ -1537,7 +1549,7 @@ class ManualTracking(ControlWindow):
 
 
 # the Manual Tracking window's button columns (3DE R7, Basic environment)
-EDGE_LEFT = (("*mt.deform.deform", "Deform Track"), ("*mt.toggle_lock", "Lock Curve"), ("*mt.toggle_hide", "Hide"),
+EDGE_LEFT = (("*mt.deform_tool", "Deform Track"), ("*mt.toggle_lock", "Lock Curve"), ("*mt.toggle_hide", "Hide"),
              ("*mt.anim_img_ctrls", "Anim Img Ctrls"), ("*mt.edit_tracks", "Edit Tracks"),
              ("*mt.point_defaults", "Point Defaults"), ("*mt.align_key", "Align to Key"))
 EDGE_RIGHT = (("mt.chroma_reset", "Reset"), ("mt.pick_plus", "Pick +"), ("mt.pick_minus", "Pick -"), None,
@@ -1549,6 +1561,199 @@ EDGE_ROWS = (("bottom-left", (("track.end_here", "End Point"), ("track.delete_ke
                               ("mt.gauge", "Gauge Marker"))),
              ("bottom-center", (("track.one_back", "◀"), ("mt.track", "Track"), ("track.one_forward", "▶"),
                                 None, ("mt.fast", "Fast"))))
+
+
+class DeformTrackPanel(QDialog):
+    """Deform Track tool window. 1 Buffer Track keeps the selected points'
+    tracks as they are; 2 move a point where it should be on a frame and
+    Create Key there (as many frames as needed); 3 Deform bends the buffered
+    track through the keys (Auto Extend also carries it past the first and
+    last key). Restore Track brings the buffered track back."""
+
+    def __init__(self, mt: "ManualTracking"):
+        from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton
+
+        super().__init__(mt.w)
+        self.mt = mt
+        self.setWindowTitle("Deform Track")
+        self.setWindowFlag(Qt.Tool, True)
+        self.setModal(False)
+        lay = QVBoxLayout(self)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setMinimumWidth(300)
+        lay.addWidget(self.info)
+        grid = QGridLayout()
+        self.buttons = {}
+        for i, (k, text) in enumerate((("buffer", "1  Buffer Track"), ("create_key", "2  Create Key"),
+                                       ("remove_key", "Remove Key"), ("import_keys", "Import Keys"),
+                                       ("deform", "3  Deform"), ("auto_extend", "Auto Extend"),
+                                       ("restore", "Restore Track"))):
+            b = QPushButton(text)
+            b.setProperty("orange", True)
+            b.clicked.connect(lambda _c=False, k=k: self._run(k))
+            grid.addWidget(b, i // 2, i % 2)
+            self.buttons[k] = b
+        lay.addLayout(grid)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.close)
+        close.button(QDialogButtonBox.Close).clicked.connect(self.close)
+        lay.addWidget(close)
+        mt.w.session.undo_stack.subscribe(self._later)
+        mt.w.playback.frame_changed.connect(lambda _f: self._later())
+
+    def _later(self) -> None:
+        if self.isVisible():
+            self.refresh()
+
+    def _run(self, step: str) -> None:
+        if not self.mt.deform_track(step):
+            self.refresh(note=self.mt.w.statusBar().currentMessage())
+        else:
+            self.refresh()
+
+    def refresh(self, note: str = "") -> None:
+        from rexjaw.core.track import edit_scripts as ES
+
+        pts = self.mt.ctl.selected_points()
+        cam = self.mt.w.active_camera()
+        lines = []
+        if not pts or cam is None:
+            lines.append("Select the point(s) to deform in the Object Browser or the view.")
+            buffered = False
+        else:
+            buffered = True
+            for p in pts[:6]:
+                st = ES.deform_state(self.mt.project, p.id, cam.id)
+                if st is None:
+                    buffered = False
+                    lines.append(f"<b>{p.name}</b>: not buffered")
+                else:
+                    keys = sorted(int(k) for k in st.get("keys", {}))
+                    ks = ", ".join(str(k) for k in keys[:12]) + (" ..." if len(keys) > 12 else "")
+                    lines.append(f"<b>{p.name}</b>: buffered, keys: {ks or 'none yet'}")
+            if len(pts) > 6:
+                lines.append(f"... and {len(pts) - 6} more")
+        lines.append("")
+        lines.append("1 Buffer Track, 2 move the point where it belongs and Create Key on each frame you fix, "
+                     "3 Deform.")
+        if note:
+            lines.append(f"<span style='color:#e8a33a'>{note}</span>")
+        self.info.setText("<br>".join(lines))
+        for k in ("create_key", "remove_key", "import_keys", "deform", "auto_extend", "restore"):
+            self.buttons[k].setEnabled(buffered)
+        self.buttons["buffer"].setEnabled(bool(pts) and cam is not None)
+
+
+class ImageControlsAnimDialog(QDialog):
+    """3DE's Image Controls Animation Tool: live sliders for animated color controls
+    plus Key-, Key+, Key All, Remove Keys and Reset Animation."""
+
+    _SPECS = (
+        ("ic_exposure", "Exposure", -5.0, 5.0, 0.05),
+        ("ic_gamma", "Gamma", 0.1, 8.0, 0.05),
+        ("ic_contrast", "Contrast", 0.0, 4.0, 0.05),
+        ("ic_saturation", "Saturation", 0.0, 4.0, 0.05),
+        ("ic_red", "Red", -1.0, 1.0, 0.02),
+        ("ic_green", "Green", -1.0, 1.0, 0.02),
+        ("ic_blue", "Blue", -1.0, 1.0, 0.02),
+        ("ic_brightness", "Brightness", -1.0, 1.0, 0.02),
+        ("ic_sharpen", "Sharpen", -5.0, 5.0, 0.1),
+    )
+
+    def __init__(self, mt: "ManualTracking"):
+        from PySide6.QtWidgets import QHBoxLayout, QPushButton
+
+        super().__init__(mt.w)
+        self.mt = mt
+        self.setWindowTitle("Image Controls Animation Tool")
+        self.setWindowFlag(Qt.Tool, True)
+        self.setModal(False)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.spins: dict[str, QDoubleSpinBox] = {}
+        for attr, label, lo, hi, step in self._SPECS:
+            sp = QDoubleSpinBox()
+            sp.setRange(lo, hi)
+            sp.setSingleStep(step)
+            sp.setDecimals(3)
+            sp.valueChanged.connect(lambda v, k=attr: self._set_key(k, v))
+            self.spins[attr] = sp
+            form.addRow(label, sp)
+        lay.addLayout(form)
+        row1 = QHBoxLayout()
+        for text, fn in (("Key-", lambda: self._jump(-1)), ("Reset Animation", self._reset_all),
+                         ("Key+", lambda: self._jump(1))):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _c=False, fn=fn: fn())
+            row1.addWidget(b)
+        lay.addLayout(row1)
+        row2 = QHBoxLayout()
+        for text, fn in (("Remove Keys", lambda: self._action(1)), ("Key All", lambda: self._action(0))):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _c=False, fn=fn: fn())
+            row2.addWidget(b)
+        lay.addLayout(row2)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.close)
+        close.button(QDialogButtonBox.Close).clicked.connect(self.close)
+        lay.addWidget(close)
+        mt.w.playback.frame_changed.connect(lambda _f: self.sync())
+        mt.w.active_camera_changed.connect(lambda _c: self.sync())
+        mt.w.session.subscribe(self.sync)
+        self.sync()
+
+    def _set_key(self, attr: str, value: float) -> None:
+        from rexjaw.core.commands import SetCurve
+        from rexjaw.core.scene import Curve
+
+        cam = self.mt.w.active_camera()
+        if cam is None:
+            return
+        f = int(self.mt.w.playback.frame)
+        c = cam.curves.get(attr)
+        d = dict(zip(c.frames.tolist(), c.values.tolist())) if c is not None and len(c) else {}
+        d[f] = float(value)
+        ks = sorted(d)
+        self.mt.w.session.batch(f"Animate {attr}", [SetCurve(cam.id, attr,
+                                                             Curve(np.array(ks), np.array([d[q] for q in ks]),
+                                                                   "linear"))])
+        self.sync()
+
+    def _action(self, mode: int) -> None:
+        self.mt.key_image_controls(mode)
+        self.sync()
+
+    def _reset_all(self) -> None:
+        self.mt.key_image_controls(2)
+        self.sync()
+
+    def _jump(self, direction: int) -> None:
+        from rexjaw.core import image_controls as IC
+
+        cam = self.mt.w.active_camera()
+        if cam is None:
+            return
+        cur = int(self.mt.w.playback.frame)
+        frames = sorted({int(f) for k in IC.ANIMATABLE for f in getattr(cam.curves.get(k), "frames", [])})
+        cand = [f for f in frames if (f > cur if direction > 0 else f < cur)]
+        if cand:
+            self.mt.w.playback.seek(cand[0] if direction > 0 else cand[-1])
+
+    def sync(self) -> None:
+        from rexjaw.core import image_controls as IC
+
+        cam = self.mt.w.active_camera()
+        f = int(self.mt.w.playback.frame)
+        vals = IC.at_frame(cam, f) if cam is not None else IC.NEUTRAL
+        for attr, sp in self.spins.items():
+            sp.blockSignals(True)
+            sp.setEnabled(cam is not None)
+            sp.setValue(float(vals.get(attr, IC.NEUTRAL[attr])))
+            c = cam.curves.get(attr) if cam is not None else None
+            keyed = c is not None and f in set(c.frames.tolist())
+            sp.setStyleSheet("background-color:#7a2222;" if keyed else "")
+            sp.blockSignals(False)
 
 
 class ChromaPick:

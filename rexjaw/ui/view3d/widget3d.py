@@ -88,6 +88,7 @@ class View3DWidget(QOpenGLWidget):
     def set_kind(self, kind: str) -> None:
         if kind == self.vc.kind:
             return
+        self.vc.ortho = None
         self.vc.kind = kind
         self._framed = False
         self.kind_changed.emit(kind)

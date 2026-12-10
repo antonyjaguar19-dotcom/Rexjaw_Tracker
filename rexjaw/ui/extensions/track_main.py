@@ -290,7 +290,12 @@ class TrackController(QObject):
                        D.set_point_settings_cmds(self.project, [p.id for p in pts], hidden=hidden))
 
     def show_hidden(self) -> None:
-        self.set_hidden(False, [p for p in self.project.points() if D.is_hidden(self.project, p.id)])
+        pts = [p for p in self.project.points() if D.is_hidden(self.project, p.id)]
+        if not pts:
+            self.message("Unhide All Points: no hidden points.")
+            return
+        self.set_hidden(False, pts)
+        self.message(f"Unhid {len(pts)} point(s)")
 
     def stop(self) -> None:
         if self.busy:
@@ -401,7 +406,11 @@ class TrackController(QObject):
             t = p.tracks.get(cam.id)
             if t is not None and bool(t.keyed[t.frames == self.frame].any()):
                 pts.append(p)
+        if not pts:
+            self.message(f"Remove Keyframe: no keyframe at frame {self.frame}.")
+            return
         self.batch("Delete key", [c for p in pts for c in D.toggle_key_cmds(self.project, p, cam.id, self.frame)])
+        self.message(f"Removed keyframe at frame {self.frame}")
 
     def toggle_valid(self, frames=None, valid=None) -> None:
         cam = self.camera()

@@ -182,6 +182,13 @@ class PreferencesDialog(QDialog):
                                   "drivers that draw the image wrongly)")
         self.legacy_gl.toggled.connect(self._changed)
         look.row("Use Legacy OpenGL Image Rendering", self.legacy_gl)
+        # RexJaw only, below 3DE's rows
+        c = QCheckBox()
+        c.setChecked(bool(prefs.hint_popups))
+        c.setToolTip("Status bar messages (such as 'select a point first') also pop up over the views")
+        c.toggled.connect(self._changed)
+        look.row("Show Messages Over The Views", c)
+        self.look_checks["hint_popups"] = c
         self._rule(look)
         look.row("Window Look", self.look)
         look.row("Show Tool Tips", self.tooltips)

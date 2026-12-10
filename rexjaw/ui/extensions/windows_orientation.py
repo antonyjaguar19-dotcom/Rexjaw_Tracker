@@ -77,6 +77,10 @@ class OrientationWindow(ControlWindow):
             self.ctx.changed.connect(self._from_context)
             self._apply_selection()
         window.playback.frame_changed.connect(self._keep_centered)
+        if hasattr(window, "view_area") and window.view_area is not None:
+            window.view_area.pane_changed.connect(lambda *_a: self._sync_persp())
+            window.view_area.layout_changed.connect(lambda *_a: self._sync_persp())
+            self._sync_persp()
 
     # ------------------------------------------------------------- context
 
@@ -206,6 +210,8 @@ class OrientationWindow(ControlWindow):
         for k, text in (("camera", "Look Through Current Camera"), ("front", "Front View"), ("side", "Side View"),
                         ("top", "Top View"), ("perspective", "Perspective View")):
             self._add(f"or.view.{k}", text, lambda k=k: self.set_view(k))
+        self._add("or.view.persp", "Persp", self.toggle_persp,
+                  tip="Toggle perspective and orthogonal projection on the 3D view", checkable=True).setChecked(True)
         self._toggle("or.show_grid", "Show Grid", "grid")
         self._toggle("or.all_cameras", "Show All Cameras", "all_cameras")
         self._choice("or.cameras.", "cameras", (("current", "Current Camera Only"), ("ref", "Reference Cameras Only"),
@@ -276,7 +282,8 @@ class OrientationWindow(ControlWindow):
         view = self._menu("View", [
             "or.reset_view", "or.center_origin", "or.center_selected",
             ("Center View", ["or.center_view.none", "or.center_view.selected", "or.center_view.parent"]),
-            "or.view.camera", "or.view.front", "or.view.side", "or.view.top", None,
+            "or.view.camera", "or.view.front", "or.view.side", "or.view.top", "or.view.perspective",
+            "or.view.persp", None,
             "or.show_grid", "or.all_cameras",
             ("Show Cameras", ["or.cameras.current", "or.cameras.ref", "or.cameras.seq", "or.cameras.all"]),
             ("Show Camera Paths", ["or.cpaths.none", "or.cpaths.current", "or.cpaths.all"]),
@@ -367,6 +374,8 @@ class OrientationWindow(ControlWindow):
             if tool is not None and hasattr(tool, "size"):
                 tool.size = self.o.manip_size
             self.ctx.changed.emit()
+        self.message("Manipulator size reset to 1.0x" if factor == 0.0
+                     else f"Manipulator size: {self.o.manip_size:.2f}x")
 
     def _selected_points(self):
         p = self.project
@@ -424,7 +433,14 @@ class OrientationWindow(ControlWindow):
             return False
 
     def bake_scene(self) -> bool:
-        return self._batch("Bake scene", MT.bake_scene_cmds(self.project))
+        cmds = MT.bake_scene_cmds(self.project)
+        if not cmds:
+            self.message("Bake Scene: solve points first (nothing to bake).")
+            return False
+        ok = self._batch("Bake scene", cmds)
+        if ok:
+            self.message("Baked solved scene into exact survey points and 3D models")
+        return ok
 
     def transform_survey(self, values: dict | None = None) -> bool:
         pts = [q for q in self._selected_points() if q.survey != "free"]
@@ -1007,6 +1023,9 @@ class OrientationWindow(ControlWindow):
         ids = MT.linked_points(cons)
         if ids:
             self.w.browser.select(ids)
+            self.message(f"Selected {len(ids)} linked point(s)")
+        else:
+            self.message("Select Linked Points: no constraint points to select.")
 
     def _constraint_ids(self) -> list[str]:
         return [c.id for c in getattr(self.project, "constraints", [])]
@@ -1026,22 +1045,93 @@ class OrientationWindow(ControlWindow):
         ids = self._constraint_ids()
         if ids:
             self.w.browser.select(ids)
+            self.message(f"Selected {len(ids)} constraint(s)")
+        else:
+            self.message("Select All Constraints: no constraints in project.")
 
-    def create_constraint(self, kind: str) -> None:
-        act = self.reg.actions.get("solve.add_constraint")
-        before = set(self._constraint_ids())
-        if act is not None:
-            act.trigger()
-        new = [c for c in self.project.constraints if c.id not in before]
-        for c in new:
-            if c.kind != kind:
-                self.w.session.batch("Constraint type", [SetAttr(c.id, "kind", kind)])
+    def create_constraint(self, kind: str, values: dict | None = None):
+        pts = [q.id for q in self._selected_points()]
+        if kind == "distance" and len(pts) != 2:
+            self.message("Create Distance Constraint: select exactly two points.")
+            return None
+        if kind == "plane" and len(pts) < 3:
+            self.message("Create Plane Constraint: select three or more points.")
+            return None
+        if kind == "line" and len(pts) < 2:
+            self.message("Create Line Constraint: select two or more points.")
+            return None
+        dist = 100.0
+        if kind == "distance":
+            a, b = (self.project.find(i) for i in pts)
+            if a.solved and b.solved:
+                dist = float(np.linalg.norm(np.subtract(a.pos, b.pos)))
+        if values is None:
+            if kind == "distance":
+                values = self._ask("Create Distance Constraint", (
+                    ("name", "Name", "text", self.project.unique_name("constraint", "Distance"), None),
+                    ("value", f"Distance ({self.project.units})", "float", dist, (1e-4, 1e9)),
+                    ("weight", "Weight", "float", 1.0, (0.001, 1e6))))
+            else:
+                label = "Plane Constraint" if kind == "plane" else f"{kind.title()} Constraint"
+                values = self._ask(f"Create {label}", (
+                    ("name", "Name", "text", self.project.unique_name("constraint", kind.title()), None),
+                    ("weight", "Weight", "float", 1.0, (0.001, 1e6))))
+            if values is None:
+                return None
+        val = float(values.get("value", dist if kind == "distance" else 0.0))
+        wt = float(values.get("weight", 1.0))
+        c = self.w.session.add_constraint(kind, pts, name=str(values.get("name", "")), value=val, weight=wt)
+        self.message(f"Created {kind} constraint '{c.name}'")
+        return c
 
     # ---------------------------------------------------------------- view
+
+    def _sync_persp(self) -> None:
+        act = self.reg.actions.get("or.view.persp")
+        if act is None:
+            return
+        p = self._pane()
+        v = p.content if p is not None and hasattr(p.content, "vc") else None
+        if v is None:
+            vs = self._views()
+            v = vs[0] if vs else None
+        persp = True if v is None else (False if v.vc.kind != "camera" and v.vc.is_ortho else True)
+        if act.isChecked() != persp:
+            act.blockSignals(True)
+            act.setChecked(persp)
+            act.blockSignals(False)
+
+    def toggle_persp(self) -> None:
+        p = self._pane()
+        v = p.content if p is not None and hasattr(p.content, "vc") else None
+        if v is None:
+            vs = [w for w in self._views() if w.vc.kind != "camera"]
+            v = vs[0] if vs else None
+        if v is None:
+            self.message("Persp: switch a pane to a 3D view first.")
+            return
+        if v.vc.kind == "camera":
+            self.w.view_area.set_pane_type(p.index, "perspective")
+            v = p.content
+            if hasattr(v, "vc"):
+                v.vc.set_ortho(False)
+                v.update()
+            self._sync_persp()
+            self.message("Switched to 3D perspective projection")
+            return
+        v.vc.set_ortho(not v.vc.is_ortho)
+        v.update()
+        self._sync_persp()
+        self.message(f"3D projection: {'Orthographic' if v.vc.is_ortho else 'Perspective'}")
 
     def set_view(self, kind: str) -> None:
         p = self._pane()
         self.w.view_area.set_pane_type(p.index, kind)
+        v = p.content if hasattr(p.content, "vc") else None
+        if v is not None:
+            v.vc.ortho = False if kind == "perspective" else None
+            v.update()
+        self._sync_persp()
 
     def reset_view(self) -> None:
         for v in self._views():

@@ -182,9 +182,19 @@ def install(window):
                              ("scale", "Scale", "R")):
         mm.addAction(reg.add(f"model.{mode}", f"{label} Model", lambda mode=mode: ctx.set_mesh_tool(mode),
                              f"{label} models in a 3D view ({key} with the mouse over the view)"))
-    mm.addAction(reg.add("model.duplicate", "Duplicate Model", ctx.duplicate_meshes,
+    def dup_models():
+        n = ctx.duplicate_meshes()
+        window.statusBar().showMessage(
+            f"Duplicated {n} 3D model(s)" if n else "Duplicate Model: select 3D models first.", 5000)
+
+    def show_hidden():
+        n = ctx.show_hidden_meshes()
+        window.statusBar().showMessage(
+            f"Showed {n} hidden 3D model(s)" if n else "Show Hidden Models: all 3D models are visible.", 5000)
+
+    mm.addAction(reg.add("model.duplicate", "Duplicate Model", dup_models,
                          "Copy the selected models (Ctrl+D over a 3D view)"))
-    mm.addAction(reg.add("model.show_hidden", "Show Hidden Models", ctx.show_hidden_meshes,
+    mm.addAction(reg.add("model.show_hidden", "Show Hidden Models", show_hidden,
                          "Shift+H over a 3D view"))
     window.browser.selection_changed.connect(ctx.browser_selected)
 

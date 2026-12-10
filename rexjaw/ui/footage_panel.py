@@ -284,3 +284,6 @@ class FootagePanel(QWidget):
         self.cache_cleared.emit()
         self.plates.clear_buffers()
         self.refresh_cache()
+        win = self.window()
+        if hasattr(win, "statusBar"):
+            win.statusBar().showMessage("Image buffers and render cache cleared", 4000)

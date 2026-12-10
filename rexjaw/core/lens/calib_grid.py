@@ -170,19 +170,24 @@ def calibrate_grid(model_name: str, detections: list[GridDetection], ctx: LensCo
     p0 = model.defaults()
     p0.update(start or {})
     names = [s.name for s in model.params if s.name in (solve if solve is not None else default_solve(model_name))]
+    specs = {s.name: s for s in model.params}
     cx, cy = frame_geometry(ctx)[:2]
     pa = float(ctx.pixel_aspect)
     Hs = [_homography(d.board, d.corners) for d in detections]
-    focal_mm = float(ctx.focal_mm)
+    focal_mm = float(np.clip(ctx.focal_mm, 0.1, 5000.0))
     if solve_focal:
         fpx = zhang_focal(Hs, cx, cy, pa)
         if fpx is not None and 0.05 < fpx / ctx.width_px < 50:
-            focal_mm = fpx * ctx.filmback_mm[0] / ctx.width_px
+            focal_mm = float(np.clip(fpx * ctx.filmback_mm[0] / ctx.width_px, 0.11, 4999.0))
 
     n_d = len(names)
     x0 = [p0[n] for n in names]
+    lo = [float(specs[n].minimum) for n in names]
+    hi = [float(specs[n].maximum) for n in names]
     if solve_focal:
-        x0.append(math.log(focal_mm))
+        x0.append(math.log(float(np.clip(focal_mm, 0.11, 4999.0))))
+        lo.append(math.log(0.1))
+        hi.append(math.log(5000.0))
         fx0, _ = _pixel_focal(ctx, focal_mm)
         for H in Hs:
             r, t = _init_pose(H, cx, cy, pa, fx0)
@@ -193,7 +198,15 @@ def calibrate_grid(model_name: str, detections: list[GridDetection], ctx: LensCo
         for H in Hs:
             x0.extend(H.reshape(-1)[:8])
         per = 8
-    x0 = np.array(x0, np.float64)
+    lo.extend([-np.inf] * (per * len(detections)))
+    hi.extend([np.inf] * (per * len(detections)))
+    lo_arr = np.asarray(lo, np.float64)
+    hi_arr = np.asarray(hi, np.float64)
+    x0 = np.asarray(x0, np.float64)
+    finite_lo = np.isfinite(lo_arr)
+    finite_hi = np.isfinite(hi_arr)
+    x0[finite_lo] = np.maximum(x0[finite_lo], lo_arr[finite_lo] + 1e-6)
+    x0[finite_hi] = np.minimum(x0[finite_hi], hi_arr[finite_hi] - 1e-6)
     board3 = [np.c_[d.board, np.zeros(len(d.board))] for d in detections]
 
     def unpack(x):
@@ -203,7 +216,7 @@ def calibrate_grid(model_name: str, detections: list[GridDetection], ctx: LensCo
         k = n_d
         f = focal_mm
         if solve_focal:
-            f = math.exp(x[k])
+            f = float(np.clip(math.exp(x[k]), 0.1, 5000.0))
             k += 1
         return p, f, k
 
@@ -227,7 +240,7 @@ def calibrate_grid(model_name: str, detections: list[GridDetection], ctx: LensCo
         r = np.concatenate(out)
         return np.where(np.isfinite(r), r, 1e3)
 
-    sol = least_squares(residual, x0, method="trf", x_scale="jac", max_nfev=400 * len(x0))
+    sol = least_squares(residual, x0, bounds=(lo_arr, hi_arr), method="trf", x_scale="jac", max_nfev=400 * len(x0))
     p, f, k = unpack(sol.x)
     c = dataclasses.replace(ctx, focal_mm=f)
     res, per_frame = [], {}

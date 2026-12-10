@@ -81,6 +81,7 @@ class Prefs:
     display_bg: str = ""              # Display Area Background (#rrggbb), "" = the look's
     collapse_menus: bool = False      # window header menus in one menu button
     auto_close_progress: bool = True  # progress windows close when the work is done
+    hint_popups: bool = True          # status bar messages also pop up over the views
     auto_save_layout: bool = True     # the window layout is kept on exit
     latest_scripts_only: bool = False  # Python > Installed Scripts: newest version of each only
     switch_attr_tab: bool = True      # the Attribute Editor shows the tab of what is selected

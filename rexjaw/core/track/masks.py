@@ -134,9 +134,20 @@ def split(mask: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
     return a, b
 
 
+def mask_visible_at(mask: dict[str, Any], frame: int) -> bool:
+    """Whether a mask is visible/active at `frame`, following keyed visibility."""
+    vk = mask.get("vis_keys")
+    if vk:
+        keys = sorted(int(k) for k in vk)
+        prior = [k for k in keys if k <= frame]
+        if prior:
+            return bool(vk[str(prior[-1])])
+    return bool(mask.get("visible", True))
+
+
 def mask_shape(mask: dict[str, Any], frame: int) -> np.ndarray | None:
     """(N, 2) polygon at a frame, or None when the mask is inactive there."""
-    if not mask.get("enabled", True):
+    if not mask.get("enabled", True) or not mask_visible_at(mask, frame):
         return None
     if not (int(mask.get("first", -10**9)) <= frame <= int(mask.get("last", 10**9))):
         return None

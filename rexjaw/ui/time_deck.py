@@ -72,6 +72,7 @@ def tick_step(frames: int, width: float, label_px: float = 46.0) -> int:
 
 class TimeDeck(QWidget):
     seek = Signal(int)
+    drag_state = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -83,6 +84,9 @@ class TimeDeck(QWidget):
         self.counts: dict[int, int] = {}
         self.errors: dict[int, float] = {}
         self.states: dict[int, str] = {}
+        self.rootframes: tuple[int | None, int | None] = (None, None)
+        self.pose_frames: set[int] = set()
+        self._dragging = False
         self._win = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -109,6 +113,17 @@ class TimeDeck(QWidget):
 
         sel = [proj.try_find(i) for i in self._win.browser.selected_ids()] if cam is not None else []
         self.states = track_states([n for n in sel if isinstance(n, Point)], cam.id) if cam is not None else {}
+        if cam is not None:
+            from rexjaw.core.scene import NO_FRAME
+
+            ra = cam.rootframe_a if getattr(cam, "rootframe_a", NO_FRAME) != NO_FRAME else None
+            rb = cam.rootframe_b if getattr(cam, "rootframe_b", NO_FRAME) != NO_FRAME else None
+            self.rootframes = (ra, rb)
+            nav = getattr(self._win, "lineup_nav", None)
+            self.pose_frames = set(getattr(nav, "pose_frames", {}).get(cam.id, ()))
+        else:
+            self.rootframes = (None, None)
+            self.pose_frames = set()
         self.update()
 
     def set_state(self, first: int, last: int, cached: set[int]) -> None:
@@ -150,7 +165,9 @@ class TimeDeck(QWidget):
             h = (bottom - top) * c / tallest
             p.fillRect(QRectF(self.x_of(f), bottom - h, max(1.0, w - (1 if w > 4 else 0)), h), col)
         self._errors(p, top, bottom, w)
+        self._rootframes(p, w)
         self._track_bar(p, w)
+        self._poses(p, w)
         for f in self.cached:
             if self.first <= f <= self.last:
                 p.fillRect(QRectF(self.x_of(f), self.height() - CACHE, max(1.0, w + 0.5), CACHE), QColor(theme.MUTED))
@@ -192,6 +209,24 @@ class TimeDeck(QWidget):
             if s == "key" and self.first <= f <= self.last:
                 p.fillRect(QRectF(self.x_of(f) + w / 2 - 1.5, y, 3, BAR), QColor(theme.KEY))
 
+    def _rootframes(self, p: QPainter, w: float) -> None:
+        h = self.height() - CACHE - BAR - 1 - RULER
+        for idx, rf in enumerate(self.rootframes):
+            if rf is not None and self.first <= rf <= self.last:
+                x = self.x_of(rf) + w / 2 - 1.5
+                p.fillRect(QRectF(x, RULER, 3.0, h), QColor("#3a9c46"))
+                p.setPen(QColor("#52c462"))
+                p.setFont(theme.ui_font(7, True))
+                p.drawText(QPointF(x + 4, RULER + 9), "A" if idx == 0 else "B")
+
+    def _poses(self, p: QPainter, w: float) -> None:
+        if not self.pose_frames:
+            return
+        y = self.height() - CACHE - BAR - 1
+        for f in self.pose_frames:
+            if self.first <= f <= self.last:
+                p.fillRect(QRectF(self.x_of(f) + w / 2 - 1.5, y, 3.0, BAR), QColor("#d94038"))
+
     def _playhead(self, p: QPainter, w: float) -> None:
         if not self.first <= self.frame <= self.last:
             return
@@ -227,8 +262,15 @@ class TimeDeck(QWidget):
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.LeftButton:
+            self._dragging = True
+            self.drag_state.emit(True)
             self.seek.emit(self.frame_at(e.position().x()))
 
     def mouseMoveEvent(self, e) -> None:
         if e.buttons() & Qt.LeftButton:
             self.seek.emit(self.frame_at(e.position().x()))
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and self._dragging:
+            self._dragging = False
+            self.drag_state.emit(False)

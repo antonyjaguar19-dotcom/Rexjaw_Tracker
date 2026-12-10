@@ -18,6 +18,7 @@ class PlaybackController(QObject):
         self.fps = 24.0
         self.direction = 0          # 0 stopped, 1 forward, -1 backward
         self.loop = True
+        self.swing = False
         self.frame_step = 1          # the camera's Step (Attribute Editor): frames per step
         self.realtime = True
         self.preroll_seconds = 1.0   # real time: decode this much ahead before the clock starts
@@ -59,10 +60,16 @@ class PlaybackController(QObject):
     def step(self, delta: int) -> None:
         self.stop()
         f = self.frame + delta * max(1, int(self.frame_step))
-        if f > self.last:
-            f = self.first if self.loop else self.last
-        elif f < self.first:
-            f = self.last if self.loop else self.first
+        if self.swing:
+            if f > self.last:
+                f = max(self.first, 2 * self.last - f)
+            elif f < self.first:
+                f = min(self.last, 2 * self.first - f)
+        else:
+            if f > self.last:
+                f = self.first if self.loop else self.last
+            elif f < self.first:
+                f = self.last if self.loop else self.first
         self.seek(f)
 
     def play(self, direction: int = 1) -> None:
@@ -96,6 +103,12 @@ class PlaybackController(QObject):
         n = self.last - self.first + 1
         if self.first <= f <= self.last:
             return f
+        if self.swing:
+            if n <= 1:
+                return self.first
+            p = 2 * (n - 1)
+            r = (f - self.first) % p
+            return self.first + (r if r < n else p - r)
         if not self.loop:
             return None
         return self.first + (f - self.first) % n
@@ -129,16 +142,24 @@ class PlaybackController(QObject):
                 self.seek(self.last if self.direction > 0 else self.first)
                 self.stop()
                 return
+            if self.swing and not (self.first <= target <= self.last):
+                self.direction = -self.direction
+                self._start_frame = wrapped
+                self._clock.restart()
             if wrapped != self.frame and self.is_ready(wrapped):
                 self._show(wrapped)
         else:
             # every frame: advance only when the next frame is decoded, at most at fps
             due = self._clock.elapsed() >= 1000.0 / self.fps
-            nxt = self._wrap(self.frame + self.direction * max(1, int(self.frame_step)))
+            k = max(1, int(self.frame_step))
+            raw = self.frame + self.direction * k
+            nxt = self._wrap(raw)
             if nxt is None:
                 self.stop()
                 return
             if due and self.is_ready(nxt):
+                if self.swing and not (self.first <= raw <= self.last):
+                    self.direction = -self.direction
                 self._clock.restart()
                 self._show(nxt)
 

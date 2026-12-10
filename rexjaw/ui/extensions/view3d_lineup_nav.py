@@ -70,6 +70,7 @@ class LineupNav:
         self.drag: dict | None = None
         self._preview: list = []
         self.poses: dict = {}          # node id -> stored world pose (4x4)
+        self.pose_frames: dict[str, set[int]] = {}
         self.target_object = False
         self.whole_shot = True
         self.respect_locks = True      # locked channels / frames stay (Calc's rule)
@@ -433,6 +434,9 @@ class LineupNav:
         f = self.frame()
         M = T.camera_to_world(node, f) if kind == "camera" else T.group_to_world(self.project, node, f)
         self.poses[node.id] = M
+        self.pose_frames.setdefault(node.id, set()).add(f)
+        if getattr(self.w, "playback_bar", None) is not None:
+            self.w.playback_bar.strip.reload()
         self.w.statusBar().showMessage(f"Stored the {kind} pose of {node.name} (frame {f})", 4000)
 
     def recall_pose(self) -> None:

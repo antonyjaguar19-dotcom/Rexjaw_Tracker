@@ -233,7 +233,7 @@ class TrackOverlay(_Geo):
         show_auto = in_at and (at is None or at.show_mask)
         for mid, m in Mk.masks_for(ctl.project, cam_id).items():
             auto = bool(m.get("auto"))
-            if (auto and not show_auto) or not m.get("visible", True):
+            if (auto and not show_auto) or (not m.get("vis_keys") and not m.get("visible", True)):
                 continue
             poly = Mk.mask_polygon(m, frame)
             if tool.edit is not None and tool.edit[0] == mid:

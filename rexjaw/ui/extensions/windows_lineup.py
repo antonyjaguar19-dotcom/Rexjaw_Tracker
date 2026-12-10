@@ -279,7 +279,11 @@ class LineupWindow(ControlWindow):
 
         win = self.mt.active
         models = getattr(getattr(win, "o", None), "geo" if is_geo(mesh) else "models", None)
-        if models is None or models == "all":
+        if models is None:
+            # as in 3DE: only the Lineup and Overview windows draw models over the
+            # plate; Manual Tracking, Autotracking and Distortion Grid do not
+            return False
+        if models == "all":
             return True
         if models == "none":
             return False
@@ -343,6 +347,9 @@ class LineupWindow(ControlWindow):
     def remove_pose(self) -> None:
         node, _kind = self._pose_node()
         if node is not None and self.nav.poses.pop(node.id, None) is not None:
+            self.nav.pose_frames.pop(node.id, None)
+            if getattr(self.w, "playback_bar", None) is not None:
+                self.w.playback_bar.strip.reload()
             self.message(f"Removed the stored pose of {node.name}")
         else:
             self.message("Remove Pose: no pose stored for this camera / object")
@@ -351,6 +358,9 @@ class LineupWindow(ControlWindow):
         if self.nav is not None:
             n = len(self.nav.poses)
             self.nav.poses.clear()
+            self.nav.pose_frames.clear()
+            if getattr(self.w, "playback_bar", None) is not None:
+                self.w.playback_bar.strip.reload()
             self.message(f"Removed {n} stored pose{'s' if n != 1 else ''}")
 
     def rotomation(self) -> "RotomationEditor":
@@ -446,23 +456,41 @@ class LineupWindow(ControlWindow):
         self.message(f"Stored {n} pose{'s' if n != 1 else ''} (frame {f})")
         return n
 
-    def match_all(self, ask: bool = True) -> int:
+    def match_all(self, ask: bool = True, lineup_only: bool | None = None) -> int:
         """Match Frame on every frame of the camera that has surveyed points
         tracked (each frame keyed on its own). Returns the frames matched."""
         cam, nav = self.camera(), self.nav
         if cam is None or nav is None:
             return 0
         frames = range(int(cam.first_frame), int(cam.last_frame) + 1)
-        if ask and QMessageBox.question(self.w, "Match Frame All",
-                                        f"Line the camera up on its surveyed points at each of its "
-                                        f"{len(frames)} frames?") != QMessageBox.Yes:
-            return 0
-        cmds, n = [], 0
-        for f in frames:
-            r = nav.match_commands(f, False, whole_shot=False)
-            if r is not None and r[0]:
-                cmds += r[0]
-                n += 1
+        prev_kinds = nav.survey_kinds
+        if ask:
+            box = QMessageBox(QMessageBox.Question, "Match Frame All",
+                              f"Line the camera up on its surveyed points at each of its {len(frames)} frames?",
+                              QMessageBox.NoButton, self.w)
+            b_all = box.addButton("All Points", QMessageBox.YesRole)
+            b_lin = box.addButton("Lineup Points Only", QMessageBox.ApplyRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(b_all)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked not in (b_all, b_lin):
+                return 0
+            if lineup_only is None:
+                lineup_only = clicked is b_lin
+        if lineup_only is None:
+            lineup_only = bool(self.o.lineup_only)
+        try:
+            if lineup_only:
+                nav.survey_kinds = ("lineup",)
+            cmds, n = [], 0
+            for f in frames:
+                r = nav.match_commands(f, False, whole_shot=False)
+                if r is not None and r[0]:
+                    cmds += r[0]
+                    n += 1
+        finally:
+            nav.survey_kinds = prev_kinds
         if cmds:
             self.w.session.batch("Match frame all", cmds)
         self.message(f"Match Frame All: {n} of {len(frames)} frames matched")

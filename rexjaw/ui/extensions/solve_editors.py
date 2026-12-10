@@ -105,25 +105,36 @@ class ConstraintEditor(QWidget):
             log.error("Constraint edit: %s", exc)
             self.refresh()
 
-    def add_from_selection(self, kind: str | None = None):
+    def add_from_selection(self, kind: str | None = None, name: str | None = None,
+                           value: float | None = None, weight: float | None = None):
         kind = kind or self.kind.currentText()
         p = self.s.project
-        ids = self.win.browser.selected_ids()
-        pts = [i for i in ids if getattr(p.try_find(i), "KIND", "") == "point"]
+        ids = list(self.win.browser.selected_ids())
+        v3d = getattr(self.win, "view3d", None)
+        if not ids and v3d is not None and hasattr(v3d, "selected_point_ids"):
+            ids = list(v3d.selected_point_ids())
+        pts = list(dict.fromkeys(i for i in ids if getattr(p.try_find(i), "KIND", "") == "point"))
         if kind in POINT_KINDS:
             need = {"distance": 2, "plane": 3, "line": 2}[kind]
             if len(pts) < need or (kind == "distance" and len(pts) != 2):
-                log.error("%s constraint: select %s points", kind, "two" if kind == "distance" else f"{need}+")
+                msg = f"{kind.title()} constraint: select {'two' if kind == 'distance' else f'{need}+'} points"
+                log.info(msg)
+                if hasattr(self.win, "statusBar"):
+                    self.win.statusBar().showMessage(msg, 5000)
                 return None
-            value = 1.0
-            if kind == "distance":
-                a, b = (p.find(i) for i in pts)
-                if a.solved and b.solved:
-                    value = float(np.linalg.norm(np.subtract(a.pos, b.pos)))
-            return self.s.add_constraint(kind, pts, value=value)
+            if value is None:
+                value = 0.0 if kind in ("plane", "line") else 100.0
+                if kind == "distance":
+                    a, b = (p.find(i) for i in pts)
+                    if a.solved and b.solved:
+                        value = float(np.linalg.norm(np.subtract(a.pos, b.pos)))
+            kw = {"value": float(value)}
+            if weight is not None:
+                kw["weight"] = float(weight)
+            return self.s.add_constraint(kind, pts, name=name or "", **kw)
         cam = self.win.active_camera()
         extra = {"camera_axis": {"channel": "ty"}, "camera_plane": {"normal": [0.0, 1.0, 0.0], "offset": 0.0}}
-        c = self.s.add_constraint(kind, [], camera_id=cam.id if cam is not None else "")
+        c = self.s.add_constraint(kind, [], name=name or "", camera_id=cam.id if cam is not None else "")
         if kind in extra:
             self.s.set_data(c.id, "extra", extra[kind], label="Constraint settings")
         return c
