@@ -158,12 +158,12 @@ class LineupWindow(ControlWindow):
         # Options
         self._choice("lu.rot.", "rotate", (("target", "Around Target Point"), ("nodal", "Nodal")), self._apply_nav)
         self._choice("lu.trans.", "translate", (("keep", "Keep Rotations & Focal Length"),
-                                                ("rot", "Make Rotations Consistent", False),
-                                                ("rotz", "Make Rotations & Translate Z Consistent", False),
-                                                ("focal", "Make Rotations & Focal Length Consistent", False)))
+                                                ("rot", "Make Rotations Consistent"),
+                                                ("rotz", "Make Rotations & Translate Z Consistent"),
+                                                ("focal", "Make Rotations & Focal Length Consistent")))
         self._choice("lu.focal.", "focal_mode", (("keep", "Keep Position & Rotations"),
-                                                 ("rot", "Make Rotations Consistent", False),
-                                                 ("rotpos", "Make Position & Rotations Consistent", False)))
+                                                 ("rot", "Make Rotations Consistent"),
+                                                 ("rotpos", "Make Position & Rotations Consistent")))
         self._toggle("lu.auto_match", "Auto Match Frame", "auto_match", self._apply_nav)
         self._toggle("lu.lineup_only", "Match Frame Lineup Points Only", "lineup_only", self._apply_nav)
         self._choice("lu.center.", "auto_center", (("off", "Off"), ("2d", "2D Tracking Point"), ("3d", "3D Point")),

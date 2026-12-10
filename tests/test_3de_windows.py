@@ -469,3 +469,19 @@ def test_main_menus_as_3de(win):
     maya = next(a for a in win.file_menu.actions() if a.text() == "Export Project").menu()
     act = next(a for a in maya.actions() if a.text().startswith("Maya..."))
     assert act.isEnabled() and act.property("orange")
+
+
+def test_python_console_as_3de(win):
+    """3DE's Python Console: output, a ">>>" line with Clear at its right; RexJaw's
+    code pane with Run / Open... / Save... below it, folded away with the 3DE look."""
+    from PySide6.QtWidgets import QHBoxLayout
+
+    ed = win.extensions["pipeline_script"]["editor"]
+    row = next(l for l in ed.findChildren(QHBoxLayout) if l.indexOf(ed.prompt) >= 0)
+    assert row.indexOf(ed.clear_button) > row.indexOf(ed.prompt)          # Clear right of the ">>>" line
+    assert ed.split.sizes()[1] == 0                      # studio: code pane folded
+    ed.prompt.setText("print(6 * 7)")
+    ed.run_line()
+    assert "42" in ed.output.toPlainText()
+    ed.clear_button.click()
+    assert ed.output.toPlainText() == ""

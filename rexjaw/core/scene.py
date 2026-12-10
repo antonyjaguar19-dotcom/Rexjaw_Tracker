@@ -287,7 +287,15 @@ class Camera(Node):
         AttrSpec("ic_gamma", "Gamma", "float", "", "Image controls", minimum=0.05, maximum=10, hidden=True),
         AttrSpec("ic_contrast", "Contrast", "float", "", "Image controls", minimum=0.0, maximum=10, hidden=True),
         AttrSpec("ic_saturation", "Saturation", "float", "", "Image controls", minimum=0.0, maximum=10, hidden=True),
-        AttrSpec("ic_sharpen", "Sharpen", "float", "", "Image controls", minimum=0.0, maximum=5, hidden=True),
+        AttrSpec("ic_red", "Red", "float", "", "Image controls", minimum=-1.0, maximum=1.0, hidden=True),
+        AttrSpec("ic_green", "Green", "float", "", "Image controls", minimum=-1.0, maximum=1.0, hidden=True),
+        AttrSpec("ic_blue", "Blue", "float", "", "Image controls", minimum=-1.0, maximum=1.0, hidden=True),
+        AttrSpec("ic_brightness", "Brightness", "float", "", "Image controls", minimum=-1.0, maximum=1.0, hidden=True),
+        AttrSpec("ic_sharpen", "Sharpen", "float", "", "Image controls", minimum=-1.0, maximum=5, hidden=True),
+        AttrSpec("ic_curve", "Curve", "str", group="Image controls", hidden=True),
+        AttrSpec("ic_color_on", "Color Controls Enabled", "bool", group="Image controls", hidden=True),
+        AttrSpec("ic_curves_on", "Curves Enabled", "bool", group="Image controls", hidden=True),
+        AttrSpec("ic_blur_on", "Blur/Sharpen Enabled", "bool", group="Image controls", hidden=True),
         AttrSpec("ic_channel", "Channel", "enum", group="Image controls", choices=CHANNELS, hidden=True),
         AttrSpec("ic_invert", "Invert", "bool", group="Image controls", hidden=True),
         # 3DE's rootframes: the two frames the calc starts from (Special Frames menu)
@@ -319,9 +327,17 @@ class Camera(Node):
     ic_gamma: float = 1.0
     ic_contrast: float = 1.0
     ic_saturation: float = 1.0
-    ic_sharpen: float = 0.0
+    ic_sharpen: float = 0.0           # < 0 blurs
     ic_channel: str = "rgb"
     ic_invert: bool = False
+    ic_red: float = 0.0
+    ic_green: float = 0.0
+    ic_blue: float = 0.0
+    ic_brightness: float = 0.0
+    ic_curve: str = ""                # tone curve "x,y;x,y" (core/image_controls.py), "" identity
+    ic_color_on: bool = True          # 3DE's per-section switches
+    ic_curves_on: bool = False
+    ic_blur_on: bool = True
     rootframe_a: int = NO_FRAME       # NO_FRAME: the calc picks its start frames itself
     rootframe_b: int = NO_FRAME
     # channel -> {"type": "off"|"smooth"|"fourier"|"median", "value": 0..100}; see solve/postfilter.py

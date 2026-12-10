@@ -243,7 +243,7 @@ class ManualTracking(ControlWindow):
         self._add("mt.reverse_curves", "Reverse Tracking Curves", **s)
         self._add("mt.set_fov", "Set FOV...", lambda: self.edit_fov("fov"), **s)
         self._add("mt.set_fov_mask", "Set FOV Crop Mask...", lambda: self.edit_fov("fov_mask"), **s)
-        self._add("mt.transform_tracks", "Transform 2D Tracks...", **s)
+        self._add("mt.transform_tracks", "Transform 2D Tracks...", self.transform_tracks, **s)
 
         # View
         self._toggle("mt.show_fov", "Show FOV", "show_fov")
@@ -615,6 +615,45 @@ class ManualTracking(ControlWindow):
             if xy is not None:
                 cmds += D.set_key_cmds(self.project, p, cam.id, f, (xy[0] + dx * step, xy[1] + dy * step), "Nudge")
         self.ctl.batch("Nudge point", cmds)
+
+    def transform_tracks(self, values: dict | None = None) -> bool:
+        """Transform 2D Tracks...: move, scale and turn the selected points' 2D
+        tracks (in the current camera) about the plate centre."""
+        from rexjaw.core.browser_edit import transform_tracks
+
+        pts = self._need(1, "Transform 2D Tracks")
+        cam = self.w.active_camera()
+        if pts is None or cam is None:
+            return False
+        if values is None:
+            d = QDialog(self.w)
+            d.setWindowTitle("Transform 2D Tracks")
+            form = QFormLayout(d)
+            spins = {}
+            for key, label, lo, hi, val, dec in (("dx", "Offset X (px)", -1e5, 1e5, 0.0, 3),
+                                                 ("dy", "Offset Y (px)", -1e5, 1e5, 0.0, 3),
+                                                 ("scale", "Scale", 0.001, 1000.0, 1.0, 4),
+                                                 ("angle", "Rotation (deg)", -360.0, 360.0, 0.0, 3)):
+                sp = QDoubleSpinBox()
+                sp.setRange(lo, hi)
+                sp.setDecimals(dec)
+                sp.setValue(val)
+                form.addRow(label, sp)
+                spins[key] = sp
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.accepted.connect(d.accept)
+            bb.rejected.connect(d.reject)
+            form.addRow(bb)
+            if d.exec() != QDialog.Accepted:
+                return False
+            values = {k: sp.value() for k, sp in spins.items()}
+        center = (cam.width / 2.0, cam.height / 2.0)
+        cmds = transform_tracks(self.project, [p.id for p in pts], cam.id, values.get("dx", 0.0),
+                                values.get("dy", 0.0), values.get("scale", 1.0), values.get("angle", 0.0), center)
+        if not cmds:
+            return False
+        self.ctl.batch("Transform 2D tracks", cmds)
+        return True
 
     def nudge_settings(self) -> None:
         v, ok = QInputDialog.getDouble(self.w, "Nudge Tool Settings", "Step (pixels):", self.o.nudge_px, 0.01, 100.0, 2)

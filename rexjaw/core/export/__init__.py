@@ -133,6 +133,7 @@ def _load_writers() -> None:
         nuke,
         tde,
         tracks2d,
+        usd,
     )
 
 

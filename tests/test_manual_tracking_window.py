@@ -332,3 +332,28 @@ def test_recalculate_reset_and_find_deviation(win, monkeypatch):
     assert all(not p.errors for p in proj.points())
     win.session.undo()
     assert all(p.errors for p in proj.points())
+
+
+def test_transform_2d_tracks_entry():
+    from PySide6.QtWidgets import QApplication
+
+    from rexjaw.core.config import Hotkeys, Prefs
+    from rexjaw.ui.main_window import MainWindow
+    from tests.tde_fake import shot
+
+    QApplication.instance() or QApplication([])
+    w = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    try:
+        s = shot(object_group=False, mesh=False)
+        w.session.adopt(s.project, None, dirty=True)
+        cam = w.session.project.cameras[0]
+        w.set_active_camera(cam.id)
+        pt = next(q for q in w.session.project.points() if cam.id in q.tracks)
+        w.browser.select([pt.id])
+        assert w.reg["mt.transform_tracks"].isEnabled()
+        old = pt.tracks[cam.id].xy.copy()
+        assert w.manual_tracking.transform_tracks({"dx": 5.0})
+        assert np.allclose(pt.tracks[cam.id].xy, old + (5.0, 0.0))
+    finally:
+        w.session.undo_stack.set_clean()
+        w.close()

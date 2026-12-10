@@ -10,6 +10,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+from rexjaw.core import image_controls as IC
 from rexjaw.core.color import DisplayLUT
 from rexjaw.ui.view_transform import ViewTransform
 
@@ -37,7 +38,10 @@ uniform float exposure;
 uniform float gamma;
 uniform float contrast;
 uniform float saturation;
-uniform float sharpen;
+uniform float sharpen;   // > 0 sharpens, < 0 blurs
+uniform vec3 offset;     // red / green / blue offsets plus brightness
+uniform vec2 curve_pts[16];
+uniform int curve_n;     // 0: no curve
 uniform int channel;   // 0 rgb, 1 red, 2 green, 3 blue, 4 alpha, 5 luma
 uniform int invert;
 uniform sampler2D warp;   // optional: plate texture coords per view texel
@@ -60,6 +64,21 @@ vec3 to_display(vec3 c) {
     return texture(lut, coord).rgb;
 }
 
+float tone(float v) {
+    v = clamp(v, 0.0, 1.0);
+    if (v <= curve_pts[0].x) return curve_pts[0].y;
+    for (int i = 1; i < 16; ++i) {
+        if (i >= curve_n) break;
+        vec2 a = curve_pts[i - 1];
+        vec2 b = curve_pts[i];
+        if (v <= b.x) {
+            float t = (b.x > a.x) ? (v - a.x) / (b.x - a.x) : 1.0;
+            return mix(a.y, b.y, t);
+        }
+    }
+    return curve_pts[curve_n - 1].y;
+}
+
 void main() {
     vec2 suv = uv;
     if (use_warp == 1) {
@@ -70,12 +89,13 @@ void main() {
         }
     }
     vec4 p = texture(plate, suv);
-    if (sharpen > 0.0) {
+    if (sharpen != 0.0) {
         vec3 n = texture(plate, suv + vec2(texel.x, 0.0)).rgb
                + texture(plate, suv - vec2(texel.x, 0.0)).rgb
                + texture(plate, suv + vec2(0.0, texel.y)).rgb
                + texture(plate, suv - vec2(0.0, texel.y)).rgb;
-        p.rgb += sharpen * (4.0 * p.rgb - n);
+        if (sharpen > 0.0) p.rgb += sharpen * (4.0 * p.rgb - n);
+        else p.rgb += -sharpen * ((p.rgb + n) / 5.0 - p.rgb);
     }
     vec3 c;
     if (channel == 4) {
@@ -85,7 +105,9 @@ void main() {
         c = (c - 0.5) * contrast + 0.5;
         float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = mix(vec3(y), c, saturation);
+        c += offset;
         c = pow(max(c, vec3(0.0)), vec3(1.0 / gamma));
+        if (curve_n >= 2) c = vec3(tone(c.r), tone(c.g), tone(c.b));
         if (channel == 1) c = vec3(c.r);
         else if (channel == 2) c = vec3(c.g);
         else if (channel == 3) c = vec3(c.b);
@@ -98,8 +120,7 @@ void main() {
 
 CHANNEL_INDEX = {"rgb": 0, "red": 1, "green": 2, "blue": 3, "alpha": 4, "luma": 5}
 DEFAULT_CONTROLS = {
-    "ic_exposure": 0.0, "ic_gamma": 1.0, "ic_contrast": 1.0, "ic_saturation": 1.0,
-    "ic_sharpen": 0.0, "ic_channel": "rgb", "ic_invert": False,
+    **IC.NEUTRAL,
 }
 
 
@@ -253,7 +274,7 @@ class Viewport2D(QOpenGLWidget):
         self.update()
 
     def set_controls(self, controls: dict) -> None:
-        self.controls = {**DEFAULT_CONTROLS, **controls}
+        self.controls = IC.effective({**DEFAULT_CONTROLS, **controls})
         self.update()
 
     def fit(self) -> None:
@@ -314,7 +335,8 @@ class Viewport2D(QOpenGLWidget):
         GL.glDeleteShader(fs)
         self._prog = prog
         for name in ("plate", "lut", "lut_size", "shaper_log", "shaper_range", "texel", "exposure",
-                     "gamma", "contrast", "saturation", "sharpen", "channel", "invert", "warp", "use_warp"):
+                     "gamma", "contrast", "saturation", "sharpen", "channel", "invert", "warp", "use_warp",
+                     "offset", "curve_pts", "curve_n"):
             self._uniforms[name] = GL.glGetUniformLocation(prog, name)
 
         self._vao = GL.glGenVertexArrays(1)
@@ -469,6 +491,14 @@ class Viewport2D(QOpenGLWidget):
         GL.glUniform1f(u["sharpen"], float(c["ic_sharpen"]))
         GL.glUniform1i(u["channel"], CHANNEL_INDEX.get(c["ic_channel"], 0))
         GL.glUniform1i(u["invert"], int(bool(c["ic_invert"])))
+        b = float(c["ic_brightness"])
+        GL.glUniform3f(u["offset"], float(c["ic_red"]) + b, float(c["ic_green"]) + b, float(c["ic_blue"]) + b)
+        pts = IC.parse_curve(c["ic_curve"]) if c["ic_curve"] else None
+        if pts is None or IC.is_identity(pts):
+            GL.glUniform1i(u["curve_n"], 0)
+        else:
+            GL.glUniform2fv(u["curve_pts"], len(pts), np.ascontiguousarray(pts, np.float32).ravel())
+            GL.glUniform1i(u["curve_n"], len(pts))
         GL.glActiveTexture(GL.GL_TEXTURE2)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self._warp_tex)
         GL.glUniform1i(u["warp"], 2)

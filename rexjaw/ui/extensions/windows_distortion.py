@@ -64,9 +64,9 @@ class DistortionWindow(ControlWindow):
                           ("dg.animate", "Distortion Animation Tool..."), ("dg.conversion", "Distortion Conversion..."),
                           ("dg.flatten_rot", "Flatten Lens Rotation..."), ("dg.image_warp", "Image Warp"),
                           ("dg.squeeze", "Normalize Squeeze X/Y for Focus Driven Anamorphic"),
-                          ("dg.smart_reset", "Smart Reset Matrix..."), ("dg.transform", "Transform Matrix Points..."),
-                          ("dg.overscan_box", "Calc Lens Distortion Overscan Bounding Box")):
+                          ("dg.smart_reset", "Smart Reset Matrix..."), ("dg.transform", "Transform Matrix Points...")):
             self._add(aid, text, **s)
+        self._add("dg.overscan_box", "Calc Lens Distortion Overscan Bounding Box", self.overscan_box, **s)
         self._toggle("dg.show_fov", "Show FOV", "show_fov")
         self._toggle("dg.show_matrix", "Show Matrix", "show_matrix", self._apply)
         self._add("dg.show_disabled", "Show Disabled Matrix Points", checkable=True)
@@ -76,6 +76,11 @@ class DistortionWindow(ControlWindow):
         self._add("dg.calc", "Calc Distortion/Camera Geometry...", self.calc if pan is not None else None)
         self._add("dg.snap", "Snap", self.snap if pan is not None else None)
         self._toggle("dg.full_frame", "Full Frame", "full_frame", self.mt._full_frame_changed)
+
+    def overscan_box(self) -> None:
+        from rexjaw.ui.extensions.lens_view import show_overscan_box
+
+        show_overscan_box(self.w)
 
     def _apply(self) -> None:
         if self.panel is not None:

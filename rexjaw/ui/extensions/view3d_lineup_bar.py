@@ -1,11 +1,16 @@
-"""Lineup bar (3DE's lineup view): Camera Roll, Focal Length and Distortion
-along the bottom of the 2D plate in the Lineup environment (F5).
+"""Lineup bar (3DE's lineup view): a Camera Roll text field, then Camera Roll,
+Focal Length and Distortion sliders along the bottom of the 2D plate in the
+Lineup environment (F5).
 
 Each field shows the value at the current frame. Drag left / right on it to
 change the value and watch the plate overlay follow (Shift: fine, Ctrl:
 coarse); release to commit one undo step, Esc while dragging to cancel.
 Double-click to type a value. What each field changes is described in
-``rexjaw.core.geometry.lineup_adjust``: roll and focal apply to the whole shot.
+``rexjaw.core.geometry.lineup_adjust``. With Edit > Whole Shot off they key the
+current frame only, as in 3DE. When one point with a 3D position is tracked in
+the frame, roll turns the camera about the axis through that point (3DE).
+Options > Modify Focal Length/Distortion decides whether the camera turns, or
+turns and moves, to keep the points in place after a focal or distortion change.
 
 View > Show > "Roll / focal / distortion bar (Lineup)" hides it.
 """
@@ -15,7 +20,8 @@ import logging
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QWidget
+from PySide6.QtGui import QDoubleValidator
+from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLineEdit, QWidget
 
 from rexjaw.core.geometry import lineup_adjust as LA
 from rexjaw.core.geometry import xform
@@ -128,6 +134,14 @@ class LineupBar(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(4, 2, 4, 2)
         lay.setSpacing(10)
+        self.roll_edit = QLineEdit(self)          # 3DE: the roll as a number, left of the sliders
+        self.roll_edit.setObjectName("lineupRollField")
+        self.roll_edit.setFixedWidth(80)
+        self.roll_edit.setFixedHeight(BAR_H - 4)
+        self.roll_edit.setValidator(QDoubleValidator(-360.0, 360.0, 4, self.roll_edit))
+        self.roll_edit.setToolTip("Camera roll in degrees: type a value and press Enter")
+        self.roll_edit.editingFinished.connect(self._roll_typed)
+        lay.addWidget(self.roll_edit)
         self.fields = {
             "roll": DragField("Camera Roll", "deg.", 0.02, 2, self, "roll"),
             "focal": DragField("Focal Length", "mm", 0.02, 2, self, "focal"),
@@ -193,15 +207,45 @@ class LineupBar(QWidget):
             cmds = respect_locks(self.ctx.project, cmds)
         return cmds
 
+    def whole_shot(self) -> bool:
+        nav = getattr(self.w, "lineup_nav", None)
+        return bool(getattr(nav, "whole_shot", True))
+
+    def focal_mode(self) -> str:
+        win = getattr(self.w, "lineup_window", None)
+        return str(getattr(getattr(win, "o", None), "focal_mode", "keep"))
+
+    def roll_point(self, cam, f):
+        """3DE: with exactly one point with a 3D position tracked in the frame the
+        camera rolls about the axis through it."""
+        seen = [X for _pid, X, xy in LA._seen_points(self.ctx.project, cam, f) if xy is not None]
+        return seen[0] if len(seen) == 1 else None
+
     def _commands(self, key: str, value: float) -> list:
         cam, lens, f = self._targets()
         if cam is None:
             return []
+        whole = self.whole_shot()
+        p = self.ctx.project
         if key == "roll":
-            return LA.roll_commands(cam, f, value)
+            return LA.roll_commands(cam, f, value, whole, self.roll_point(cam, f))
         if key == "focal":
-            return LA.focal_commands(self.ctx.project, cam, f, value)
-        return LA.distortion_commands(lens, cam, f, value) if lens is not None else []
+            cmds = LA.focal_commands(p, cam, f, value, whole)
+        else:
+            cmds = LA.distortion_commands(lens, cam, f, value, whole) if lens is not None else []
+        return LA.consistent_commands(p, cam, f, cmds, self.focal_mode(), whole)
+
+    def _roll_typed(self) -> None:
+        txt = self.roll_edit.text().strip()
+        try:
+            v = float(txt)
+        except ValueError:
+            self.refresh()
+            return
+        cur = self.fields["roll"].value
+        if cur is None or abs(v - cur) < 5e-5:
+            return
+        self.set_value("roll", v)
 
     def refresh(self) -> None:
         if self._busy or not self.isVisible():
@@ -217,6 +261,13 @@ class LineupBar(QWidget):
                 name = LA.distortion_param(lens)
                 fld.setToolTip(f"{name or 'No distortion model on this lens'}: drag to change, double-click to type")
             fld.update()
+        self._show_roll()
+
+    def _show_roll(self) -> None:
+        v = self.fields["roll"].value
+        self.roll_edit.setEnabled(v is not None)
+        if not self.roll_edit.hasFocus():
+            self.roll_edit.setText("" if v is None else f"{v:.2f}")
 
     # ------------------------------------------------- drag: preview, commit
 
@@ -240,6 +291,8 @@ class LineupBar(QWidget):
             self._preview = cmds
             self.fields[key].value = value
             self.fields[key].update()
+            if key == "roll":
+                self._show_roll()
             self.w.session._notify()          # views and the lens warp follow the drag
         finally:
             self._busy = False

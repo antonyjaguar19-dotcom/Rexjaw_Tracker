@@ -64,7 +64,9 @@ ld_profile:   Nuke: JSON file mapping our lens models to the installed
 | `nuke` | `.nk` | scene | Camera, Read, LDPK lens-distortion node, STMap undistort/redistort, points as Axis nodes. |
 | `3de` | `.rjx.json` | cm | Open JSON interchange plus a script that builds the project through 3DE's public API. |
 | `tracks` | `.txt` | scene | Plain text frame/x/y per point, bottom-left pixel origin. |
+| `tracks_ae` | `.txt` | scene | One Position keyframe file per point, pixels top-left, comp frames from 0. |
 | `tracks3de` | `.txt` | scene | All points in one file: count, then name / colour / frame count / frame x y. |
+| `usd` | `.usda` | cm | Plain text USD: cameras, point groups as locators, 3D models. |
 
 ## Functions
 
@@ -267,6 +269,44 @@ Format "tracks" - one plain text file per point, `<stem>_<point>.txt`:
 Bottom-left pixel origin is what Nuke's trackers and most compositors use.
 Only valid frames are written; frames are shot frames plus the frame shift.
 
+Format "tracks_ae" - After Effects keyframe data, one file per point
+(`<stem>_<point>.txt`): paste it onto a layer's Position. Pixels with the
+origin top-left (After Effects' own), frames counted from the first exported
+frame (comp frame 0).
+
+Format "tracks3de" - the common matchmove 2D interchange layout, one file for
+all points (plain numbers, no comments):
+
+    <number of points>
+    <point name>
+    <colour index, always 0>
+    <number of frames>
+    <frame> <x> <y>                (repeated; pixels, origin bottom-left)
+    ...
+
+### 2D Tracks, After Effects keyframe data
+
+2D track exports for compositing trackers.
+
+Format "tracks" - one plain text file per point, `<stem>_<point>.txt`:
+
+    # RexJaw 2D track 1
+    # point "Point 1"
+    # camera "Camera 1"
+    # plate 1920 1080
+    # origin bottom-left, pixels (x right, y up); first pixel centre at 0.5 0.5
+    # frame x y keyed
+    1001 512.25 300.5 1
+    1002 513.0 301.25 0
+
+Bottom-left pixel origin is what Nuke's trackers and most compositors use.
+Only valid frames are written; frames are shot frames plus the frame shift.
+
+Format "tracks_ae" - After Effects keyframe data, one file per point
+(`<stem>_<point>.txt`): paste it onto a layer's Position. Pixels with the
+origin top-left (After Effects' own), frames counted from the first exported
+frame (comp frame 0).
+
 Format "tracks3de" - the common matchmove 2D interchange layout, one file for
 all points (plain numbers, no comments):
 
@@ -295,6 +335,11 @@ Format "tracks" - one plain text file per point, `<stem>_<point>.txt`:
 Bottom-left pixel origin is what Nuke's trackers and most compositors use.
 Only valid frames are written; frames are shot frames plus the frame shift.
 
+Format "tracks_ae" - After Effects keyframe data, one file per point
+(`<stem>_<point>.txt`): paste it onto a layer's Position. Pixels with the
+origin top-left (After Effects' own), frames counted from the first exported
+frame (comp frame 0).
+
 Format "tracks3de" - the common matchmove 2D interchange layout, one file for
 all points (plain numbers, no comments):
 
@@ -304,6 +349,24 @@ all points (plain numbers, no comments):
     <number of frames>
     <frame> <x> <y>                (repeated; pixels, origin bottom-left)
     ...
+
+### USD
+
+USD scene (.usda, plain text USD) for any USD-reading package.
+
+Layout::
+
+    /<shot>                      Xform, the scene root (default prim)
+        /<camera>                Camera: xformOp:transform and focalLength
+                                 keyed every frame, apertures in mm
+        /<group>                 Xform per point group (keyed when it moves)
+            /<point>             Xform with a translate: one locator per point
+        /<mesh>                  Mesh (points, faces) at its first-frame place
+
+USD is Y-up with cameras looking down -Z like RexJaw, so matrices go over
+unchanged (written row-major as USD expects). Camera apertures and focal
+lengths are in millimetres, the USD convention; lengths are in the export
+units with ``metersPerUnit`` set to match.
 
 ## Re-reading (`rexjaw.core.export.readback`)
 

@@ -104,6 +104,24 @@ def import_survey(project, path, unit: str, group_id: str, kind: str = "exact", 
 
 # ----------------------------------------------------------------- outliers
 
+def export_survey_text(project, path, point_ids=None) -> int:
+    """Survey Textfile: one "name x y z" line per surveyed point (survey
+    position in its group's space, scene units), readable by import_survey.
+    Returns how many points were written."""
+    want = set(point_ids) if point_ids else None
+    lines = [f"# RexJaw survey points, units {project.units}", "# name x y z"]
+    n = 0
+    for g in project.groups:
+        for p in g.points:
+            if p.survey == "free" or (want is not None and p.id not in want):
+                continue
+            name = (p.name or p.id).replace(" ", "_")
+            lines.append(f"{name} " + " ".join(f"{float(v):.10g}" for v in p.survey_pos))
+            n += 1
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return n
+
+
 def find_outliers(project, threshold_px: float = 2.0, camera_id: str = "") -> list[tuple[str, str, float]]:
     """Solved, non-passive points whose average error is over the threshold:
     [(point id, name, error px)], worst first."""

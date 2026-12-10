@@ -301,7 +301,25 @@ class LineupNav:
             cons = LP.virtual_constraints(self.project, cam, f, g, new_C, view, d.get("depth", 100.0))
             res = LP.solve_pose_locked(self.project, cam, f, target, cons)
             return [] if res is None else self._place(g, f, res[0])
+        if g is None and kind in ("pan", "dolly"):
+            cmds = self._translate_consistent(cam, f, new_C)
+            if cmds is not None:
+                return cmds
         return self._pose_commands(d, new_C)
+
+    def _translate_consistent(self, cam, f, new_C):
+        """Options > Translate Camera (Lineup window): keep the tracked points on
+        their tracks after moving the camera."""
+        win = getattr(self.w, "lineup_window", None)
+        mode = str(getattr(getattr(win, "o", None), "translate", "keep"))
+        res = LA.translate_consistent(self.project, cam, f, new_C, mode)
+        if res is None:
+            return None
+        pose, s = res
+        cmds = LP.camera_commands(cam, f, pose, self.whole_shot)
+        if mode == "focal" and abs(s - 1.0) > 1e-9:
+            cmds += LA.focal_commands(self.project, cam, f, LA.focal(self.project, cam, f) * s, self.whole_shot)
+        return cmds
 
     # ------------------------------------------------------------ preview
 

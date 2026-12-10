@@ -17,9 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtWidgets import QMenu, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
 from rexjaw.core.commands import SetAttr
+from rexjaw.core.geometry import model_tools as MT
 from rexjaw.core.geometry import orient, xform
 from rexjaw.core.solve import transforms as T
 from rexjaw.ui.control_window import ControlWindow
@@ -129,7 +130,7 @@ class OrientationWindow(ControlWindow):
     def _register(self) -> None:
         s = dict(script=True)
         # Edit
-        self._add("or.reset_transforms", "Reset Transformations")
+        self._add("or.reset_transforms", "Reset Transformations", self.reset_transforms)
         for k, text in PLANES:
             self._add(f"or.move1.{k}", text, lambda k=k: self.move_onto_plane(k))
             self._add(f"or.align3.{k}", text, lambda k=k: self.align_plane(k, 3))
@@ -144,7 +145,7 @@ class OrientationWindow(ControlWindow):
         self._add("or.to_surveyed", "Convert To Surveyed", self.convert_to_surveyed, **s)
         self._add("or.copy_mocap", "Copy Mocap Animation Data...", **s)
         self._add("or.distance", "Display Distance", self.display_distance, **s)
-        self._add("or.dup_survey", "Duplicate Survey Points", **s)
+        self._add("or.dup_survey", "Duplicate Survey Points", self.duplicate_survey, **s)
         self._add("or.mocap_motion", "Extract Overall Motion of Mocap PGroup", **s)
         self._add("or.transform_survey", "Transform Survey Points...", **s)
         # 3D Models
@@ -161,11 +162,11 @@ class OrientationWindow(ControlWindow):
         for aid, text in (("or.align_model_model", "Align 3D Model to 3D Model..."),
                           ("or.align_model_points", "Align Model to Points"),
                           ("or.attach_pair", "Attach 3D Model to Point Pair"),
-                          ("or.decimate", "Decimate 3D Model..."), ("or.export_obj", "Export 3D Models as OBJ..."),
-                          ("or.merge_models", "Merge 3D Models"),
+                          ("or.decimate", "Decimate 3D Model..."), ("or.merge_models", "Merge 3D Models"),
                           ("or.pivot_origin", "Move 3D Model Pivot to Origin"),
                           ("or.pivot_point", "Move 3D Model Pivot to Point"), ("or.subdivide", "Subdivide Point Mesh")):
             self._add(aid, text, **s)
+        self._add("or.export_obj", "Export 3D Models as OBJ...", self.export_obj, **s)
         self._add("or.reload_models", "Reload 3D Models...", self.reload_models, **s)
         # Geo
         for aid, text in (("or.geo_strip", "Line Strip"), ("or.geo_loop", "Line Loop"), ("or.geo_locators", "Locators"),
@@ -180,12 +181,11 @@ class OrientationWindow(ControlWindow):
         self._add("or.constr_select_all", "Select All", self.select_constraints)
         self._add("or.constr_distance", "Create Distance Constraint...", lambda: self.create_constraint("distance"))
         self._add("or.constr_plane", "Create Plane Constraint...", lambda: self.create_constraint("plane"))
-        for aid, text in (("or.plane_add", "Add Points to Plane Constraint"),
-                          ("or.plane_align", "Align Plane Constraint to Selected Points"),
-                          ("or.constr_attrs", "Constraint Attributes..."),
-                          ("or.plane_remove", "Remove Points from Plane Constraint"),
-                          ("or.select_linked", "Select Linked Points")):
-            self._add(aid, text, **s)
+        self._add("or.plane_add", "Add Points to Plane Constraint", lambda: self.plane_points(True), **s)
+        self._add("or.plane_align", "Align Plane Constraint to Selected Points", **s)
+        self._add("or.constr_attrs", "Constraint Attributes...", **s)
+        self._add("or.plane_remove", "Remove Points from Plane Constraint", lambda: self.plane_points(False), **s)
+        self._add("or.select_linked", "Select Linked Points", self.select_linked, **s)
         # View
         self._add("or.reset_view", "Reset View", self.reset_view)
         self._add("or.center_origin", "Center On Origin", self.center_origin)
@@ -205,7 +205,7 @@ class OrientationWindow(ControlWindow):
         self._choice("or.cpaths.", "camera_paths", three)
         self._choice("or.iplanes.", "imageplanes", [(k, t, False) for k, t in three])
         groups = (("none", "None"), ("current", "Current Point Group Only"), ("all", "All"))
-        self._choice("or.pgroups.", "pgroups", [(k, t, False) for k, t in groups])
+        self._choice("or.pgroups.", "pgroups", groups)
         self._choice("or.pgpaths.", "pg_paths", groups)
         self._choice("or.points.", "points", groups)
         self._toggle("or.names", "Show Point Names", "names")
@@ -214,7 +214,7 @@ class OrientationWindow(ControlWindow):
                                                                         ("all", "All"))])
         self._choice("or.models.", "models", groups)
         self._choice("or.geo.", "geo", [(k, t, False) for k, t in groups])
-        self._add("or.constraints", "Show Constraints", checkable=True)
+        self._toggle("or.constraints", "Show Constraints", "constraints")
         self._add("or.remove_rshutter", "Remove Rolling Shutter", checkable=True)
         # Options
         self._add("or.allow_geo", "Allow Selection of Geo Objects", checkable=True)
@@ -403,6 +403,57 @@ class OrientationWindow(ControlWindow):
             self.ctx._mesh_cache.clear()
             self.ctx.changed.emit()
             self.message(f"Reloaded {len(self.project.meshes)} 3D model(s)")
+
+    def reset_transforms(self) -> None:
+        ms = self._selected_meshes()
+        if not ms:
+            self.message("Reset Transformations: select 3D models first.")
+            return
+        cmds = MT.reset_transform_cmds(ms)
+        if cmds:
+            self.w.session.batch("Reset 3D model transformations", cmds)
+
+    def export_obj(self, path: str | None = None) -> int:
+        """Export 3D Models as OBJ...: the selected models (or all) in world space."""
+        ms = self._selected_meshes() or list(self.project.meshes)
+        if not ms:
+            self.message("Export 3D Models as OBJ: there are no 3D models.")
+            return 0
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self.w, "Export 3D Models as OBJ", "models.obj", "OBJ (*.obj)")
+            if not path:
+                return 0
+        n = MT.export_obj(self.project, ms, path, float(self.ctx.frame) if self.ctx is not None else 0.0)
+        self.message(f"Exported {n} 3D model(s) to {path}")
+        return n
+
+    def duplicate_survey(self) -> None:
+        cmds, new = MT.duplicate_survey_points(self.project, [q.id for q in self._selected_points()])
+        if not cmds:
+            self.message("Duplicate Survey Points: select surveyed points first.")
+            return
+        self.w.session.batch("Duplicate survey points", cmds)
+        self.w.browser.select([q.id for q in new])
+
+    def _selected_constraints(self):
+        sel = set(self.w.browser.selected_ids())
+        return [c for c in self.project.constraints if c.id in sel]
+
+    def plane_points(self, add: bool) -> None:
+        planes = [c for c in self._selected_constraints() if c.kind == "plane"]
+        pts = [q.id for q in self._selected_points()]
+        if len(planes) != 1 or not pts:
+            self.message("Select one plane constraint and the points in the Object Browser.")
+            return
+        cmds = MT.plane_points_cmds(planes[0], pts, add)
+        if cmds:
+            self.w.session.batch("Plane constraint points", cmds)
+
+    def select_linked(self) -> None:
+        cons = self._selected_constraints() or list(self.project.constraints)
+        ids = MT.linked_points(cons)
+        if ids:
+            self.w.browser.select(ids)
 
     def _constraint_ids(self) -> list[str]:
         return [c.id for c in getattr(self.project, "constraints", [])]

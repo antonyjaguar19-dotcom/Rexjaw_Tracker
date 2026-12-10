@@ -273,6 +273,8 @@ class CurveView(QWidget):
                 self._draw_channel(p, r)
             self._draw_handles(p)
         self._draw_ruler(p)
+        if getattr(self, "show_value", False) and self.mode != "deviation":
+            self._draw_values(p)
         self._draw_legend(p)
         if self._drag and self._drag.get("kind") == "box":
             p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.DashLine))
@@ -284,6 +286,20 @@ class CurveView(QWidget):
                    else "Select channels in the list to show their curves")
             p.drawText(self._plot_rect(), Qt.AlignCenter, msg)
         p.end()
+
+    def _draw_values(self, p: QPainter) -> None:
+        """3DE's View > Show Curve Value: each curve's value at the current frame."""
+        f = float(getattr(self, "frame", 0))
+        p.setFont(QFont(self.font().family(), 8))
+        x = self.sx(f) + 6
+        for r in self._visible_refs():
+            d = self.shown(r)
+            if d is None or not len(d.frames):
+                continue
+            v = float(np.interp(f, d.frames, d.values))
+            y = float(self.sy(float(self.to_disp(r, np.array([v]))[0])))
+            p.setPen(self._pen(r).color())
+            p.drawText(QPointF(x, y - 4), f"{v:.4f}")
 
     def _draw_grid(self, p: QPainter) -> None:
         r = self._plot_rect()
@@ -480,6 +496,8 @@ class CurveView(QWidget):
         return out
 
     def _draw_handles(self, p: QPainter) -> None:
+        if not getattr(self, "show_tangents", True):     # 3DE: View > Show Tangents
+            return
         p.setPen(QPen(QColor(200, 204, 208), 1))
         for _r, _f, _side, k, h in self._handle_points():
             p.drawLine(QPointF(*k), QPointF(*h))

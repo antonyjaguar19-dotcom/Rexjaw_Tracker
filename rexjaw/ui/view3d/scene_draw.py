@@ -158,6 +158,9 @@ def scene_extent(ctx) -> float:
     return float(max(np.linalg.norm(hi - lo), 1.0))
 
 
+CONSTRAINT_COL = (1.0, 0.85, 0.25, 0.9)
+
+
 def _filter(ctx):
     """The 3DE window's display filter of this environment (3D Orientation's
     Show Points / Cameras / Paths / 3D Models), or None: show as the settings say."""
@@ -262,6 +265,34 @@ def build_scene(ctx, vcam=None) -> DrawList:
                 dl.lines.append(Lines(cur, (1, 1, 1, 0.9), 1.5))
             M = xform.pivot_world(proj, g, frame)
             dl.labels.append((pv(M[:3, 3])[0], g.name, GROUP_COL))
+
+    if vo is not None and vo.pgroups != "none":
+        # Show Point Groups: each object group's own axes at its pivot
+        L = ext * 0.05
+        for g in proj.groups:
+            if g.kind != "object" or (vo.pgroups == "current" and g is not cur_group):
+                continue
+            try:
+                M = xform.pivot_world(proj, g, frame)
+            except ValueError:            # pivot-parent loop
+                continue
+            o = M[:3, 3]
+            for k, c in enumerate(((0.9, 0.3, 0.3, 1.0), (0.4, 0.85, 0.35, 1.0), (0.35, 0.55, 1.0, 1.0))):
+                ax = M[:3, k] / max(np.linalg.norm(M[:3, k]), 1e-12)
+                dl.lines.append(Lines(pv(np.array([o, o + ax * L])), c, 1.5))
+    if vo is not None and vo.constraints and proj.constraints:
+        # Show Constraints: lines through each constraint's points (closed for planes)
+        pts, xyz = xform.solved_points_world(proj, frame)
+        where = {p.id: x for p, x in zip(pts, np.asarray(xyz).reshape(-1, 3))}
+        for c in proj.constraints:
+            P = [where[i] for i in c.point_ids if i in where]
+            if len(P) < 2:
+                continue
+            if c.kind == "plane" and len(P) > 2:
+                P.append(P[0])
+            P = pv(np.array(P))
+            seg = np.repeat(P, 2, axis=0)[1:-1]
+            dl.lines.append(Lines(seg, CONSTRAINT_COL, 1.5))
 
     if s.show_meshes if vo is None else vo.models != "none":
         for m in proj.meshes:

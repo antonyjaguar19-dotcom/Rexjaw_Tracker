@@ -16,8 +16,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+
+from rexjaw.core import browser_edit as BE
 from rexjaw.ui import pane_menus, theme
 from rexjaw.ui.control_window import ControlWindow
+from rexjaw.ui.view3d.context import get_context
 
 
 @dataclass
@@ -32,6 +37,7 @@ class Panels(ControlWindow):
         super().__init__(window, PanelOptions())
         cp = window.extensions.get("curves_panels")
         self.graph = getattr(cp, "graph", None)
+        self.timeline = getattr(cp, "timeline", None)
         self.dock_graph = getattr(cp, "dock_graph", None)
         self._register()
         self._menus()
@@ -74,27 +80,29 @@ class Panels(ControlWindow):
         self._add("ce.paste", "Clipboard - Paste CVs", gfn(lambda: g.paste_in_place()), **s)
         self._add("ce.dyn_keys", "Create Dynamic Distortion Keys", **s)
         self._add("ce.edit_keys", "Edit Curve Keys...", **s)
-        self._add("ce.euler", "Euler Flipping Filter", **s)
+        self._add("ce.euler", "Euler Flipping Filter", gfn(self.euler_filter), **s)
         self._add("ce.filter", "Filter Curves...", gfn(lambda: g.tool_dialog("filter")), **s)
         self._add("ce.patch", "Patch CVs...", **s)
         self._alias("ce.resample", "Resample Curves...", "curves.bake", **s)
-        self._add("ce.reverse", "Reverse Curves...", **s)
+        self._add("ce.reverse", "Reverse Curves...", gfn(self.reverse_curves), **s)
         self._add("ce.transform", "Transform Curves...", gfn(lambda: g.tool_dialog("maths")), **s)
-        self._add("ce.export", "Export Curves...", **s)
-        self._add("ce.import_csv", "Import CSV File...", **s)
-        self._add("ce.import", "Import Curves...", **s)
+        self._add("ce.export", "Export Curves...", gfn(self.export_curves), **s)
+        self._add("ce.import_csv", "Import CSV File...", gfn(self.import_csv), **s)
+        self._add("ce.import", "Import Curves...", gfn(self.import_curves), **s)
         self._add("ce.show_list", "Show Curve List", gfn(self.toggle_list), checkable=True).setChecked(True)
         for k, text in (("raw", "Show Raw Curves"), ("filtered", "Show Filtered Curves"),
                         ("global", "Show Curves in Global Space")):
             self._add(f"ce.rotpos_{k}", text, checkable=True)
-        self._add("ce.show_value", "Show Curve Value", checkable=True)
-        self._add("ce.show_tangents", "Show Tangents", checkable=True)
-        self._add("ce.va_grid", "Frame Entire Grid", checkable=True)
+        self._add("ce.show_value", "Show Curve Value", gfn(lambda: self._view_flag("show_value", "ce.show_value")),
+                  checkable=True)
+        self._add("ce.show_tangents", "Show Tangents",
+                  gfn(lambda: self._view_flag("show_tangents", "ce.show_tangents")), checkable=True).setChecked(True)
+        self._add("ce.va_grid", "Frame Entire Grid", gfn(self.frame_grid), checkable=True)
         a = self._add("ce.va_cvs", "Frame All CVs", gfn(lambda: g.view.frame_all()), checkable=True)
         a.setChecked(True)
         self._add("ce.sync", "Synchronize With Other Panes", checkable=True)
-        self._add("ce.rot_consistent", "Make Rotation Curves Consistent")
-        self._add("ce.pos_consistent", "Make Position Curves Consistent")
+        self._add("ce.rot_consistent", "Make Rotation Curves Consistent", gfn(lambda: self.euler_filter(True)))
+        self._add("ce.pos_consistent", "Make Position Curves Consistent", self.position_consistent)
         self._alias("ce.postfilter", "Apply Postfilter", "solve.filter_all", **s)
         self._add("ce.zoom_calc", "Calculate Zoom Curve...")
         self._add("ce.zoom_classic", "Classic 'Frame by Frame' Zoom Curve Fintuning")
@@ -111,14 +119,16 @@ class Panels(ControlWindow):
         self._alias("tl.redo", "Redo Curve Editing", "edit.redo")
         self._alias("tl.delete", "Delete Selected Curves Entirely", "track.delete_curve")
         self._alias("tl.merge", "Merge Curves", "mt.merge_points")
-        self._add("tl.split", "Split Curves")
+        self._add("tl.split", "Split Curves", self.split_curves)
         self._alias("tl.spline", "Spline Curve Segments", "track.interpolate")
         self._alias("tl.delete_segs", "Delete Curve Segments", "track.delete_frame")
         self._alias("tl.set_tracked", "Set Curve Segments To Tracked", "mt.set_tracked")
         self._alias("tl.remove_keys", "Remove Keyframes", "track.delete_key")
         self._alias("tl.toggle_end", "Toggle Endframes", "track.end_here")
-        self._add("tl.shift", "Shift Curves...", **s)
-        self._add("tl.auto_center", "Auto Center", checkable=True)
+        self._add("tl.shift", "Shift Curves...", self.shift_curves, **s)
+        tl = self.timeline
+        self._add("tl.auto_center", "Auto Center", (lambda: self._auto_center()) if tl is not None else None,
+                  checkable=True)
 
         # Object Browser
         self._choice("ob.show.", "browser_show", (
@@ -131,18 +141,22 @@ class Panels(ControlWindow):
         self._alias("ob.add_lens", "Add Lens...", "create.lens")
         self._alias("ob.delete", "Delete...", "edit.delete")
         self._alias("ob.to_surveyed", "Convert To Surveyed", "or.to_surveyed", **s)
-        for aid, text in (("ob.copy_ref", "Copy Current Frame to Reference Frame"),
-                          ("ob.dup_camera", "Duplicate Camera..."), ("ob.dup_lens", "Duplicate Lens"),
-                          ("ob.dup_group", "Duplicate Point Group..."), ("ob.dup_point", "Duplicate Point..."),
-                          ("ob.move_points", "Move Points To Another Point Group"),
-                          ("ob.rename", "Rename Points...")):
-            self._add(aid, text, **s)
+        self._add("ob.copy_ref", "Copy Current Frame to Reference Frame", **s)
+        for aid, text, slot in (("ob.dup_camera", "Duplicate Camera...", self.dup_camera),
+                                ("ob.dup_lens", "Duplicate Lens", self.dup_lens),
+                                ("ob.dup_group", "Duplicate Point Group...", self.dup_group),
+                                ("ob.dup_point", "Duplicate Point...", self.dup_points),
+                                ("ob.move_points", "Move Points To Another Point Group", self.move_points),
+                                ("ob.rename", "Rename Points...", self.rename_points)):
+            self._add(aid, text, slot, **s)
+        browser = self.w.browser
         for k, text in (("calc", "Show Calculation Mode"), ("survey", "Show Survey Mode"),
                         ("tracking", "Show Tracking Modes"), ("weight", "Show Weighting"),
                         ("lock", "Show Locking Status"), ("infinite", "Show Infinite Distant Flag"),
                         ("fov", "Show Valid Outside FOV Flag"), ("blend", "Show Blending Flags"),
                         ("autotrack", "Show Autotracking Flag")):
-            self._add(f"ob.info.{k}", text, checkable=True)
+            known = k in browser.POINT_INFOS
+            self._add(f"ob.info.{k}", text, (lambda k=k: self._point_info(k)) if known else None, checkable=True)
 
     def _menus(self) -> None:
         """The headers of the three panels (pane_menus builds them after the extensions)."""
@@ -213,6 +227,316 @@ class Panels(ControlWindow):
         from rexjaw.ui.curves.deviation_browser import _join_tangents
 
         self.graph._run("Set CVs to smooth", lambda r, d, s: _join_tangents(d, s))
+
+    # Curve Editor tools (rexjaw.core.curves.curve_tools)
+
+    def _view_flag(self, attr: str, aid: str) -> None:
+        setattr(self.graph.view, attr, self.reg.actions[aid].isChecked())
+        self.graph.view.update()
+
+    def frame_grid(self) -> None:
+        """Frame Entire Grid: the camera's whole frame range across, all values up and down."""
+        cam = self.w.active_camera()
+        v = self.graph.view
+        v.frame_all()
+        if cam is not None:
+            f0, f1 = float(cam.first_frame), float(cam.last_frame)
+            pad = max(1.0, (f1 - f0) * 0.04)
+            v.x0, v.x1 = f0 - pad, f1 + pad
+            v.update()
+        self.reg.actions["ce.va_cvs"].setChecked(False)
+
+    def euler_filter(self, all_rotations: bool = False):
+        """Euler Flipping Filter: rotation curves without flips. A node whose
+        three rotation curves are all edited gets the Euler solution closest to
+        the frame before; a lone rotation curve loses jumps of whole turns.
+        all_rotations: every rotation curve of the shown nodes (Calc > Make
+        Rotation Curves Consistent)."""
+        from rexjaw.core.curves import channels as CH
+        from rexjaw.core.curves import curve_tools as CT
+
+        g = self.graph
+        p = self.w.session.project
+        refs = list(g.targets()) if not all_rotations else list(dict.fromkeys(
+            CH.ChannelRef(r.node_id, c) for r in g.view.refs for c in CT.ROTATION_CHANNELS))
+        by_node: dict[str, dict[str, object]] = {}
+        for r in refs:
+            if r.channel in CT.ROTATION_CHANNELS:
+                by_node.setdefault(r.node_id, {})[r.channel] = r
+        changes = {}
+        for nid, chans in by_node.items():
+            node = p.try_find(nid)
+            datas = {c: CH.read(p, r) for c, r in chans.items()}
+            if node is None or any(d is None for d in datas.values()):
+                continue
+            if len(chans) == 3 and len({tuple(d.frames) for d in datas.values()}) == 1:
+                rx, ry, rz = CT.euler_filter_xyz(datas["rx"].frames, datas["rx"].values, datas["ry"].values,
+                                                 datas["rz"].values, getattr(node, "rotation_order", "ZXY"))
+                for c, vals in zip(CT.ROTATION_CHANNELS, (rx, ry, rz)):
+                    d = datas[c]
+                    if not np.allclose(vals, d.values):
+                        changes[chans[c]] = CT._with_values(d, d.frames, vals)
+            else:
+                for c, d in datas.items():
+                    new = CT.euler_filter(d)
+                    if new is not None:
+                        changes[chans[c]] = new
+        changes = {r: d for r, d in changes.items() if CH.is_writable(p, r)}
+        res = CH.commit(self.w.session, changes, "Euler flipping filter")
+        g.view.reload()
+        g._report(res, "Euler flipping filter")
+        return res
+
+    def reverse_curves(self, first: int | None = None, last: int | None = None):
+        """Reverse Curves...: the curves played backwards over a frame range."""
+        from rexjaw.core.curves import curve_tools as CT
+
+        if first is None or last is None:
+            cam = self.w.active_camera()
+            f0 = int(cam.first_frame) if cam is not None else 1
+            f1 = int(cam.last_frame) if cam is not None else 100
+            first, ok = QInputDialog.getInt(self.w, "Reverse Curves", "First frame:", f0, -10 ** 7, 10 ** 7)
+            if not ok:
+                return None
+            last, ok = QInputDialog.getInt(self.w, "Reverse Curves", "Last frame:", max(f1, first), first, 10 ** 7)
+            if not ok:
+                return None
+        return self.graph._run("Reverse curves", lambda r, d, _s: None if d.is_track else CT.reverse(d, first, last))
+
+    def _named_targets(self):
+        from rexjaw.core.curves import channels as CH
+
+        p = self.w.session.project
+        out = []
+        for r in self.graph.targets():
+            d = CH.read(p, r)
+            node = p.try_find(r.node_id)
+            if d is not None and node is not None and not d.is_track:
+                out.append((r, node.name, d))
+        return out
+
+    def export_curves(self, path: str | None = None) -> int:
+        """Export Curves...: the shown (or selected) curves as a text file."""
+        from rexjaw.core.curves import curve_tools as CT
+
+        items = self._named_targets()
+        if not items:
+            self.w.statusBar().showMessage("Export Curves: no curve shown", 4000)
+            return 0
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self.w, "Export Curves", "curves.txt", "Text (*.txt)")
+            if not path:
+                return 0
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(CT.export_text((name, r.channel, d) for r, name, d in items))
+        self.w.statusBar().showMessage(f"Exported {len(items)} curve(s) to {path}", 4000)
+        return len(items)
+
+    def _write_curves(self, pairs, label: str):
+        from rexjaw.core.curves import channels as CH
+        from rexjaw.core.curves import curve_tools as CT
+
+        p = self.w.session.project
+        changes = {}
+        for r, frames, values in pairs:
+            if CH.is_writable(p, r):
+                changes[r] = CT.as_data(frames, values, CH.read(p, r))
+        res = CH.commit(self.w.session, changes, label)
+        self.graph.view.reload()
+        self.graph._report(res, label)
+        return res
+
+    def _one_target(self, title: str):
+        refs = [r for r in self.graph.targets() if not r.readonly]
+        if len(refs) != 1:
+            QMessageBox.information(self.w, title, "Show or select exactly one curve to import into.")
+            return None
+        return refs[0]
+
+    def import_curves(self, path: str | None = None):
+        """Import Curves...: curves from Export Curves' text format, matched to
+        the shown curves by node name and channel; a file with one unnamed curve
+        goes into the one shown curve."""
+        from rexjaw.core.curves import curve_tools as CT
+
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self.w, "Import Curves", "", "Text (*.txt);;All files (*)")
+            if not path:
+                return None
+        with open(path, encoding="utf-8") as fh:
+            curves = CT.import_text(fh.read())
+        p = self.w.session.project
+        shown = {(p.find(r.node_id).name.replace(" ", "_"), r.channel): r for r in self.graph.view.refs
+                 if p.try_find(r.node_id) is not None}
+        pairs = []
+        if len(curves) == 1 and not curves[0][0]:
+            r = self._one_target("Import Curves")
+            if r is None:
+                return None
+            pairs.append((r, curves[0][2], curves[0][3]))
+        else:
+            for name, chan, f, v in curves:
+                r = shown.get((name, chan))
+                if r is not None:
+                    pairs.append((r, f, v))
+        return self._write_curves(pairs, "Import curves")
+
+    def import_csv(self, path: str | None = None):
+        """Import CSV File...: frame, value rows into the one shown or selected curve."""
+        from rexjaw.core.curves import curve_tools as CT
+
+        r = self._one_target("Import CSV File")
+        if r is None:
+            return None
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self.w, "Import CSV File", "", "CSV (*.csv *.txt);;All files (*)")
+            if not path:
+                return None
+        with open(path, encoding="utf-8") as fh:
+            f, v = CT.import_csv(fh.read())
+        return self._write_curves([(r, f, v)], "Import CSV")
+
+    # Object Browser / Timeline edits (rexjaw.core.browser_edit)
+
+    def _selected(self, kind: str) -> list:
+        """Selected nodes of a kind, in the order the project lists them."""
+        p = self.w.session.project
+        sel = set(self.w.browser.selected_ids())
+        return [n for n in p.iter_nodes() if n.KIND == kind and n.id in sel]
+
+    def _auto_center(self) -> None:
+        on = self.reg["tl.auto_center"].isChecked()
+        self.timeline.auto_center = on
+        if on:
+            self.timeline.center_on(self.w.playback.frame)
+
+    def position_consistent(self) -> int:
+        """Make Position Curves Consistent: the current point group's position
+        curves (camera or object) recalculated with its rotations held."""
+        from rexjaw.core.curves.consistent import position_consistent_cmds
+
+        cam, g = self.w.active_camera(), self._current("group")
+        if cam is None or g is None:
+            self.w.statusBar().showMessage("Make Position Curves Consistent: needs a camera and a point group.", 5000)
+            return 0
+        cmds, n = position_consistent_cmds(self.w.session.project, cam, g)
+        if cmds:
+            self.w.session.batch("Make position curves consistent", cmds)
+        self.w.statusBar().showMessage(f"Position curves made consistent on {n} frame(s)", 5000)
+        return n
+
+    def _current(self, kind: str):
+        sel = self._selected(kind)
+        if sel:
+            return sel[0]
+        p = self.w.session.project
+        if kind == "camera":
+            return self.w.active_camera()
+        if kind == "lens":
+            cam = self.w.active_camera()
+            return p.try_find(cam.lens_id) if cam is not None and cam.lens_id else (p.lenses[0] if p.lenses else None)
+        if kind == "group":
+            cur = self.w.browser.current_ids()
+            return next((g for g in p.groups if g.id in cur), p.groups[0] if p.groups else None)
+        return None
+
+    def _run(self, label: str, cmds, select=None) -> bool:
+        if not cmds:
+            self.w.statusBar().showMessage(f"{label}: nothing to do", 4000)
+            return False
+        self.w.session.batch(label, cmds)
+        if select:
+            self.w.browser.select([n.id for n in select])
+        return True
+
+    def dup_camera(self) -> bool:
+        cam = self._current("camera")
+        if cam is None:
+            return False
+        cmds, new = BE.duplicate_camera(self.w.session.project, cam.id)
+        return self._run("Duplicate camera", cmds, [new])
+
+    def dup_lens(self) -> bool:
+        lens = self._current("lens")
+        if lens is None:
+            return False
+        cmds, new = BE.duplicate_lens(self.w.session.project, lens.id)
+        return self._run("Duplicate lens", cmds, [new])
+
+    def dup_group(self) -> bool:
+        g = self._current("group")
+        if g is None:
+            return False
+        cmds, new = BE.duplicate_group(self.w.session.project, g.id)
+        return self._run("Duplicate point group", cmds, [new])
+
+    def dup_points(self) -> bool:
+        pts = self._selected("point")
+        cmds, new = BE.duplicate_points(self.w.session.project, [q.id for q in pts])
+        return self._run("Duplicate points", cmds, new)
+
+    def move_points(self, group_id: str | None = None) -> bool:
+        pts = self._selected("point")
+        p = self.w.session.project
+        if not pts:
+            return self._run("Move points", [])
+        if group_id is None:
+            own = {p.group_of(q.id).id for q in pts}
+            groups = [g for g in p.groups if g.id not in own or len(own) > 1]
+            if not groups:
+                return self._run("Move points", [])
+            name, ok = QInputDialog.getItem(self.w, "Move Points To Another Point Group", "Point group:",
+                                            [g.name for g in groups], 0, False)
+            if not ok:
+                return False
+            group_id = next(g.id for g in groups if g.name == name)
+        return self._run("Move points to another point group", BE.move_points(p, [q.id for q in pts], group_id))
+
+    def rename_points(self, base: str | None = None, start: int = 1) -> bool:
+        pts = self._selected("point")
+        if not pts:
+            return self._run("Rename points", [])
+        if base is None:
+            text, ok = QInputDialog.getText(self.w, "Rename Points", "New name (a number is added):",
+                                            text=pts[0].name.rstrip("0123456789") or "point")
+            if not ok or not text.strip():
+                return False
+            base = text.strip()
+            start, ok = QInputDialog.getInt(self.w, "Rename Points", "First number:", 1, 0, 10 ** 6)
+            if not ok:
+                return False
+        return self._run("Rename points", BE.rename_points(self.w.session.project, [q.id for q in pts], base, start))
+
+    def split_curves(self) -> bool:
+        cam = self.w.active_camera()
+        pts = self._selected("point")
+        if cam is None or not pts:
+            return self._run("Split curves", [])
+        frame = int(get_context(self.w).frame)
+        cmds, new = [], []
+        p = self.w.session.project
+        for q in pts:
+            c, n = BE.split_point(p, q.id, cam.id, frame)
+            cmds += c
+            if n is not None:
+                new.append(n)
+        return self._run("Split curves", cmds, new)
+
+    def shift_curves(self, offset: int | None = None) -> bool:
+        cam = self.w.active_camera()
+        pts = self._selected("point")
+        if cam is None or not pts:
+            return self._run("Shift curves", [])
+        if offset is None:
+            offset, ok = QInputDialog.getInt(self.w, "Shift Curves", "Shift the 2D tracks by frames:", 0,
+                                             -10 ** 6, 10 ** 6)
+            if not ok:
+                return False
+        return self._run("Shift curves", BE.shift_tracks(self.w.session.project, [q.id for q in pts], cam.id, offset))
+
+    def _point_info(self, key: str) -> None:
+        on = self.reg.actions[f"ob.info.{key}"].isChecked()
+        self.w.browser.set_point_info(key, on)
 
     def toggle_list(self) -> None:
         on = self.reg.actions["ce.show_list"].isChecked()

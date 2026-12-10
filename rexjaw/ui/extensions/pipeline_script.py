@@ -5,7 +5,9 @@
 
 Laid out as 3DEqualizer's Python Console: the output on top, a ``>>>``
 prompt under it for one line at a time (Enter runs it, Up / Down walk the
-history), and a pane for longer code below.  Ctrl+Enter runs the selection,
+history) with Clear at its right. RexJaw's pane for longer code, with Run,
+Open... and Save..., is below that; with the 3DE look it starts folded away
+(drag the line under the prompt up to open it).  Ctrl+Enter runs the selection,
 or everything when nothing is selected.  Ctrl+Up / Ctrl+Down walk the history
 of run snippets, which is kept between sessions in the config folder.
 
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from rexjaw.core.config import config_dir
+from rexjaw.ui import theme
 
 log = logging.getLogger(__name__)
 HISTORY_LIMIT = 200
@@ -109,21 +112,31 @@ class ScriptEditor(QWidget):
         sign.setFont(mono)
         pr.addWidget(sign)
         pr.addWidget(self.prompt, 1)
+        self.clear_button = QPushButton("Clear")
+        self.clear_button.clicked.connect(self.output.clear)
+        pr.addWidget(self.clear_button)
         tl.addLayout(pr)
-        split = QSplitter(Qt.Vertical)
-        split.addWidget(top)
-        split.addWidget(self.code)
-        split.setSizes([320, 180])
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lay.addWidget(split, 1)
+        # RexJaw's own: a pane for longer code with Run / Open... / Save...
+        self.code_pane = QWidget()
+        cl = QVBoxLayout(self.code_pane)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(2)
+        cl.addWidget(self.code, 1)
         row = QHBoxLayout()
-        for text, slot in (("Run", self.run), ("Open...", self.open_file), ("Save...", self.save_file),
-                           ("Clear", self.output.clear)):
+        for text, slot in (("Run", self.run), ("Open...", self.open_file), ("Save...", self.save_file)):
             b = QPushButton(text)
             b.clicked.connect(slot)
             row.addWidget(b)
-        lay.addLayout(row)
+        cl.addLayout(row)
+        self.split = split = QSplitter(Qt.Vertical)
+        split.addWidget(top)
+        split.addWidget(self.code_pane)
+        split.setCollapsible(0, False)
+        split.setCollapsible(1, True)
+        split.setSizes([500, 0] if theme.studio() else [320, 180])
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.addWidget(split, 1)
         QShortcut(QKeySequence("Ctrl+Return"), self.code, self.run, context=Qt.WidgetShortcut)
         QShortcut(QKeySequence("Ctrl+Enter"), self.code, self.run, context=Qt.WidgetShortcut)
         QShortcut(QKeySequence("Ctrl+Up"), self.code, lambda: self.walk(-1), context=Qt.WidgetShortcut)
@@ -243,7 +256,7 @@ def run_script_file(window, editor, dock) -> None:
 
 def install(window):
     editor = ScriptEditor(window)
-    from rexjaw.ui import theme
+
 
     title = "Python Console" if theme.studio() else "Script Editor"
     dock = window.add_dock(editor, title, "dock.script_editor", Qt.BottomDockWidgetArea, layouts=())

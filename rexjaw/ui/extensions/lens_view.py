@@ -273,3 +273,36 @@ def install(window):
     window.lens_menu.addAction(a_export)
     window.export_menu.addAction(a_export)
     return view
+
+
+def overscan_bounding_box(window, frames=None):
+    """Calc Lens Distortion Overscan Bounding Box: the box (x0, y0, x1, y1 in
+    plate pixels) that holds the whole undistorted plate over the frames (all
+    of the active camera's frames by default), or None without a lens."""
+    from rexjaw.core.lens.stmap import overscan_box, union_box
+
+    cam = window.active_camera()
+    if frames is None:
+        frames = range(cam.first_frame, cam.last_frame + 1) if cam is not None else [int(window.playback.frame)]
+    boxes = []
+    for f in frames:
+        st = lens_state(window, frame=f)
+        if st is None:
+            return None
+        boxes.append(overscan_box(st[2], st[3], st[4]))
+    return union_box(boxes) if boxes else None
+
+
+def show_overscan_box(window) -> None:
+    box = overscan_bounding_box(window)
+    if box is None:
+        QMessageBox.information(window, "Overscan Bounding Box", "The active camera has no lens.")
+        return
+    x0, y0, x1, y1 = box
+    w0, h0 = x1 + x0, y1 + y0          # the plate size (the box is centred on it)
+    QMessageBox.information(
+        window, "Overscan Bounding Box",
+        f"Undistorted plate: {x1 - x0} x {y1 - y0} px\n"
+        f"Box: x {x0} .. {x1}, y {y0} .. {y1}\n"
+        f"Overscan: {(x1 - x0) / max(w0, 1):.4f} x {(y1 - y0) / max(h0, 1):.4f}")
+

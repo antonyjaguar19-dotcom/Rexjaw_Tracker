@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtWidgets import QMenu
+from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
 from rexjaw.ui.control_window import ControlWindow
 from rexjaw.ui.menu_look import orange
@@ -22,8 +22,8 @@ EXPORT_PROJECT = (("3DS MAX...", None), ("After Effects...", None), ("Alembic...
                   ("Blender...", "pipeline.export.blender"), ("Cinema 4D...", None),
                   ("FBX...", "pipeline.export.fbx"), ("Fusion...", None), ("Houdini...", "pipeline.export.houdini"),
                   ("LightWave...", None), ("Maya...", "pipeline.export.maya"), ("Nuke...", "pipeline.export.nuke"),
-                  ("Softimage XSI...", None), ("USD...", None))
-FILE_IMPORT = (("Import 2D Tracks...", None), ("Import 3ality Metadata", None),
+                  ("Softimage XSI...", None), ("USD...", "pipeline.export.usd"))
+FILE_IMPORT = (("Import 2D Tracks...", "pipeline.import_tracks3de"), ("Import 3ality Metadata", None),
                ("Import Alembic...", "view3d.import_geometry"), ("Import Distortion from STMap Sequence...", None),
                ("Import Kuper...", None), ("Import Lens...", "lens.file_import"), ("Import Matrix...", None),
                ("Import Multiple Reference Frames...", None), ("Import OBJ Sequence...", None),
@@ -31,21 +31,21 @@ FILE_IMPORT = (("Import 2D Tracks...", None), ("Import 3ality Metadata", None),
                ("Import Survey Textfile...", "solve.import_survey"), ("Import USD...", None),
                ("Import Zeiss Extended Metadata...", None))
 FILE_EXPORT = (("Export 2D Track Plain Ascii...", "pipeline.export.tracks"),
-               ("Export 2D Tracks to After Effects...", None), ("Export 2D Tracks to Flame...", None),
-               ("Export 2D Tracks...", "pipeline.export.tracks3de"), ("Export 3D Models as OBJ...", None),
+               ("Export 2D Tracks to After Effects...", "pipeline.export.tracks_ae"), ("Export 2D Tracks to Flame...", None),
+               ("Export 2D Tracks...", "pipeline.export.tracks3de"), ("Export 3D Models as OBJ...", "or.export_obj"),
                ("Export Convergence Distance", None), ("Export Distortion as Flame Matchbox Node", None),
                ("Export Distortion to After Effects Mesh Warp...", None), ("Export Kuper...", None),
                ("Export Lens...", "lens.file_export"), ("Export Matrix...", None),
                ("Export Multiple Tracks To Nuke...", None),
                ("Export Nuke CornerPin2D Node Stereo Stabilizing", None),
                ("Export Nuke Grid Warp Rolling Shutter & Distortion...", None),
-               ("Export Nuke LD_3DE4 Lens Distortion Node", None), ("Export Survey Textfile...", None))
+               ("Export Nuke LD_3DE4 Lens Distortion Node", None), ("Export Survey Textfile...", "pipeline.export_survey"))
 ASCII = (("Export...", None), ("Import...", "file.open_3de"), ("Merge...", None))
 CALC_SCRIPTS = (("Calc LSF - Current Point Group...", None), ("Calc LSF - Single Frame Only", None),
-                ("Calc Lens Distortion Overscan Bounding Box", None), ("Convert To Stereo", None),
+                ("Calc Lens Distortion Overscan Bounding Box", "dg.overscan_box"), ("Convert To Stereo", None),
                 ("Extract Overall Motion of Mocap PGroup", None), ("LSF Sequence Tool...", None),
                 ("Scale Stereo Project Interocular", None), ("Triangulate Mocap Points From Sync'ed Cameras", None),
-                ("Triangulate Points", None))
+                ("Triangulate Points", "solve.triangulate_points"))
 PLAYBACK_SCRIPTS = (("Export Fast Buffer Compression File...", None),
                     ("Import Reference Camera Footage...", None))
 ADJUST_SCRIPTS = ("Adjust 2DLUT Samples...", "Adjust Camera Path...", "Adjust Curve Vertices...",
@@ -68,6 +68,62 @@ def _slug(text: str) -> str:
 class MainMenus(ControlWindow):
     def __init__(self, window):
         super().__init__(window, _NoOptions())
+        # 3DE script entries with no RexJaw action of their own yet
+        window.reg.add("pipeline.export_survey", "Export Survey Textfile...", self.export_survey,
+                       "Surveyed points as name x y z text (reads back with Import Survey)")
+        window.reg.add("solve.triangulate_points", "Triangulate Points", self.triangulate,
+                       "3D positions of the selected points (or all not calculated) from their tracks, "
+                       "cameras held")
+        window.reg.add("pipeline.import_tracks3de", "Import 2D Tracks...", self.import_tracks,
+                       "2D tracks from the matchmove text layout into the current camera")
+
+    def export_survey(self, path: str | None = None) -> int:
+        from rexjaw.core.solve.survey import export_survey_text
+
+        p = self.w.session.project
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self.w, "Export Survey Textfile", "survey.txt", "Text (*.txt)")
+            if not path:
+                return 0
+        sel = [i for i in self.w.browser.selected_ids() if getattr(p.try_find(i), "KIND", "") == "point"]
+        n = export_survey_text(p, path, sel or None)
+        self.w.statusBar().showMessage(f"Exported {n} survey point(s) to {path}", 5000)
+        return n
+
+    def triangulate(self) -> int:
+        from rexjaw.core.solve.triangulate_tool import triangulate_cmds
+
+        p = self.w.session.project
+        sel = [i for i in self.w.browser.selected_ids() if getattr(p.try_find(i), "KIND", "") == "point"]
+        ids = sel or [q.id for q in p.points() if not q.solved and q.tracks]
+        cmds, done, failed = triangulate_cmds(p, ids)
+        if cmds:
+            self.w.session.batch("Triangulate points", cmds)
+        msg = f"Triangulated {done} point(s)" + (f", {failed} could not be (too few frames or no parallax)"
+                                                  if failed else "")
+        self.w.statusBar().showMessage(msg, 6000)
+        return done
+
+    def import_tracks(self, path: str | None = None) -> int:
+        from rexjaw.core.export.tracks2d import tracks3de_commands
+
+        cam = self.w.active_camera()
+        if cam is None:
+            QMessageBox.information(self.w, "Import 2D Tracks", "Add a camera first.")
+            return 0
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self.w, "Import 2D Tracks", "", "Text (*.txt);;All files (*)")
+            if not path:
+                return 0
+        try:
+            cmds, n = tracks3de_commands(self.w.session.project, cam, path)
+        except (OSError, ValueError, IndexError) as e:
+            QMessageBox.warning(self.w, "Import 2D Tracks", f"Cannot read {path}: {e}")
+            return 0
+        if cmds:
+            self.w.session.batch("Import 2D tracks", cmds)
+        self.w.statusBar().showMessage(f"Imported {n} 2D track(s)", 5000)
+        return n
 
     def _entry(self, prefix: str, text: str, src: str | None, script: bool = True):
         """3DE's entry: RexJaw's action under 3DE's wording, or greyed when RexJaw has none."""

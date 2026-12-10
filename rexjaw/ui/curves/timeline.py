@@ -379,7 +379,8 @@ class Timeline(QWidget):
         lay.addWidget(self.scroll)
         self._fitted_cam = None
         window.session.subscribe(self.refresh)
-        window.playback.frame_changed.connect(lambda _f: self.canvas.update())
+        self.auto_center = False           # Options > Auto Center: the current frame stays in the middle
+        window.playback.frame_changed.connect(self._frame_changed)
         window.playback.range_changed.connect(lambda _a, _b: self.canvas.update())
         window.active_camera_changed.connect(lambda _c: self.refresh())
         window.browser.selection_changed.connect(self._browser_selection)
@@ -449,6 +450,17 @@ class Timeline(QWidget):
             a, b = min(a, wa), max(b, wb)
         pad = max(1.0, (b - a) * 0.02)
         self.x0, self.x1 = a - 0.5 - pad, b + 0.5 + pad
+        self.canvas.update()
+
+    def _frame_changed(self, frame) -> None:
+        if self.auto_center:
+            self.center_on(frame)
+        self.canvas.update()
+
+    def center_on(self, frame) -> None:
+        """Scroll (keeping the zoom) so `frame` is in the middle."""
+        half = (self.x1 - self.x0) / 2.0
+        self.x0, self.x1 = float(frame) - half, float(frame) + half
         self.canvas.update()
 
     def _browser_selection(self, ids) -> None:

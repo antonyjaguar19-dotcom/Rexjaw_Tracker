@@ -3,8 +3,9 @@
 The source plate is never changed. A crop of the full-resolution RGBA frame
 is turned into one float32 channel, either straight from the plate
 ("raw": linear luminance or one channel) or through the camera's image
-controls exactly as the viewport shows them ("controls": exposure, display
-transform, contrast, saturation, gamma, sharpen, channel, invert).
+controls exactly as the viewport shows them ("controls": blur/sharpen, exposure,
+display transform, contrast, saturation, colour offsets, gamma, curve, channel,
+invert; see ``rexjaw.core.image_controls``).
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from rexjaw.core import image_controls as IC
 from rexjaw.core.color import DisplayLUT
 
 _LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
@@ -42,6 +44,11 @@ class ImageRecipe:
     saturation: float = 1.0
     sharpen: float = 0.0
     invert: bool = False
+    red: float = 0.0
+    green: float = 0.0
+    blue: float = 0.0
+    brightness: float = 0.0
+    curve: str = ""
 
     @classmethod
     def for_camera(cls, cam, source: str = "controls", channel: str = "auto") -> "ImageRecipe":
@@ -51,8 +58,15 @@ class ImageRecipe:
             ch = "luma" if ch == "rgb" else ch
         if source == "raw":
             return cls("raw", ch)
-        return cls("controls", ch, cam.ic_exposure, cam.ic_gamma, cam.ic_contrast, cam.ic_saturation,
-                   cam.ic_sharpen, cam.ic_invert)
+        v = IC.effective({k: getattr(cam, k) for k in IC.NEUTRAL if hasattr(cam, k)})
+        return cls("controls", ch, v["ic_exposure"], v["ic_gamma"], v["ic_contrast"], v["ic_saturation"],
+                   v["ic_sharpen"], v["ic_invert"], v["ic_red"], v["ic_green"], v["ic_blue"], v["ic_brightness"],
+                   v["ic_curve"])
+
+    def controls(self) -> dict:
+        return {"ic_exposure": self.exposure, "ic_gamma": self.gamma, "ic_contrast": self.contrast,
+                "ic_saturation": self.saturation, "ic_red": self.red, "ic_green": self.green, "ic_blue": self.blue,
+                "ic_brightness": self.brightness, "ic_curve": self.curve}
 
 
 def to_track_image(rgba: np.ndarray, recipe: ImageRecipe, lut: DisplayLUT | None = None) -> np.ndarray:
@@ -69,19 +83,13 @@ def to_track_image(rgba: np.ndarray, recipe: ImageRecipe, lut: DisplayLUT | None
     if recipe.source == "raw":
         out = rgb[..., _CH[recipe.channel]] if recipe.channel in _CH else rgb @ _LUMA
         return np.ascontiguousarray(out, np.float32)
-    if recipe.sharpen > 0:
-        p = np.pad(rgb, ((1, 1), (1, 1), (0, 0)), mode="edge")
-        n = p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]
-        rgb = rgb + recipe.sharpen * (4.0 * rgb - n)
+    rgb = IC.blur_sharpen(rgb, recipe.sharpen)
     rgb = rgb * np.float32(2.0 ** recipe.exposure)
     if lut is not None:
         rgb = apply_lut(lut, rgb)
     else:
         rgb = np.clip(rgb, 0.0, None)
-    rgb = (rgb - 0.5) * recipe.contrast + 0.5
-    y = rgb @ _LUMA
-    rgb = y[..., None] + (rgb - y[..., None]) * recipe.saturation
-    rgb = np.power(np.maximum(rgb, 0.0), 1.0 / max(0.05, recipe.gamma))
+    rgb = IC.color(rgb, recipe.controls())
     out = rgb[..., _CH[recipe.channel]] if recipe.channel in _CH else rgb @ _LUMA
     out = np.clip(out, 0.0, 1.0)
     if recipe.invert:
@@ -103,7 +111,7 @@ class FrameView:
 
     def crop(self, x0: int, y0: int, x1: int, y1: int, recipe: ImageRecipe) -> np.ndarray:
         """Tracking image for rows y0..y1-1, columns x0..x1-1 (may extend past the edges)."""
-        m = 1 if (recipe.source == "controls" and recipe.sharpen > 0) else 0
+        m = 1 if (recipe.source == "controls" and recipe.sharpen != 0) else 0
         ys = np.clip(np.arange(y0 - m, y1 + m), 0, self.h - 1)
         xs = np.clip(np.arange(x0 - m, x1 + m), 0, self.w - 1)
         inner = (0 <= y0 - m and y1 + m <= self.h and 0 <= x0 - m and x1 + m <= self.w)

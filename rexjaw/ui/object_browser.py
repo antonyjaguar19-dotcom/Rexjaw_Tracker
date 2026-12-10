@@ -39,6 +39,9 @@ _SECTION_MARK = "​"      # section rows (Scene, Cameras ...) are written bare
 
 
 class ObjectBrowser(QWidget):
+    # 3DE's View > Configure Point Infos that RexJaw has the data for, in its order
+    POINT_INFOS = ("calc", "survey", "tracking", "weight", "lock", "blend")
+
     selection_changed = Signal(list)  # list of node ids
 
     def __init__(self, session: Session, parent=None):
@@ -51,6 +54,7 @@ class ObjectBrowser(QWidget):
         self.tree.setItemDelegateForColumn(0, _NameDelegate(self.tree))
         self.current_ids = lambda: set()    # current camera and point group (set by the main window)
         self.show_only = "all"    # 3DE's Object Browser menu: all, points, cameras, groups, lenses
+        self.point_infos: tuple[str, ...] = ()    # View > Configure Point Infos (POINT_INFOS)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         # both columns as wide as their text: the details follow the name, as in 3DE
@@ -165,9 +169,52 @@ class ObjectBrowser(QWidget):
         parts.append(f"{calc} calc")
         return ", ".join(parts)
 
-    @staticmethod
-    def _point_state(pt) -> str:
-        """Active / Passive, survey (and whether it was projected on a model), calc."""
+    def set_point_info(self, key: str, on: bool) -> None:
+        """3DE's Configure Point Infos: what the point lines show."""
+        infos = set(self.point_infos)
+        (infos.add if on else infos.discard)(key)
+        self.point_infos = tuple(k for k in self.POINT_INFOS if k in infos)
+        self.rebuild()
+
+    def _point_infos(self, pt) -> str:
+        """The chosen infos of a point, in 3DE's order."""
+        from rexjaw.core.track import data as TD
+        from rexjaw.core.track import weights as W
+
+        p = self.session.project
+        out = []
+        for k in self.point_infos:
+            if k == "calc":
+                out.append("Passive" if pt.passive else "Active")
+            elif k == "survey":
+                out.append({"free": "Survey Free", "exact": "Exactly Surveyed", "approximate": "Approx. Surveyed",
+                            "lineup": "Lineup Only Surveyed"}.get(pt.survey, pt.survey))
+            elif k == "tracking":
+                try:
+                    out.append(TD.settings_for(p, pt.id).mode.capitalize())
+                except Exception:          # settings of a half-built point
+                    out.append("Pattern")
+            elif k == "weight":
+                out.append(f"Weight {pt.weight:.2f}")
+            elif k == "lock":
+                out.append("Locked" if TD.is_locked(pt) else "Unlocked")
+            elif k == "blend":
+                cams = list(pt.tracks) or [c.id for c in p.cameras[:1]]
+                flags = []
+                for cid in cams:
+                    ws = W.settings(pt, cid)
+                    if ws.timeline and "Timeline" not in flags:
+                        flags.append("Timeline")
+                    if ws.position and "Position" not in flags:
+                        flags.append("Position")
+                out.append("Blending " + ("/".join(flags) if flags else "Off"))
+        return ", ".join(out)
+
+    def _point_state(self, pt) -> str:
+        """With point infos chosen (View > Configure Point Infos) those, else:
+        Active / Passive, survey (and whether it was projected on a model), calc."""
+        if self.point_infos:
+            return self._point_infos(pt)
         parts = ["passive" if pt.passive else "active"]
         if pt.survey != "free":
             kind = {"exact": "exact", "lineup": "lineup only"}.get(pt.survey, "approx")

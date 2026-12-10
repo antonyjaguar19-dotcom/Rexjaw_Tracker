@@ -25,7 +25,7 @@ Other fields (edited through `Session.set_data` / `set_track`): `distortion`, `d
 
 ## Camera (`camera`)
 
-Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, kind: 'str' = 'sequence', lens_id: 'str' = '', rotation_order: 'str' = 'ZXY', stereo_partner_id: 'str' = '', footage: 'str' = '', input_colorspace: 'str' = '', width: 'int' = 0, height: 'int' = 0, layer: 'str' = '', first_frame: 'int' = 1, last_frame: 'int' = 100, fps: 'float' = 24.0, frame_offset: 'int' = 0, sync_rate: 'float' = 1.0, interocular: 'float' = 6.5, convergence: 'float' = 0.0, filmback: 'tuple[float, float]' = (36.0, 24.0), pixel_aspect: 'float' = 1.0, rolling_shutter: 'bool' = False, rs_readout: 'float' = 0.0, ic_exposure: 'float' = 0.0, ic_gamma: 'float' = 1.0, ic_contrast: 'float' = 1.0, ic_saturation: 'float' = 1.0, ic_sharpen: 'float' = 0.0, ic_channel: 'str' = 'rgb', ic_invert: 'bool' = False, rootframe_a: 'int' = -2147483648, rootframe_b: 'int' = -2147483648, postfilter: 'dict' = <factory>, locked_frames: 'dict' = <factory>)
+Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, kind: 'str' = 'sequence', lens_id: 'str' = '', rotation_order: 'str' = 'ZXY', stereo_partner_id: 'str' = '', footage: 'str' = '', input_colorspace: 'str' = '', width: 'int' = 0, height: 'int' = 0, layer: 'str' = '', first_frame: 'int' = 1, last_frame: 'int' = 100, fps: 'float' = 24.0, frame_offset: 'int' = 0, sync_rate: 'float' = 1.0, interocular: 'float' = 6.5, convergence: 'float' = 0.0, filmback: 'tuple[float, float]' = (36.0, 24.0), pixel_aspect: 'float' = 1.0, rolling_shutter: 'bool' = False, rs_readout: 'float' = 0.0, ic_exposure: 'float' = 0.0, ic_gamma: 'float' = 1.0, ic_contrast: 'float' = 1.0, ic_saturation: 'float' = 1.0, ic_sharpen: 'float' = 0.0, ic_channel: 'str' = 'rgb', ic_invert: 'bool' = False, ic_red: 'float' = 0.0, ic_green: 'float' = 0.0, ic_blue: 'float' = 0.0, ic_brightness: 'float' = 0.0, ic_curve: 'str' = '', ic_color_on: 'bool' = True, ic_curves_on: 'bool' = False, ic_blur_on: 'bool' = True, rootframe_a: 'int' = -2147483648, rootframe_b: 'int' = -2147483648, postfilter: 'dict' = <factory>, locked_frames: 'dict' = <factory>)
 
 | Attribute | Label | Type | Unit | Group | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -54,7 +54,15 @@ Camera(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <fa
 | `ic_gamma` | Gamma | float |  | Image controls | range 0.05 .. 10 |
 | `ic_contrast` | Contrast | float |  | Image controls | range 0.0 .. 10 |
 | `ic_saturation` | Saturation | float |  | Image controls | range 0.0 .. 10 |
-| `ic_sharpen` | Sharpen | float |  | Image controls | range 0.0 .. 5 |
+| `ic_red` | Red | float |  | Image controls | range -1.0 .. 1.0 |
+| `ic_green` | Green | float |  | Image controls | range -1.0 .. 1.0 |
+| `ic_blue` | Blue | float |  | Image controls | range -1.0 .. 1.0 |
+| `ic_brightness` | Brightness | float |  | Image controls | range -1.0 .. 1.0 |
+| `ic_sharpen` | Sharpen | float |  | Image controls | range -1.0 .. 5 |
+| `ic_curve` | Curve | str |  | Image controls |  |
+| `ic_color_on` | Color Controls Enabled | bool |  | Image controls |  |
+| `ic_curves_on` | Curves Enabled | bool |  | Image controls |  |
+| `ic_blur_on` | Blur/Sharpen Enabled | bool |  | Image controls |  |
 | `ic_channel` | Channel | enum |  | Image controls | one of rgb, red, green, blue, alpha, luma |
 | `ic_invert` | Invert | bool |  | Image controls |  |
 | `rootframe_a` | Rootframe A | int |  | Calc |  |

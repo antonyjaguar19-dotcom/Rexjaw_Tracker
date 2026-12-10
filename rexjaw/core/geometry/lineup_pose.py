@@ -350,12 +350,13 @@ def _project(H, X, fx, fy, cx, cy):
 
 
 def solve_pose(view, H0: np.ndarray, cons: list[Constraint], mode: str = "auto", focal: bool = False,
-               iterations: int = 40) -> tuple[np.ndarray, float, float]:
+               iterations: int = 40, focal_min: int = 4) -> tuple[np.ndarray, float, float]:
     """Refine H (rest -> camera) so the constraints land on their pixels.
 
-    mode: "rotate" (turn the camera about its centre only), "full", or "auto"
-    (rotate for 1-2 constraints, full for 3+). focal: also scale the focal
-    length (4+ constraints). Returns (H, focal scale, rms px)."""
+    mode: "rotate" (turn the camera about its centre only), "rotz" (turn it
+    and move it along its view axis), "full", or "auto" (rotate for 1-2
+    constraints, full for 3+). focal: also scale the focal length (with at
+    least ``focal_min`` constraints). Returns (H, focal scale, rms px)."""
     if not cons:
         return np.array(H0, np.float64), 1.0, float("nan")
     X = np.array([c.local for c in cons], np.float64)
@@ -363,14 +364,15 @@ def solve_pose(view, H0: np.ndarray, cons: list[Constraint], mode: str = "auto",
     wt = np.repeat(np.array([c.weight for c in cons], np.float64), 2)
     if mode == "auto":
         mode = "rotate" if len(cons) < 3 else "full"
-    focal = focal and len(cons) >= 4
-    n = 3 + (3 if mode == "full" else 0) + (1 if focal else 0)
+    focal = focal and len(cons) >= focal_min
+    nt = 3 if mode == "full" else 1 if mode == "rotz" else 0
+    n = 3 + nt + (1 if focal else 0)
     Xc0 = X @ H0[:3, :3].T + H0[:3, 3]
 
     def H_of(x):
         Hn = np.eye(4)
         Rr = T.rotvec_to_matrix(x[:3])
-        t = x[3:6] if mode == "full" else np.zeros(3)
+        t = x[3:6] if mode == "full" else np.array([0.0, 0.0, x[3]]) if mode == "rotz" else np.zeros(3)
         Hn[:3, :3] = Rr @ H0[:3, :3]
         Hn[:3, 3] = Rr @ H0[:3, 3] + t
         return Hn
@@ -385,8 +387,8 @@ def solve_pose(view, H0: np.ndarray, cons: list[Constraint], mode: str = "auto",
     # scale translation steps by the scene's depth so the problem is well conditioned
     depth = float(np.median(np.abs(Xc0[:, 2]))) if len(Xc0) else 1.0
     scale = np.ones(n)
-    if mode == "full":
-        scale[3:6] = max(depth, 1e-6)
+    if nt:
+        scale[3:3 + nt] = max(depth, 1e-6)
     x = np.zeros(n)
     lam = 1e-3
     r = resid(x)
