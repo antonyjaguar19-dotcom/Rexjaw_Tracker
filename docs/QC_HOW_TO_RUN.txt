@@ -1,0 +1,311 @@
+3DEqualizer4 vs RexJaw - end-to-end QC on Blender shots
+Step by step guide: how every shot was made, run in both tools and scored
+=======================================================================
+
+Everything below was done on this machine (Windows 11, RTX 5080).
+Repo:        E:\CHAT_GPT\RexJaw_Tracker   (branch 3de-ui-replication)
+QC data:     E:\QC_3DE_vs_RexJaw
+Scripts:     E:\CHAT_GPT\RexJaw_Tracker\tools\qc\
+Report:      E:\CHAT_GPT\RexJaw_Tracker\docs\QC_3DE_VS_REXJAW.md
+Numbers:     E:\QC_3DE_vs_RexJaw\shots\qc_report.md  (+ qc_report.json)
+Screenshots: E:\QC_3DE_vs_RexJaw\screens\<shot>_side_by_side.jpg
+
+Run all commands from E:\CHAT_GPT\RexJaw_Tracker in Git Bash.
+Python = .venv/Scripts/python.exe (RexJaw's venv).
+
+STATUS WHEN THIS WAS WRITTEN (2026-12-10)
+- All 6 shots rendered, plated, tracked (ground truth), solved in both tools, scored.
+- Solver fix (dynamic distortion) + tools/qc + docs + test are NOT committed yet.
+  Commit with:
+    git add -A -- . ':!Test' ':!UI_SCs' ':!docs/RexJaw_Tracker_User_Manual.pdf'
+    git commit   (message ending with the Co-Authored-By / Claude-Session lines)
+- Full test suite passed after the fix: 1574 passed, 0 failed.
+- A 3DE session started for the bridge may still be open (PID 31188). Close it
+  when done.
+
+
+-----------------------------------------------------------------------
+0. THE FILES IN tools/qc
+-----------------------------------------------------------------------
+shots.py            Shot definitions (frames, size, filmback, lens per frame).
+make_textures.py    Random blob textures for ground / walls / boxes.
+blender_shots.py    Builds the Blender scene, animates the camera, renders
+                    undistorted overscan frames, writes gt.json (truth).
+ldmodel.py          The lens model math (3DE4 Radial - Standard, Degree 4).
+gtlib.py            Reads gt.json: camera matrix per frame (sub-frame too),
+                    lens per frame, projection with rolling shutter, raycast.
+make_plates.py      Distorts the overscan renders into 1920x1080 plates,
+                    writes seeds.json (feature seeds with true 3D position).
+make_gt_tracks.py   Ground-truth 2D tracks: scene vertices/surface samples
+                    projected through the true camera+lens (+RS), occlusion
+                    removed, 0.1 px noise. Writes gt_tracks.json, gt_points.json.
+tde_bridge.py       Sends a Python script to the running 3DE and waits.
+check_model.py      Checked our distortion math against 3DE (exact match).
+run_3de.py          Full 3DE run of one shot through the bridge.
+run_rexjaw.py       Full RexJaw run of one shot through its main window.
+compare.py          Scores every tool's results.json against the truth.
+run_all.sh          Plates + GT tracks + both tools for every rendered shot.
+screens_rexjaw.py   Screenshots of RexJaw with each solved project open.
+
+
+-----------------------------------------------------------------------
+1. THE SIX SHOTS (tools/qc/shots.py)
+-----------------------------------------------------------------------
+All: 1920x1080, frames 1001-1072 (72 frames), 24 fps, filmback 36 x 20.25 mm,
+lens model "3DE4 Radial - Standard, Degree 4", render overscan 1.25.
+
+s1_easy                   dolly arc, 35 mm, c2 0.03, c4 -0.004 (static)
+s2_motion_blur            shaky handheld, 28 mm, c2 0.02, motion blur 180 deg
+s3_rolling_shutter        whip pans, 35 mm, no distortion, RS readout 0.45 frame
+s4_anim_distortion        arc, 30 mm, focus pull 1.5 m -> 8 m, c2 0.07 -> 0.02
+s5_anim_focal             zoom 30 -> 65 mm while dollying, c2 0.02
+s6_anim_focal_distortion  zoom 24 -> 60 mm, c2 follows focal (0.08 -> 0.008)
+
+Distortion model (checked against 3DE's removeDistortion2D, identical):
+  p_undist = p_dist * (1 + c2 r^2 + c4 r^4), coords normalised by half the
+  filmback diagonal.
+
+
+-----------------------------------------------------------------------
+2. MAKE THE SHOTS IN BLENDER
+-----------------------------------------------------------------------
+2.1 Textures (once):
+    .venv/Scripts/python.exe tools/qc/make_textures.py
+    -> E:\QC_3DE_vs_RexJaw\textures
+
+2.2 Render each shot (headless Blender 4.2, Cycles OptiX, ~9 s/frame,
+    ~11 min per shot at 64 samples):
+    B="C:/Program Files/Blender Foundation/Blender 4.2/blender.exe"
+    for s in s1_easy s2_motion_blur s3_rolling_shutter s4_anim_distortion \
+             s5_anim_focal s6_anim_focal_distortion; do
+      "$B" -b -P tools/qc/blender_shots.py -- $s E:/QC_3DE_vs_RexJaw/shots \
+           E:/QC_3DE_vs_RexJaw/textures
+    done
+    Options after SHOT OUT TEX: --frames a b   --samples n
+    Output per shot: shots\<shot>\undist\####.png, gt.json, <shot>.blend
+
+    Scene: 7 textured boxes, 24x24 m ground, back wall y=7, side wall x=-9,
+    sun + world light. Camera keyed every quarter frame, linear.
+    Rolling shutter: cycles.rolling_shutter_type='TOP', duration 0.1,
+    shutter = rs/0.9. Motion blur on for s2.
+    gt.json holds per frame: camera matrix_world, sub-frame poses (+-k/8),
+    focal, focus, c2, c4; plus boxes and planes for raycasting.
+
+2.3 Plates (distorted, the plates both tools load):
+    .venv/Scripts/python.exe tools/qc/make_plates.py E:/QC_3DE_vs_RexJaw/shots/<shot>
+    -> plates\####.png, seeds.json
+
+2.4 Ground-truth 2D tracks (user's request: "convert vertex to tracks from
+    blender and use it in both tools, as their native tracking is bad"):
+    .venv/Scripts/python.exe tools/qc/make_gt_tracks.py E:/QC_3DE_vs_RexJaw/shots/<shot>
+    -> gt_tracks.json  (id -> [[frame, x, y], ...], pixel centre = 0.5,
+                        top-left origin)
+       gt_points.json  (id -> true world position)
+    Candidates: box corners v{i}_{k} + surface samples s###. Kept where in
+    frame (20 px margin) and not occluded; longest run >= 12 frames; all
+    corners + up to 150 surface tracks spread > 0.6 m apart. 0.1 px noise
+    (seed 5). Result: 109-150 tracks per shot, ~40 frames each.
+
+    Shortcut for 2.3 + 2.4 + both solves on every shot:
+    bash tools/qc/run_all.sh [shot ...]
+
+
+-----------------------------------------------------------------------
+3. 3DEQUALIZER4 RUN
+-----------------------------------------------------------------------
+3.1 Why a bridge: 3DE4.exe -no_gui says "no valid license found". GUI mode
+    with -run_script is licensed, so a bridge script runs inside the GUI and
+    executes any .py dropped into a folder.
+
+3.2 Start 3DE with the bridge (window opens on screen; leave it open):
+    cd "/c/Program Files (x86)/3DEqualizer4/bin"
+    rm -f /e/QC_3DE_vs_RexJaw/bridge/in/* /e/QC_3DE_vs_RexJaw/bridge/out/bridge_started.log
+    ./3DE4.exe -run_script E:/QC_3DE_vs_RexJaw/scripts/bridge3de.py \
+        > /e/QC_3DE_vs_RexJaw/bridge/3de_stdout.log 2>&1 &
+    Wait for E:\QC_3DE_vs_RexJaw\bridge\out\bridge_started.log.
+    The bridge (scripts\bridge3de.py) uses
+    tde4.setTimerCallbackFunction("_qc_tick", 500); every .py in bridge\in is
+    run (oldest first) and bridge\out\<name>.log gets "OK" or "ERROR" + traceback.
+    3DE shows "Not Responding" while a script runs - normal.
+    Only kill the 3DE you started (taskkill //PID <pid> //F), never all.
+
+3.3 Run one shot:
+    .venv/Scripts/python.exe tools/qc/run_3de.py E:/QC_3DE_vs_RexJaw/shots/<shot> \
+        --tracks E:/QC_3DE_vs_RexJaw/shots/<shot>/gt_tracks.json --tag 3de_gt
+    Option: --zoom-finetune N (default 30 frame-by-frame zoom passes)
+    Output in shots\<shot>\3de_gt\: cfg.json, run.log, results.json, <shot>.3de
+    Time: 20 s (s3) to ~4 min (zoom shots).
+
+    What it does inside 3DE (4 scripts, all plain tde4 API):
+    a) SETUP: newProject; camera on plates\####.png, sequence 1001-1072,
+       frame offset 1001, 24 fps; lens filmback 3.6 x 2.025 cm, start focal
+       (s1 40, s2 32, s3 40, s4 35, s5 40, s6 35 mm - deliberately wrong),
+       LD model "3DE4 Radial - Standard, Degree 4".
+       s5/s6: setCameraFocalLengthMode(c, "FOCAL_DYNAMIC"), start focal every frame.
+       s4: setLensDynamicDistortionMode(l, "DISTORTION_DYNAMIC_FOCUS_DISTANCE"),
+           setCameraFocusMode(c, "FOCUS_DYNAMIC"), focus per frame from gt.json (cm).
+       s6: DISTORTION_DYNAMIC_FOCAL_LENGTH.
+       s3: setCameraRollingShutterEnabledFlag(c, 1), time shift 0.
+    b) LOAD TRACKS: one point per track, setPointPosition2DBlock; statuses
+       first frame POINT_KEYFRAME, middle POINT_TRACKED, last
+       POINT_KEYFRAME_END (all-TRACKED tracks count as invalid -> empty solve).
+       Positions in unit coords, origin lower-left, y up: u = x/W, v = 1 - y/H.
+       Frames are 1-based indexes even with a frame offset.
+    c) SOLVE: calcAllFromScratch(), then "Parameter Adjustment" emulated
+       (3DE's Parameter Adjustment window is not in the Python API):
+       adaptive coordinate search, each trial a full calcAllFromScratch scored
+       by getPGroupAverageDeviation; step x1.6 on success, x0.5 on failure,
+       up to 40 rounds (120 on zoom shots).
+       Parameters per shot:
+         s1: focal, Distortion - Degree 2, Quartic Distortion - Degree 4
+         s2: focal, Distortion - Degree 2
+         s3: focal, rolling shutter time shift
+         s4: focal, Degree 2 at focus 150/400/800 cm (dynamic table keys)
+         s5: Degree 2, zoom curve
+         s6: Degree 2 at focal 2.4/4.2/6.0 cm, zoom curve
+       Lens values via setLensLDAdjustableParameter(lens, name, focal, focus, v).
+       Zoom (Calculate Zoom Curve is GUI-only, not scriptable):
+         - 8 focal keys, linear between them, searched like the rest;
+         - then N passes of frame-by-frame zoom finetuning: per frame,
+           tde4.calcCameraLSF(pos, rot_deg_ZXY, fbw, fbh, fovw, fovh, lcox,
+           lcoy, focal, [[p3d, fov2d, weight]...], 0,0,0,0,0,0, 0, 0) with
+           focal free, 3-frame median, recalc; whole-curve scale step
+           (x1 +- 4 %); distortion values searched again.
+           Rotation angles from vl_sdv: rot3d(mat3d(R)).angles(VL_APPLY_ZXY),
+           in degrees. 2D points through removeDistortion2D, then FOV-normalised.
+    d) EXPORT: tde4.copyPGroupEditCurvesToFilteredCurves(g, c) FIRST (calc
+       results live in the edit curves; without this getPGroupPosition3D /
+       Rotation3D return identity). Then camera pos/rot/focal/deviation per
+       frame, 3D points, 2D tracks, lens params per frame, rolling shutter
+       (time shift in SECONDS: x24 = frames), average deviation;
+       saveProject(<shot>.3de).
+
+3.4 3DE screenshots (load first, capture in a LATER bridge call, capture
+    3 times and keep the last - 3DE's GUI lags one script behind):
+    tde4.loadProject(path, 0); tde4.setCurrentFrame(c, 36)
+    ... next call ...
+    w, h = tde4.getMainWindowResolution()
+    tde4.saveMainWindowScreenShot(png, "IMAGE_PNG", 0, 0, w, h)
+    -> screens\<shot>_3de.png
+
+
+-----------------------------------------------------------------------
+4. REXJAW RUN
+-----------------------------------------------------------------------
+4.1 Run one shot (offscreen; add --show to watch it on screen):
+    .venv/Scripts/python.exe tools/qc/run_rexjaw.py E:/QC_3DE_vs_RexJaw/shots/<shot> \
+        --tracks E:/QC_3DE_vs_RexJaw/shots/<shot>/gt_tracks.json --tag rexjaw_gt
+    Option: --no-dynamic  (solve animated distortion as one static value;
+            used for the "rexjaw_gt_static" comparison rows)
+    Output in shots\<shot>\rexjaw_gt\: results.json, <shot>.rjt, window.png
+    Time: 1-2 min per shot. It may crash on exit AFTER writing results - harmless.
+
+    What it does, through the MainWindow like an artist:
+    a) temp REXJAW_CONFIG_DIR, MainWindow(Prefs(decode_processes=-1)).
+    b) Footage panel loads plates\####.png (1001-1072); filmback 36 x 20.25;
+       same wrong start focal as 3DE; lens model radial_standard_deg4;
+       s3: camera rolling_shutter on.
+    c) s4/s6 (dynamic distortion, as 3DE):
+       s4: camera focus_m curve from gt.json, focus_mode "animated",
+           lens dynamic_mode "focus", table {"by":"focus","focus":[1.5,4,8],
+           "values":[0,0,0]} on "Distortion - Degree 2".
+       s6: lens dynamic_mode "focal", table by focal [24,42,60].
+    d) Tracks: for each track, select camera group, seek its first frame,
+       track.place() a new point, Session.set_track(point, camera, Track2D),
+       point renamed to the track id (same names as in 3DE).
+    e) Solve panel: mode free; focal on; zoom (animated focal) for s5/s6;
+       distortion "Distortion - Degree 2" (+ Quartic for s1); rolling shutter
+       for s3. One solve - focal, zoom, distortion (incl. dynamic tables) and
+       readout are all solved inside the bundle adjustment.
+    f) results.json: per frame pos/rot/focal, points, tracks, lens params per
+       frame, rolling shutter readout (frames), solve report; save .rjt.
+
+4.2 RexJaw screenshots (opens windows ON SCREEN; uses a real screen grab -
+    win.grab() misses the GL overlay so track markers vanish):
+    .venv/Scripts/python.exe tools/qc/screens_rexjaw.py E:/QC_3DE_vs_RexJaw/shots \
+        E:/QC_3DE_vs_RexJaw/screens
+    Side-by-side images: small cv2 script that scales both to 1000 px high and
+    puts them next to each other with titles -> screens\<shot>_side_by_side.jpg
+
+
+-----------------------------------------------------------------------
+5. SCORING
+-----------------------------------------------------------------------
+    .venv/Scripts/python.exe tools/qc/compare.py E:/QC_3DE_vs_RexJaw/shots \
+        --tags rexjaw_gt 3de_gt rexjaw_gt_static
+    -> shots\qc_report.md / qc_report.json
+    - Tracking error vs true projection of each point.
+    - Solved 3D points aligned to truth with a robust Umeyama similarity.
+    - Camera position (cm) / rotation (deg) per frame after alignment; tries
+      camera axes as-is / flip YZ and world-to-camera inversion, keeps best.
+    - Focal error per frame (mm).
+    - Distortion map error: grid undistorted with tool lens vs true lens, p95 px.
+    - Rolling shutter in frames (3DE seconds x 24).
+    - Reported reprojection error of each tool.
+
+
+-----------------------------------------------------------------------
+6. RESULTS (medians)
+-----------------------------------------------------------------------
+                      RexJaw cam / focal / reproj      3DE cam / focal / reproj
+s1 easy               0.21 cm / 0.003 mm / 0.122 px    0.71 cm / 0.021 mm / 0.132 px
+s2 motion blur        0.06 cm / 0.001 mm / 0.122 px    1.03 cm / 0.004 mm / 0.130 px
+s3 rolling shutter    0.26 cm, RS 0.4514 fr            1.02 cm, RS 0.4512 fr, rot 0.38 deg
+s4 anim distortion    0.17 cm / 0.123 px               0.25 cm / 0.130 px
+s5 anim focal         0.27 cm / 0.002 mm / 0.121 px    237 cm / 5.2 mm / 0.50 px  (*)
+s6 focal+distortion   0.48 cm / 0.013 mm / 0.122 px    18 cm / 0.47 mm / 0.149 px (*)
+RexJaw static-distortion (old behaviour): s4 7.5 cm, s6 110 cm.
+Noise floor: 0.12 px reprojection (0.1 px track noise).
+
+(*) Zoom numbers measure the emulated zoom search, not 3DE's own Calculate
+    Zoom Curve (GUI only). To get 3DE's real figure: open
+    shots\s5_anim_focal\3de_gt\s5_anim_focal.3de in 3DE, Curve Editor >
+    Calc > Calculate Zoom Curve, then export/compare.
+
+
+-----------------------------------------------------------------------
+7. WHAT CHANGED IN REXJAW BECAUSE OF THIS QC
+-----------------------------------------------------------------------
+Gap found: the solver read dynamic distortion tables (by focus / focal) only
+at the first frame and could not solve them.
+Fix (rexjaw/core/solve/problem.py, build.py, api.py):
+- LensSpec.per_frame / LensSpec.dyn; CamSpec.focus (focus per row).
+- Problem.apply_distortion evaluates distortion per camera row when the lens
+  distortion varies (row_params: static -> dynamic table (solved values from
+  state) -> "dist:" curves).
+- build.py: a solved parameter with a dynamic table gets one global per table
+  value; message "<lens>: <param> solved as a dynamic table by <by> (n values)".
+- api.py writes the solved table back to Lens.dynamic.
+- Test: tests/test_dynamic_distortion_solve.py (3 tests).
+
+
+-----------------------------------------------------------------------
+8. OPEN ITEMS
+-----------------------------------------------------------------------
+- RS units: 3DE "Time Shift" in seconds vs RexJaw "Readout time" in frames.
+  Decide whether RexJaw's UI should show seconds like 3DE.
+- s3: 3DE rotation error 0.38 deg drops to 0.06 deg when compared half a
+  readout earlier, but position error rises - not explained.
+- RexJaw native tracker drifted on the motion-blur plate (113/144 seed
+  tracks off their feature) - needs its own pass. 3DE's GPU track engine
+  driven from script took > 30 min per shot (not compared).
+- Commit the work (see top).
+
+
+-----------------------------------------------------------------------
+9. GOTCHAS LEARNED
+-----------------------------------------------------------------------
+- 3DE: -no_gui has no licence here; use the GUI + bridge.
+- 3DE: frames in the API are 1-based indexes, not frame numbers.
+- 3DE: focal / filmback in cm; focus distance in cm.
+- 3DE: loaded tracks need KEYFRAME / TRACKED / KEYFRAME_END statuses.
+- 3DE: copyPGroupEditCurvesToFilteredCurves before reading camera poses.
+- 3DE: calcCameraLSF wants rotation as ZXY angles in degrees (vector 3d),
+  not a matrix.
+- 3DE: screenshot needs load and capture in separate bridge calls.
+- 3DE: never broad-kill processes; only the PID you started.
+- RexJaw: use a temporary REXJAW_CONFIG_DIR for scripted windows.
+- RexJaw: QWidget.grab() misses the GL overlay; use
+  app.primaryScreen().grabWindow(win.winId()).
+- Same noise seed on every shot gives identical reprojection stats on s1/s2
+  (0.122 / 0.397 px) - expected, not a bug.

@@ -371,6 +371,14 @@ def _results(project, out):
                 dist[name] = float(st.G[g])
             cmds.append(SetData(node.id, "distortion", dist, label="Solve distortion"))
             written += [f"dist:{n}" for n in L.g_dist]
+        if L.dyn:
+            from rexjaw.core.solve.problem import _with_values
+
+            dyn = {k: dict(v) for k, v in node.dynamic.items()}
+            for name, (table, gi) in L.dyn.items():
+                dyn[name] = _with_values(table, st.G[gi])
+            cmds.append(SetData(node.id, "dynamic", dyn, label="Solve dynamic distortion"))
+            written += [f"dynamic:{n}" for n in L.dyn]
         if written:
             params.append(f"{node.name}: {' '.join(written)}")
     # ------------------------------------------------------------ objects

@@ -10,7 +10,7 @@ from rexjaw.core.curves import frame_locks as FL
 from rexjaw.core.track import weights as W_
 
 from rexjaw.core import lens as lensmod
-from rexjaw.core.solve.problem import CamSpec, LensSpec, ObjSpec, Problem, State
+from rexjaw.core.solve.problem import CamSpec, LensSpec, ObjSpec, Problem, State, table_values
 from rexjaw.core.solve.transforms import group_to_world, pivot_frame
 
 CAM_CH = ("tx", "ty", "tz", "rx", "ry", "rz", "focal")
@@ -211,6 +211,11 @@ def build_problem(project, opts) -> Build:
                        conv=float(getattr(cam, "convergence", 0.0)),
                        vshift=float(getattr(cam, "vertical_shift", 0.0)),
                        dshift=float(getattr(cam, "depth_shift", 0.0)))
+        if lens is not None and (lens.dynamic or _distortion_varies(lens, cam)):
+            spec.focus = np.array([lensmod.focus_at(cam, lens, float(f)) for f in frames], np.float64)
+            if _distortion_varies(lens, cam) or (lens.dynamic and getattr(opts, "animated_focal", False)
+                                                 and getattr(lens, "dynamic_mode", "") in ("focal", "focal_focus")):
+                p.lenses[lens_index[lkey]].per_frame = True
         p.cams.append(spec)
         b.cam_nodes.append(cam)
         CH_rows.append(ch)
@@ -281,6 +286,17 @@ def build_problem(project, opts) -> Build:
                 continue
             if f"dist:{name}" in node.curves and len(node.curves[f"dist:{name}"]):
                 msgs.append(f"{node.name}: {name} is animated; held at its curve")
+                continue
+            table = node.dynamic.get(name) if getattr(node, "dynamic_mode", "focal_focus") != "off" else None
+            if table:
+                # Dynamic Lens Distortion: solve the table's values (one per focal /
+                # focus stop) instead of one static value
+                vals = table_values(table)
+                gi = [add_g(f"dist:{name}@{k}:{node.name}", v, True, cams_l) for k, v in enumerate(vals)]
+                L.dyn[name] = (dict(table), np.array(gi, np.int64))
+                L.per_frame = True
+                msgs.append(f"{node.name}: {name} solved as a dynamic table by {table.get('by')} "
+                            f"({len(vals)} values)")
                 continue
             L.g_dist[name] = add_g(f"dist:{name}:{node.name}", L.params[name], True, cams_l)
     for i, c in enumerate(p.cams):
@@ -522,7 +538,8 @@ def build_problem(project, opts) -> Build:
     p.o_w = cat(o_w, np.float64)
     Hs = np.array([c.H for c in p.cams], np.float64)
     p.o_rowfac = p.o_raw[:, 1] / Hs[p.o_cam] - 0.5 if len(p.o_cam) else np.zeros(0)
-    p.o_dist = np.array([bool(p.lenses[p.cams[ci].lens].g_dist) for ci in p.o_cam], bool)
+    p.o_dist = np.array([bool(p.lenses[p.cams[ci].lens].g_dist or p.lenses[p.cams[ci].lens].dyn)
+                         for ci in p.o_cam], bool)
     p.o_active = np.ones(len(p.o_cam), bool)
     p.o_ideal = undistort_observations(p, b)
     # ------------------------------------------------------------ free masks
@@ -567,7 +584,7 @@ def undistort_observations(p: Problem, b: Build) -> np.ndarray:
             continue
         frames = c.frames[p.o_row[m] - c.row0]
         idx = np.nonzero(m)[0]
-        animated = L.node is not None and (L.node.curves or cam.curves.get("focal"))
+        animated = L.node is not None and (L.node.curves or cam.curves.get("focal") or L.per_frame)
         groups = np.unique(frames) if animated else [frames[0]]
         for f in groups:
             sub = idx[frames == f] if animated else idx
@@ -598,3 +615,19 @@ def _build_constraints(project, b: Build) -> None:
             p.border[idx] = True
         else:
             b.channel_terms.append(con)
+
+
+def _distortion_varies(lens, cam) -> bool:
+    """True when the lens distortion is not the same on every frame: a "dist:"
+    curve, or a dynamic table that follows an animated focal or focus."""
+    if any(ch.startswith("dist:") and len(cv) for ch, cv in lens.curves.items()):
+        return True
+    mode = getattr(lens, "dynamic_mode", "focal_focus")
+    if not lens.dynamic or mode == "off":
+        return False
+    focal_moves = bool((cam.curves.get("focal") is not None and len(cam.curves["focal"]))
+                       or getattr(cam, "focal_mode", "fixed") == "animated"
+                       or (lens.curves.get("focal_mm") is not None and len(lens.curves["focal_mm"])))
+    focus_moves = bool((cam.curves.get("focus_m") is not None and len(cam.curves["focus_m"]))
+                       or (lens.curves.get("focus_m") is not None and len(lens.curves["focus_m"])))
+    return (mode in ("focal", "focal_focus") and focal_moves) or (mode in ("focus", "focal_focus") and focus_moves)

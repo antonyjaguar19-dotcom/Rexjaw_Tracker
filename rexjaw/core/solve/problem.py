@@ -73,6 +73,7 @@ class CamSpec:
     off: tuple = (0.0, 0.0, 0.0)
     role: str = "solve"          # solve | held
     kind: str = "sequence"
+    focus: np.ndarray | None = None   # focus distance (m) per row, for focus-driven distortion
 
     @property
     def rows(self) -> slice:
@@ -90,6 +91,10 @@ class LensSpec:
     center: tuple = (0.0, 0.0)
     g_center: int = -1           # 2 consecutive globals
     identity: bool = True
+    # Distortion that changes per frame: the lens's dynamic tables (a function
+    # of focal and/or focus) and "dist:" curves are evaluated per camera row.
+    per_frame: bool = False
+    dyn: dict = field(default_factory=dict)      # param name -> (table, [global index per value])
 
 
 @dataclass
@@ -301,6 +306,7 @@ class Problem:
         out = uv.copy()
         oc = self.o_cam[sel]
         ca = None
+        CH = None
         for ci, c in enumerate(self.cams):
             m = mask & (oc == ci)
             if not np.any(m):
@@ -314,8 +320,46 @@ class Problem:
             if ca is None:
                 ca = self.cam_arrays(st)
             ctx = self.lens_ctx(st, ci, ca)
-            out[m] = L.model.distort(uv[m], p, ctx)
+            if not L.per_frame:
+                out[m] = L.model.distort(uv[m], p, ctx)
+                continue
+            if CH is None:
+                CH = self._effective_ch(st)
+            idx = np.nonzero(m)[0]
+            rows = self.o_row[sel][idx]
+            for r in np.unique(rows):
+                k = idx[rows == r]
+                out[k] = L.model.distort(uv[k], self.row_params(st, ci, int(r), p, CH), ctx)
         return out
+
+    def row_params(self, st: State, ci: int, row: int, base: dict, CH) -> dict:
+        """Distortion parameters of camera ci at one of its rows: the static
+        values, then the lens's dynamic tables (solved values from the state),
+        then its "dist:" curves."""
+        from rexjaw.core.lens.dynamic import evaluate_table
+
+        c = self.cams[ci]
+        L = self.lenses[c.lens]
+        node = L.node
+        p = dict(base)
+        mode = getattr(node, "dynamic_mode", "focal_focus")
+        frame = float(c.frames[row - c.row0])
+        if node is not None and node.dynamic and mode != "off":
+            focal = float(CH[row, 6]) if mode in ("focal", "focal_focus") else float(node.focal_mm)
+            focus = (float(c.focus[row - c.row0]) if c.focus is not None and mode in ("focus", "focal_focus")
+                     else float(node.focus_m))
+            for name, table in node.dynamic.items():
+                if name in L.dyn:
+                    table = _with_values(L.dyn[name][0], st.G[L.dyn[name][1]])
+                try:
+                    p[name] = evaluate_table(table, focal, focus)
+                except (KeyError, ValueError, TypeError):
+                    pass
+        if node is not None:
+            for ch, cv in node.curves.items():
+                if ch.startswith("dist:") and len(cv) and ch[5:] not in L.g_dist:
+                    p[ch[5:]] = cv.evaluate(frame)
+        return p
 
     def lens_ctx(self, st: State, ci: int, ca=None):
         import dataclasses
@@ -639,3 +683,23 @@ def small_rotation(w):
     R[:, 2, 0] -= s * k[:, 1]
     R[:, 2, 1] += s * k[:, 0]
     return R
+
+
+def _with_values(table: dict, values) -> dict:
+    """A copy of a dynamic distortion table with its values replaced (flat
+    order: 1D tables as listed, 2D tables row by row)."""
+    t = dict(table)
+    v = [float(x) for x in values]
+    if t.get("by") == "focal_focus":
+        n = len(t["focus"])
+        t["values"] = [v[i * n:(i + 1) * n] for i in range(len(t["focal"]))]
+    else:
+        t["values"] = v
+    return t
+
+
+def table_values(table: dict) -> list[float]:
+    vals = table["values"]
+    if table.get("by") == "focal_focus":
+        return [float(x) for row in vals for x in row]
+    return [float(x) for x in vals]
