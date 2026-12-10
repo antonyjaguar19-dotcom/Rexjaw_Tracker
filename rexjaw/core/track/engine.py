@@ -117,6 +117,7 @@ class TrackRun:
     results: dict[str, PointResult] = field(default_factory=dict)
     cancelled: bool = False
     masks: MaskSet | None = None
+    recipe_at: object = None      # fn(settings, frame) -> ImageRecipe: animated image controls
     threads: int = 0
     neighbors: bool = False       # predict each point from the motion of the others tracked with it
 
@@ -133,7 +134,11 @@ class TrackRun:
             raise ValueError("not a camera")
         first, last = int(min(first, last)), int(max(first, last))
         run = cls(camera_id, direction, first, last)
-        run.masks = MaskSet(list(masks_for(project, camera_id).values()))
+        run.masks = MaskSet(list(masks_for(project, camera_id, auto=False).values()))
+        from rexjaw.core import image_controls as IC
+
+        if IC.animated(cam):
+            run.recipe_at = lambda s_, f, c=cam: ImageRecipe.for_settings(c, s_, f)
         run.jobs = {"forward": [], "backward": []}
         frame = int(min(max(frame, first), last))
         for p in target_points(project, point_ids):
@@ -141,7 +146,7 @@ class TrackRun:
                 run.skipped.append(f"{p.name}: locked")
                 continue
             s = settings_for(project, p.id).validated()
-            recipe = ImageRecipe.for_camera(cam, s.image, s.channel)
+            recipe = ImageRecipe.for_settings(cam, s)
             t = track_of(p, camera_id)
             ok = t.valid & (t.frames >= first) & (t.frames <= last)
             keyed = ok & t.keyed
@@ -222,6 +227,8 @@ class TrackRun:
         w, h = size
         for j in jobs:
             j.tracker = PointTracker(j.point_id, j.settings, j.recipe, w, h, d, j.anchors, self.masks)
+            if self.recipe_at is not None:
+                j.tracker.recipe_at = (lambda f, s=j.settings: self.recipe_at(s, f))
         lo = min(j.start for j in jobs) if d > 0 else max(j.start for j in jobs)
         hi = max(j.end for j in jobs) if d > 0 else min(j.end for j in jobs)
         frames = list(range(lo, hi + d, d))
@@ -295,7 +302,7 @@ class TrackRun:
             frames = [s.frame for s in steps]
             xy = [(s.x, s.y) for s in steps]
             valid = [s.status == TRACKED for s in steps]
-            t = merge_frames(t, frames, xy, valid, False)
+            t = merge_frames(t, frames, xy, valid, [bool(getattr(s, "newkey", False)) for s in steps])
             kq = sorted(f for f in keyed_now if f in res.steps)   # keyed frames the run used: quality 1
             q = merge_curve(quality_curve(p, self.camera_id), frames + kq,
                             [s.quality for s in steps] + [1.0] * len(kq))

@@ -166,7 +166,11 @@ class Grower:
             if self.tri[i] or not p.fPX[i]:
                 continue
             os_ = [o for o in self.by_pt.get(i, []) if self.reg[p.o_prow[o]] and not self.bad[o]]
-            if len(os_) < (1 if self.rot else 2):
+            # Point: Triangulation Behaviour - strict wants three views, wide apart and
+            # in close agreement; loose takes any two
+            beh = p.point_tri[i] if i < len(getattr(p, "point_tri", ())) else "default"
+            need, ang, max_err = {"strict": (3, 2.0, 2.0), "loose": (2, 0.5, 8.0)}.get(beh, (2, 1.0, 4.0))
+            if len(os_) < (1 if self.rot else need):
                 continue
             poses = [row_pose(p, st, int(p.o_prow[o])) for o in os_]
             intrs = [row_intr(p, st, int(p.o_row[o])) for o in os_]
@@ -186,7 +190,7 @@ class Grower:
                 uvs = [uvs[k] for k in pick]
                 cents = cents[pick]
             X = geo.triangulate(poses, intrs, uvs)
-            if X is None or geo.ray_angle_deg(X, cents) < self.min_angle:
+            if X is None or geo.ray_angle_deg(X, cents) < self.min_angle * ang:
                 continue
             X = geo.refine_point(X, poses, intrs, uvs, 3)
             errs = []
@@ -195,7 +199,7 @@ class Grower:
                 q, z = geo.project(R, C, intr, X[None])
                 okz &= bool(z[0] > 0)
                 errs.append(np.linalg.norm(q[0] - uv))
-            if not okz or np.median(errs) > 4.0:
+            if not okz or np.median(errs) > max_err:
                 continue
             st.PX[i] = X
             self.tri[i] = True

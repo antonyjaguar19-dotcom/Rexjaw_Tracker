@@ -40,7 +40,7 @@ _SECTION_MARK = "​"      # section rows (Scene, Cameras ...) are written bare
 
 class ObjectBrowser(QWidget):
     # 3DE's View > Configure Point Infos that RexJaw has the data for, in its order
-    POINT_INFOS = ("calc", "survey", "tracking", "weight", "lock", "blend")
+    POINT_INFOS = ("calc", "survey", "tracking", "weight", "lock", "infinite", "fov", "blend", "autotrack")
 
     selection_changed = Signal(list)  # list of node ids
 
@@ -198,6 +198,14 @@ class ObjectBrowser(QWidget):
                 out.append(f"Weight {pt.weight:.2f}")
             elif k == "lock":
                 out.append("Locked" if TD.is_locked(pt) else "Unlocked")
+            elif k == "infinite":
+                out.append("Infinite" if getattr(pt, "infinite", False) else "Finite")
+            elif k == "fov":
+                out.append("Valid Outside FOV" if getattr(pt, "valid_mode", "") == "always" else "Inside FOV")
+            elif k == "autotrack":
+                from rexjaw.core.track.autotrack import is_auto
+
+                out.append("Autotracked" if is_auto(p, pt.id) else "Manual")
             elif k == "blend":
                 cams = list(pt.tracks) or [c.id for c in p.cameras[:1]]
                 flags = []

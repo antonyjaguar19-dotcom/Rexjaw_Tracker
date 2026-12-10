@@ -10,6 +10,7 @@ from rexjaw.core.geometry.mesh import MeshData
 
 def read_obj(path) -> MeshData:
     verts: list[tuple[float, float, float]] = []
+    cols: list[tuple[float, float, float]] = []
     polys: list[list[int]] = []
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         pending = ""
@@ -26,6 +27,8 @@ def read_obj(path) -> MeshData:
             tag = parts[0]
             if tag == "v" and len(parts) >= 4:
                 verts.append((float(parts[1]), float(parts[2]), float(parts[3])))
+                if len(parts) >= 7:                  # vertex colours after the position
+                    cols.append((float(parts[4]), float(parts[5]), float(parts[6])))
             elif tag == "f" and len(parts) >= 3:
                 face = []
                 n = len(verts)
@@ -41,7 +44,11 @@ def read_obj(path) -> MeshData:
                     polys.append([a, b])
     if not verts:
         raise ValueError(f"{path}: no vertices found")
-    return MeshData.from_polygons(np.array(verts), polys, Path(path).stem)
+    md = MeshData.from_polygons(np.array(verts), polys, Path(path).stem)
+    if cols and len(cols) == len(verts):
+        c = np.array(cols, np.float64)
+        md.colors = c / 255.0 if c.max() > 1.0 else c
+    return md
 
 
 def write_obj(path, mesh: MeshData, polygons: list[list[int]] | None = None) -> None:

@@ -113,11 +113,16 @@ class PlateManager:
             self._plates[seq.pattern] = pi
         return pi
 
+    def _layer(self, cam: Camera) -> str:
+        pi = self.plate(cam.footage) if cam.footage else None
+        return image_io.footage_layer(cam, pi.info if pi is not None else None)
+
     def key(self, cam: Camera, frame: int, proxy: int) -> FrameKey | None:
         pi = self.plate(cam.footage)
         if pi is None:
             return None
-        return FrameKey(pi.sequence.pattern, cam.layer, int(frame), int(proxy), self._color(cam))
+        return FrameKey(pi.sequence.pattern, image_io.footage_layer(cam, pi.info), int(frame), int(proxy),
+                        self._color(cam))
 
     # ---------------------------------------------------------------- frames
 
@@ -170,7 +175,7 @@ class PlateManager:
 
     def _decode(self, key: FrameKey, pi: PlateInfo) -> np.ndarray | None:
         path = pi.sequence.path(key.frame)
-        if self.pool is not None:
+        if self.pool is not None and "|dw" not in key.layer:     # a data window has its own size
             shape = (pi.info.height // key.proxy, pi.info.width // key.proxy, 4)
             return self.pool.decode(path, key.layer, key.proxy, shape)
         return image_io.read(path, key.layer, key.proxy)
@@ -237,7 +242,7 @@ class PlateManager:
         for f in frames:
             if not pi.sequence.has(f):
                 continue
-            k = FrameKey(pi.sequence.pattern, cam.layer, int(f), int(proxy), color)
+            k = FrameKey(pi.sequence.pattern, image_io.footage_layer(cam, pi.info), int(f), int(proxy), color)
             with self._lock:
                 if k in self._filling:
                     continue
@@ -274,7 +279,7 @@ class PlateManager:
             return
         pat = pi.sequence.pattern
         color = self._color(cam)
-        keys = [FrameKey(pat, cam.layer, int(f), int(proxy), color) for f in frames]
+        keys = [FrameKey(pat, self._layer(cam), int(f), int(proxy), color) for f in frames]
         self.cache.prefetch(keys, self.frame_bytes(cam, proxy), max_pending)
 
     def unreadable(self, cam: Camera, proxy: int) -> int:
@@ -283,8 +288,9 @@ class PlateManager:
         if pi is None:
             return 0
         pat = pi.sequence.pattern
+        layer = self._layer(cam)
         return sum(1 for k in list(self.cache.errors) if isinstance(k, FrameKey)
-                   and k.pattern == pat and k.proxy == proxy and k.layer == cam.layer)
+                   and k.pattern == pat and k.proxy == proxy and k.layer == layer)
 
     def cached_frames(self, cam: Camera, proxy: int) -> set[int]:
         """Frames ready without decoding the plate: decoded, or in the image buffers."""
@@ -293,11 +299,12 @@ class PlateManager:
             return set()
         pat = pi.sequence.pattern
         color = self._color(cam)
+        layer = self._layer(cam)
         out = {k.frame for k in self.cache.keys()
-               if isinstance(k, FrameKey) and k.pattern == pat and k.proxy == proxy and k.layer == cam.layer
+               if isinstance(k, FrameKey) and k.pattern == pat and k.proxy == proxy and k.layer == layer
                and k.color == color}
         if color and self.buffers is not None:
-            out |= self.buffers.frames(pat, cam.layer, proxy, color)
+            out |= self.buffers.frames(pat, layer, proxy, color)
         return out
 
     def forget(self, footage: str) -> None:

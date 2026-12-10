@@ -42,6 +42,36 @@ class ChannelValue:
         return r, _J(np.arange(m), cols[self.rows, self.ks], self.w, m, L.n)
 
 
+class ChannelTie:
+    """w * (CH[a, k] - CH[b, k]) for row pairs (a, b): one camera's channels
+    follow another's (synchronized cameras sharing position and / or rotation)."""
+
+    def __init__(self, rows_a, rows_b, ks, w):
+        self.a = np.asarray(rows_a, np.int64)
+        self.b = np.asarray(rows_b, np.int64)
+        self.ks = list(ks)
+        self.w = list(np.broadcast_to(np.asarray(w, np.float64), (len(self.ks),)))
+
+    def __call__(self, st, L, want_j):
+        A = st.CH
+        rs, R, C, V = [], [], [], []
+        off, n = 0, len(self.a)
+        for k, w in zip(self.ks, self.w):
+            d = A[self.a, k] - A[self.b, k]
+            if k >= 3:                                   # angles: the short way round
+                d = (d + 180.0) % 360.0 - 180.0
+            rs.append(w * d)
+            idx = off + np.arange(n)
+            R += [idx, idx]
+            C += [L.colCH[self.a, k], L.colCH[self.b, k]]
+            V += [np.full(n, w), np.full(n, -w)]
+            off += n
+        r = np.concatenate(rs) if rs else np.zeros(0)
+        if not want_j:
+            return r, None
+        return r, _J(np.concatenate(R), np.concatenate(C), np.concatenate(V), len(r), L.n)
+
+
 class SecondDifference:
     """w * (v[i-1] - 2 v[i] + v[i+1]) along consecutive rows, per channel k."""
 

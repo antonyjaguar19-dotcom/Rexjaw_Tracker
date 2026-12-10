@@ -211,7 +211,9 @@ class Geometry:
 
     def import_file(self, path: str | None = None, unit: str | None = None):
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self.w, "Import geometry", "", _FILTER)
+            from rexjaw.ui.start_dirs import start
+
+            path, _ = QFileDialog.getOpenFileName(self.w, "Import geometry", start("objs"), _FILTER)
             if not path:
                 return None
         if Path(path).suffix.lower() not in FILE_TYPES:
@@ -261,7 +263,9 @@ class Geometry:
         import re
 
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self.w, "Import OBJ Sequence", "", "OBJ (*.obj)")
+            from rexjaw.ui.start_dirs import start
+
+            path, _ = QFileDialog.getOpenFileName(self.w, "Import OBJ Sequence", start("objs"), "OBJ (*.obj)")
             if not path:
                 return None
         p = Path(path)
@@ -299,6 +303,10 @@ class Geometry:
         meshes = self.ctx.selected_meshes()
         if not ids or len(meshes) != 1:
             QMessageBox.information(self.w, "Snap to mesh", "Select points (Object Browser or 3D view) and one mesh.")
+            return
+        if getattr(meshes[0], "reference_only", False):
+            QMessageBox.information(self.w, "Snap to mesh", f"{meshes[0].name} is reference only: points are "
+                                    "not snapped to it (Attribute Editor > 3D Model > Is Reference Only).")
             return
         cam = self.ctx.camera()
         w, h = self.ctx.plate_size(cam)

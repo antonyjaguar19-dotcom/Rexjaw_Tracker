@@ -11,6 +11,12 @@ camera and lens parameters.
 | ``zoom_scale/_offset``     | camera      | focal curve * scale + offset (1 / 0 = as is)   |
 | ``path_tx.._rz/_scale``    | camera      | whole camera path moved in global space        |
 | ``cv:<channel>@<frame>``   | any         | the value of one curve key                     |
+| ``lut:<name>``             | lens        | one distortion sample / parameter (2DLUT)      |
+| ``focus_scale/_offset``    | camera      | the lens's focus curve * scale + offset        |
+| ``io_scale/_offset``       | camera      | the interocular curve (or value) * s + offset  |
+| ``nodal_x/_y/_z``          | camera      | path moved by an offset in camera space (near nodal) |
+| ``piggy_tx.._rz``          | camera      | path = its partner's path * offset (piggyback) |
+| ``stereo_zoom_offset``     | camera      | focal = the primary's focal + offset (secondary) |
 
 The camera's relative parameters always read as "as is" (scale 1, offset
 and moves 0): a value is applied to the curves as they are now.
@@ -28,11 +34,18 @@ POINT = ("survey_x", "survey_y", "survey_z")
 PLANE = ("plane_az", "plane_el", "plane_offset")
 PATH = ("path_tx", "path_ty", "path_tz", "path_rx", "path_ry", "path_rz", "path_scale")
 ZOOM = ("zoom_scale", "zoom_offset")
-IDENTITY = {"zoom_scale": 1.0, "path_scale": 1.0}
+FOCUS = ("focus_scale", "focus_offset")
+IO = ("io_scale", "io_offset")
+NODAL = ("nodal_x", "nodal_y", "nodal_z")
+PIGGY = ("piggy_tx", "piggy_ty", "piggy_tz", "piggy_rx", "piggy_ry", "piggy_rz")
+SZOOM = ("stereo_zoom_offset",)
+RELATIVE = ZOOM + PATH + FOCUS + IO + NODAL
+IDENTITY = {"zoom_scale": 1.0, "path_scale": 1.0, "focus_scale": 1.0, "io_scale": 1.0}
 
 
 def is_script(field: str) -> bool:
-    return field in POINT + PLANE + PATH + ZOOM + ("distance",) or field.startswith("cv:")
+    return (field in POINT + PLANE + RELATIVE + PIGGY + SZOOM + ("distance",) or field.startswith("cv:")
+            or field.startswith("lut:"))
 
 
 class SetAdjustScript(Command):
@@ -90,6 +103,58 @@ def path_keys(cam) -> list[str]:
     return [f"{cam.id}:{f}" for f in PATH]
 
 
+def lut_keys(lens) -> list[str]:
+    from rexjaw.core.lens import get_model
+
+    return [f"{lens.id}:lut:{p.name}" for p in get_model(lens.model).params]
+
+
+def focus_keys(cam) -> list[str]:
+    return [f"{cam.id}:{f}" for f in FOCUS]
+
+
+def io_keys(cam) -> list[str]:
+    return [f"{cam.id}:{f}" for f in IO]
+
+
+def nodal_keys(cam) -> list[str]:
+    return [f"{cam.id}:{f}" for f in NODAL]
+
+
+def piggy_keys(cam) -> list[str]:
+    return [f"{cam.id}:{f}" for f in PIGGY]
+
+
+def stereo_zoom_keys(cam) -> list[str]:
+    return [f"{cam.id}:{f}" for f in SZOOM]
+
+
+def _partner(project, cam):
+    pid = getattr(cam, "stereo_partner_id", "")
+    p = project.try_find(pid) if pid else None
+    if p is None:
+        p = next((c for c in project.cameras if c.id != cam.id and c.kind != "reference"), None)
+    return p
+
+
+def _piggy_now(project, cam) -> np.ndarray:
+    """Channels of cam's pose in its partner's camera space (first key frame)."""
+    from rexjaw.core.geometry import lineup_pose as LP
+    from rexjaw.core.solve import transforms as T
+
+    p = _partner(project, cam)
+    if p is None:
+        return np.zeros(6)
+    f = float(LP._frames(cam, 0)[0])
+    return T.channels_from_transform(T.invert(T.camera_to_world(p, f)) @ T.camera_to_world(cam, f), "XYZ")
+
+
+def _focal_now(project, cam, f: float) -> float:
+    from rexjaw.core.geometry import xform
+
+    return float(xform.focal_mm(cam, xform.lens_of(project, cam), f))
+
+
 def cv_keys(selection) -> list[str]:
     """Keys of selected curve keys ({ChannelRef: frames})."""
     out = []
@@ -139,8 +204,17 @@ def get_value(project, node, field: str) -> float:
         if field == "plane_az":
             return math.degrees(math.atan2(n[1], n[0]))
         return math.degrees(math.asin(max(-1.0, min(1.0, n[2]))))
-    if field in ZOOM or field in PATH:
+    if field in RELATIVE:
         return IDENTITY.get(field, 0.0)
+    if field.startswith("lut:"):
+        from rexjaw.core.adjust.params import dist_default
+
+        return float(node.distortion.get(field[4:], dist_default(node, field[4:])))
+    if field in PIGGY:
+        return float(_piggy_now(project, node)[PIGGY.index(field)])
+    if field in SZOOM:
+        p = _partner(project, node)
+        return 0.0 if p is None else _focal_now(project, node, 0.0) - _focal_now(project, p, 0.0)
     if field.startswith("cv:"):
         ch, f = _cv(field)
         c = node.curves.get(ch)
@@ -161,6 +235,18 @@ def label(project, node, field: str) -> tuple[str, str]:
         return f"{name} zoom curve {field[5:]}", "" if field == "zoom_scale" else "mm"
     if field in PATH:
         return f"{name} path {field[5:]}", "deg" if field[5:6] == "r" else ""
+    if field.startswith("lut:"):
+        return f"{name} {field[4:]}", ""
+    if field in FOCUS:
+        return f"{name} focus curve {field[6:]}", "" if field == "focus_scale" else "m"
+    if field in IO:
+        return f"{name} interocular {field[3:]}", ""
+    if field in NODAL:
+        return f"{name} nodal offset {field[-1]}", ""
+    if field in PIGGY:
+        return f"{name} piggyback {field[6:]}", "deg" if field[6:7] == "r" else ""
+    if field in SZOOM:
+        return f"{name} stereo zoom offset", "mm"
     ch, f = _cv(field)
     return f"{name} {ch} key at {f}", ""
 
@@ -168,10 +254,12 @@ def label(project, node, field: str) -> tuple[str, str]:
 def default_range(field: str, v: float) -> tuple[float, float]:
     if field in ("plane_az", "plane_el") or field in ("path_rx", "path_ry", "path_rz"):
         return v - 10.0, v + 10.0
-    if field in ("zoom_scale", "path_scale"):
+    if field in ("zoom_scale", "path_scale", "focus_scale", "io_scale"):
         return 0.9, 1.1
-    if field == "zoom_offset":
-        return -2.0, 2.0
+    if field in ("zoom_offset", "stereo_zoom_offset"):
+        return v - 2.0, v + 2.0
+    if field in ("piggy_rx", "piggy_ry", "piggy_rz"):
+        return v - 5.0, v + 5.0
     d = abs(v) * 0.1 + (1.0 if field != "distance" else 0.0)
     return v - d, v + d
 
@@ -231,6 +319,71 @@ def commands(project, node, values: dict[str, float]) -> list[Command]:
             prev = T.channels_from_transform(M, node.rotation_order, prev)
             rows.append(prev)
         out += LP._channel_commands(node, frames, np.array(rows))
+    lut = {k[4:]: float(v) for k, v in values.items() if k.startswith("lut:")}
+    if lut:
+        out.append(SetData(node.id, "distortion", dict(node.distortion) | lut, "Adjust 2DLUT samples"))
+    fo = {k: v for k, v in values.items() if k in FOCUS}
+    if fo:
+        from rexjaw.core.geometry import xform
+
+        s_, o_ = float(fo.get("focus_scale", 1.0)), float(fo.get("focus_offset", 0.0))
+        lens = xform.lens_of(project, node)
+        if lens is not None:
+            c = lens.curves.get("focus_m")
+            if c is not None and len(c):
+                n = c.copy()
+                n.values = np.asarray(c.values, float) * s_ + o_
+                out.append(SetCurve(lens.id, "focus_m", n))
+            else:
+                out.append(SetAttr(lens.id, "focus_m", float(lens.focus_m) * s_ + o_))
+    io = {k: v for k, v in values.items() if k in IO}
+    if io:
+        s_, o_ = float(io.get("io_scale", 1.0)), float(io.get("io_offset", 0.0))
+        c = node.curves.get("interocular")
+        if c is not None and len(c):
+            n = c.copy()
+            n.values = np.asarray(c.values, float) * s_ + o_
+            out.append(SetCurve(node.id, "interocular", n))
+        else:
+            out.append(SetAttr(node.id, "interocular", float(node.interocular) * s_ + o_))
+    nd = {k: v for k, v in values.items() if k in NODAL}
+    if nd and any(float(v) != 0.0 for v in nd.values()):
+        off = np.array([float(nd.get(k, 0.0)) for k in NODAL])
+        frames = LP._frames(node, 0)
+        rows, prev = [], None
+        for f in frames:
+            C = T.camera_to_world(node, float(f)).copy()
+            C[:3, 3] += C[:3, :3] @ off
+            if prev is None:
+                prev = np.array([node.value(ch, float(f), 0.0) for ch in LP.CH])
+            prev = T.channels_from_transform(C, node.rotation_order, prev)
+            rows.append(prev)
+        out += LP._channel_commands(node, frames, np.array(rows))
+    pg = {k: v for k, v in values.items() if k in PIGGY}
+    partner = _partner(project, node) if (pg or "stereo_zoom_offset" in values) else None
+    if pg and partner is not None:
+        cur = _piggy_now(project, node)
+        ch6 = np.array([float(pg.get(k, cur[i])) for i, k in enumerate(PIGGY)])
+        O = T.transform_from_channels(ch6, "XYZ")
+        frames = LP._frames(partner, 0)
+        rows, prev = [], None
+        for f in frames:
+            M = T.camera_to_world(partner, float(f)) @ O
+            if prev is None:
+                prev = np.array([node.value(ch, float(f), 0.0) for ch in LP.CH])
+            prev = T.channels_from_transform(M, node.rotation_order, prev)
+            rows.append(prev)
+        out += LP._channel_commands(node, frames, np.array(rows))
+    if "stereo_zoom_offset" in values and partner is not None:
+        from rexjaw.core.scene import Curve
+
+        o_ = float(values["stereo_zoom_offset"])
+        pc = partner.curves.get("focal")
+        if pc is not None and len(pc):
+            out.append(SetCurve(node.id, "focal", Curve(np.asarray(pc.frames).copy(),
+                                                        np.asarray(pc.values, float) + o_)))
+        else:
+            out.append(SetCurve(node.id, "focal", Curve([0], [_focal_now(project, partner, 0.0) + o_])))
     for k, v in values.items():
         if k.startswith("cv:"):
             ch, f = _cv(k)

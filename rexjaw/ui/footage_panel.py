@@ -247,7 +247,9 @@ class FootagePanel(QWidget):
     def browse(self) -> None:
         """Pick any frame of a sequence. Creates a camera first if there is none."""
         cam = self.camera()
-        start = str(Path(cam.footage).parent) if cam is not None and cam.footage else ""
+        from rexjaw.ui.start_dirs import start as _start
+
+        start = _start("images", str(Path(cam.footage).parent) if cam is not None and cam.footage else "")
         path, _ = QFileDialog.getOpenFileName(self.window(), "Pick any frame of the sequence", start, _FILTER)
         if path:
             self._set_footage(path)

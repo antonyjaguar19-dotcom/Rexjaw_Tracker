@@ -125,6 +125,7 @@ def formats() -> list[ExportFormat]:
 
 def _load_writers() -> None:
     from rexjaw.core.export import (  # noqa: F401  (registering imports)
+        apps,
         blender,
         fbx,
         flame,

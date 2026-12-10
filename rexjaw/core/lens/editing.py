@@ -125,7 +125,20 @@ def set_mode_commands(lens: Lens, name: str, mode: str, frame: int, camera=None,
         dyn = {k: v for k, v in lens.dynamic.items() if k != name}
         dyn[name] = new_table(by, value, focal_at(camera, lens, frame), float(lens.value("focus_m", frame)))
         cmds.append(SetData(lens.id, "dynamic", dyn))
+        want = _merge_mode(getattr(lens, "dynamic_mode", "off"), by)
+        if want != getattr(lens, "dynamic_mode", "off"):       # Dynamic Lens Distortion follows the tables
+            cmds.append(SetAttr(lens.id, "dynamic_mode", want))
     return cmds
+
+
+def _merge_mode(mode: str, by: str) -> str:
+    """The Dynamic Lens Distortion mode covering both `mode` and a table `by`."""
+    parts = {p for p in (mode, by) if p != "off"}
+    if not parts:
+        return "off"
+    if len(parts) == 1:
+        return parts.pop()
+    return "focal_focus"
 
 
 def set_model_commands(lens: Lens, model_name: str) -> list[Command]:

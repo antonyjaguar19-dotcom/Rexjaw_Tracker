@@ -79,8 +79,13 @@ def test_window_as_3de():
                         "Color Controls Enabled", "Blur/Sharpen Enabled"]
     labels = [r.slider.label for r in ic.rows.values()]
     assert labels[:8] == ["Gamma", "Red", "Green", "Blue", "Brightness", "Contrast", "Saturation", "3x3 Sharpen"]
-    assert all(not w.isEnabled() and w.toolTip() == "Not in RexJaw yet" for w in ic.pending)
-    assert not ic.sections["chroma"].switch.isEnabled()
+    assert not ic.pending                                   # every control works
+    assert ic.sections["chroma"].switch.isEnabled()
+    ic.chroma_sliders["ic_chroma_tol"].committed.emit(0.3)
+    assert cam.ic_chroma_tol == pytest.approx(0.3)
+    ic.store_preset(2)
+    ic.rows["ic_red"].slider.committed.emit(0.4)
+    assert ic.recall_preset(2) and cam.ic_red == pytest.approx(0.0)
     # contrast is shown around 0 as in 3DE, stored as a factor
     ic.rows["ic_contrast"].slider.committed.emit(0.25)
     assert cam.ic_contrast == pytest.approx(1.25)

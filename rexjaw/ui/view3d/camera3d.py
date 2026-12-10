@@ -106,9 +106,15 @@ class ViewCamera:
         up = _ORTHO[self.kind][1] if self.kind in _ORTHO else np.array([0.0, 1.0, 0.0])
         return look_at(self.eye(), self.target, up)
 
+    clip_range: tuple[float, float] | None = None   # the project's clipping planes, when set
+
     def clip(self) -> tuple[float, float]:
         if self.kind in _ORTHO:
             return -1e6, 1e6
+        if self.kind == "camera" and self.clip_range is not None:
+            near, far = self.clip_range
+            if 0 < near < far:
+                return near, far
         d = max(self.distance, 1e-3)
         return max(d * 1e-3, 0.01), d * 1e3 + 1e5
 

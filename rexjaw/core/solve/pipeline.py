@@ -315,9 +315,15 @@ def _root_rows(b: Build, cam: int):
 
     node = b.cam_nodes[cam] if cam < len(b.cam_nodes) else None
     fa, fb = getattr(node, "rootframe_a", NO_FRAME), getattr(node, "rootframe_b", NO_FRAME)
-    if NO_FRAME in (fa, fb) or fa == fb:
-        return None
     c = b.problem.cams[cam]
+    if NO_FRAME in (fa, fb) or fa == fb:
+        # Point Group: Autom. Determine Rootframes off - start from the first and
+        # last frame of the camera instead of searching for the best pair
+        auto = all(getattr(g, "auto_rootframes", True) for g in b.project.groups if g.kind == "camera") \
+            if getattr(b, "project", None) is not None else True
+        if auto or len(c.frames) < 2:
+            return None
+        return (c.row0, c.row0 + len(c.frames) - 1)
     rows = []
     for f in (fa, fb):
         hit = np.nonzero(np.asarray(c.frames) == f)[0]
@@ -673,6 +679,7 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
             elif con.kind == "smooth":
                 out.append(T.SecondDifference(rows, range(6), [con.weight * k_pos] * 3 + [con.weight * k_ang] * 3))
     out += _lock_join_terms(b, st, k_pos, k_ang)
+    out += _sync_terms(b, k_pos, k_ang)
     if b.opts.solve_focal and getattr(b.opts, "animated_focal", False):
         for i, c in enumerate(p.cams):
             if c.role == "solve" and len(c.frames) >= 3:
@@ -688,6 +695,40 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
         if len(wp) and prim:
             w = (1e-2 if p.cams[prim[0]].pose_mode in ROT_MODES else 1e-4) * k_pos
             out.append(radial_prior(p, st, wp, prim[0], w))
+    return out
+
+
+def _sync_terms(b, k_pos, k_ang) -> list:
+    """Synchronization: a secondary camera's position and / or rotation follow
+    the primary camera's at the same shot time (Attribute Editor > Camera >
+    Synchronization: Camera is Secondary, Constraints)."""
+    p = b.problem
+    prim = [i for i, n in enumerate(b.cam_nodes) if getattr(n, "sync_mode", "") == "primary"]
+    if not prim:
+        return []
+    m, mnode = p.cams[prim[0]], b.cam_nodes[prim[0]]
+    out = []
+    for i, n in enumerate(b.cam_nodes):
+        c = p.cams[i]
+        con = getattr(n, "sync_constraints", "none")
+        if i == prim[0] or getattr(n, "sync_mode", "") != "secondary" or con == "none" or c.role != "solve" \
+                or c.master >= 0 or not len(m.shot):
+            continue
+        mp = np.minimum(np.searchsorted(m.shot, c.shot), len(m.shot) - 1)
+        ok = np.abs(m.shot[mp] - c.shot) < 1e-6
+        ra, rb = c.row0 + np.nonzero(ok)[0], m.row0 + mp[ok]
+        ks, ws = [], []
+        if con in ("position", "position_rotation"):
+            ks += [0, 1, 2]
+            ws += [100.0 * k_pos] * 3
+        if con in ("rotation", "position_rotation"):
+            if n.rotation_order == mnode.rotation_order:
+                ks += [3, 4, 5]
+                ws += [100.0 * k_ang] * 3
+            else:
+                b.messages.append(f"{n.name}: rotation order differs from {mnode.name}; rotation not synchronized")
+        if len(ra) and ks:
+            out.append(T.ChannelTie(ra, rb, ks, ws))
     return out
 
 
@@ -1055,7 +1096,8 @@ def _partner_pose(p, st, ci, r):
     io = st.G[m.g_io] if m.g_io >= 0 else m.io
     conv = st.G[m.g_conv] if m.g_conv >= 0 else m.conv
     from rexjaw.core.solve.transforms import axis_matrix
-    return R @ axis_matrix(1, np.radians(conv)), C + R[:, 0] * io, row_intr(p, st, r)
+    C = C + R[:, 0] * io + R[:, 1] * c.vshift - R[:, 2] * c.dshift
+    return R @ axis_matrix(1, np.radians(conv)), C, row_intr(p, st, r)
 
 
 def _ideal(b: Build, ci, frames, xy):
@@ -1111,7 +1153,7 @@ def _passive_and_mocap(project, b: Build, out: Outcome):
                     R, C, intr = views[cid][int(f)]
                     by_shot.setdefault(int(round(s)), []).append(
                         ((R, C), intr, _ideal(b, cidx[cid], [f], xy[None])[0]))
-            frames, Xs = [], []
+            frames, Xs, cents = [], [], []
             for s in sorted(by_shot):
                 v = by_shot[s]
                 if len(v) < 2:
@@ -1123,7 +1165,25 @@ def _passive_and_mocap(project, b: Build, out: Outcome):
                 X = geo.refine_point(X, list(poses), list(intrs), list(uvs), 6)
                 frames.append(s)
                 Xs.append(X)
-            out.mocap.append((pt, g, np.array(frames, np.int64), np.array(Xs).reshape(-1, 3)))
+                cents.append(poses[0][1])
+            Xs = np.array(Xs).reshape(-1, 3)
+            n = int(round(float(getattr(pt, "mocap_zfilter", 0.0))))
+            if n >= 2 and len(Xs) > 2:
+                Xs = _zfilter(Xs, np.array(cents).reshape(-1, 3), n)
+            out.mocap.append((pt, g, np.array(frames, np.int64), Xs))
+
+
+def _zfilter(Xs: np.ndarray, cents: np.ndarray, n: int) -> np.ndarray:
+    """Point: Mocap Z-Depth Filter - smooth the distance from the camera over
+    `n` frames (moving average), keeping each frame's viewing direction; depth
+    is where triangulated mocap points jitter most."""
+    d = Xs - cents
+    depth = np.linalg.norm(d, axis=1)
+    u = d / np.maximum(depth, 1e-12)[:, None]
+    k = min(n, len(depth))
+    pad = np.pad(depth, (k // 2, k - 1 - k // 2), mode="edge")
+    smooth = np.convolve(pad, np.ones(k) / k, mode="valid")
+    return cents + u * smooth[:, None]
 
 
 _ = (euler_to_matrix, CamSpec)

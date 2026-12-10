@@ -187,10 +187,11 @@ class TrackOverlay(_Geo):
             (pw, ph), (sw, sh), ang = pv["pattern"], pv["search"], pv["angle"]
         col = QColor(90, 200, 250) if sel else QColor(90, 200, 250, 110)
         p.setBrush(Qt.NoBrush)
+        draw = _spline_box if getattr(s, "spline_boxes", False) else (lambda pp, c: pp.drawPolygon(_poly(c)))
         p.setPen(QPen(col, 1.0))
-        p.drawPolygon(_poly(self.to_widget(box_corners(*xy, pw, ph, ang))))
+        draw(p, self.to_widget(box_corners(*xy, pw, ph, ang)))
         p.setPen(QPen(col, 1.0, Qt.DashLine))
-        p.drawPolygon(_poly(self.to_widget(box_corners(*xy, sw, sh, ang))))
+        draw(p, self.to_widget(box_corners(*xy, sw, sh, ang)))
         if sel:
             top = np.array(xy) + box_matrix(ang) @ [0.0, -ph / 2]
             knob = np.array(xy) + box_matrix(ang) @ [0.0, -(ph / 2 + max(4.0, ph * 0.35))]
@@ -227,22 +228,39 @@ class TrackOverlay(_Geo):
         ctl = self.ctl
         tool = ctl.mask_tool
         editing = self.vp.tool is tool
+        at = getattr(getattr(ctl.window, "autotracking_window", None), "o", None)
+        in_at = getattr(ctl.window, "environment", "") == "Autotracking"
+        show_auto = in_at and (at is None or at.show_mask)
         for mid, m in Mk.masks_for(ctl.project, cam_id).items():
+            auto = bool(m.get("auto"))
+            if (auto and not show_auto) or not m.get("visible", True):
+                continue
             poly = Mk.mask_polygon(m, frame)
             if tool.edit is not None and tool.edit[0] == mid:
                 poly = tool.edit[1]
             if poly is None or len(poly) < 3:
                 continue
             active = Mk.mask_shape(m, frame) is not None
-            w = self.to_widget(poly)
-            fill = QColor(235, 90, 70, 60 if active else 20)
-            p.setBrush(QBrush(fill))
-            p.setPen(QPen(QColor(235, 90, 70, 200 if active else 90), 1.0, Qt.SolidLine if active else Qt.DotLine))
+            sel = mid in tool.selected
+            w = self.to_widget(Mk.outline(m, poly))
+            rgb = (90, 170, 235) if auto else (235, 90, 70)
+            p.setBrush(QBrush(QColor(*rgb, 60 if active else 20)))
+            p.setPen(QPen(QColor(*rgb, 230 if sel else (200 if active else 90)), 2.0 if sel else 1.0,
+                          Qt.SolidLine if active else Qt.DotLine))
             p.drawPolygon(_poly(w))
-            if editing:
-                for c in w:
-                    p.drawRect(QRectF(c[0] - 2.5, c[1] - 2.5, 5, 5))
-                p.drawText(QPointF(*w[0]) + QPointF(4, -4), m.get("name", "Mask"))
+            if editing and auto == tool.auto:
+                cv = self.to_widget(poly)
+                lin = list(m.get("linear", [])) + [False] * len(cv)
+                for k, c in enumerate(cv):
+                    if (mid, k) in tool.cv_sel:
+                        p.setBrush(QBrush(QColor(255, 255, 255)))
+                    else:
+                        p.setBrush(Qt.NoBrush)
+                    if m.get("spline") and not lin[k]:
+                        p.drawEllipse(QPointF(*c), 3.0, 3.0)
+                    else:
+                        p.drawRect(QRectF(c[0] - 2.5, c[1] - 2.5, 5, 5))
+                p.drawText(QPointF(*cv[0]) + QPointF(4, -4), m.get("name", "Mask"))
         p.setBrush(Qt.NoBrush)
         pend = tool.pending
         if editing and (pend or tool.preview_poly is not None):
@@ -252,3 +270,17 @@ class TrackOverlay(_Geo):
             p.drawPolyline(_poly(w))
             for c in w:
                 p.drawRect(QRectF(c[0] - 2, c[1] - 2, 4, 4))
+
+
+def _spline_box(p, corners) -> None:
+    """Spline Tracking Boxes: the box drawn as a closed spline through its edge
+    midpoints, the corners as control points (a rounded box)."""
+    from PySide6.QtGui import QPainterPath
+
+    c = np.asarray(corners, float)
+    mid = (c + np.roll(c, -1, axis=0)) / 2.0
+    path = QPainterPath(QPointF(*mid[-1]))
+    for k in range(len(c)):
+        path.quadTo(QPointF(*c[k]), QPointF(*mid[k]))
+    path.closeSubpath()
+    p.drawPath(path)

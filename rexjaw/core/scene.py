@@ -32,6 +32,31 @@ SURVEY_KINDS = ("free", "approximate", "exact", "lineup")
 LINEUP_COLOR = "#ff5ad2"
 ROTATION_ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
 UNITS = ("mm", "cm", "m", "in", "ft")
+LENS_DYNAMIC = ("off", "focal", "focus", "focal_focus")
+PROXIES = ("off", "1:2", "1:4", "1:8")
+IMAGE_TYPES = ("auto", "openexr", "dpx", "cineon", "tiff", "jpeg", "png", "sxr")
+EXR_IMPORT = ("display_window", "data_window")
+SXR_IMPORT = ("left", "right")
+GRID_COLORS = ("white", "red", "green", "blue", "yellow", "black")
+SNAP_MODES = ("corner", "edge", "off")
+POS_CONSTRAINTS = ("none", "fixed", "nodal", "line", "plane")
+CONSTRAINT_AXES = ("x", "y", "z")
+FOCAL_MODES = ("fixed", "animated", "from_lens")
+SYNC_MODES = ("independent", "primary", "secondary")
+SYNC_CONSTRAINTS = ("none", "position", "rotation", "position_rotation")
+STEREO_MODES = ("mono", "primary", "secondary")
+STEREO_POLICIES = ("parallel", "converged", "free")
+STEREO_SIDES = ("left", "right")
+MASK_TYPES = ("auto", "alpha", "luma")
+POINT_3D_COLORS = ("same", "white", "red", "green", "blue", "yellow")
+TRIANGULATION = ("default", "strict", "loose")
+POINT_VALID = ("inside_fov", "always")
+POSTFILTER_MODES = ("off", "smooth", "fourier", "median")
+OVERALL_MOTION = ("off", "three_points")
+MESH_PROXY = ("off", "bounding_box", "points")
+TEXTURE_MAPPING = ("none", "uv", "camera_projection")
+CULLING = ("off", "back", "front")
+ACTIVE_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz")
 CAMERA_KINDS = ("sequence", "reference")
 CHANNELS = ("rgb", "red", "green", "blue", "alpha", "luma")
 
@@ -240,6 +265,7 @@ class Lens(Node):
         AttrSpec("focus_m", "Focus distance", "float", "m", "Lens", minimum=0.01, maximum=1e6),
         AttrSpec("center_offset", "Lens centre offset", "vec2", "mm", "Lens", decimals=4),
         AttrSpec("squeeze", "Anamorphic squeeze", "float", "", "Lens", minimum=0.1, maximum=4.0),
+        AttrSpec("dynamic_mode", "Dynamic Lens Distortion", "enum", group="Lens", choices=LENS_DYNAMIC),
     )
 
     model: str = "none"
@@ -247,6 +273,7 @@ class Lens(Node):
     focus_m: float = 10.0
     center_offset: tuple[float, float] = (0.0, 0.0)
     squeeze: float = 1.0
+    dynamic_mode: str = "focal_focus"  # off | focal | focus | focal_focus: what dynamic tables follow
     distortion: dict[str, float] = field(default_factory=dict)
     # Dynamic distortion: parameter name -> lookup table over focal and/or
     # focus distance (JSON-safe; format in rexjaw/core/lens/dynamic.py).
@@ -298,6 +325,73 @@ class Camera(Node):
         AttrSpec("ic_blur_on", "Blur/Sharpen Enabled", "bool", group="Image controls", hidden=True),
         AttrSpec("ic_channel", "Channel", "enum", group="Image controls", choices=CHANNELS, hidden=True),
         AttrSpec("ic_invert", "Invert", "bool", group="Image controls", hidden=True),
+        AttrSpec("ic_chroma", "Chroma Key", "str", group="Image controls", hidden=True),
+        AttrSpec("ic_chroma_tol", "Chroma Key Tolerance", "float", group="Image controls", minimum=0.001,
+                 maximum=2.0, hidden=True),
+        AttrSpec("ic_chroma_on", "Chroma Key Enabled", "bool", group="Image controls", hidden=True),
+        AttrSpec("ic_chroma_invert", "Chroma Key Mask Inverted", "bool", group="Image controls", hidden=True),
+        AttrSpec("ic_chroma_contrast", "Chroma Key Contrast", "float", group="Image controls", minimum=0.0,
+                 maximum=1.0, hidden=True),
+        AttrSpec("enabled", "Camera Enabled", "bool", group="Camera"),
+        AttrSpec("weight", "Weight", "float", group="Camera", minimum=0.0, maximum=1000.0),
+        AttrSpec("calc_range_on", "Frame Range Calculation", "bool", group="Camera"),
+        AttrSpec("calc_range", "Frame Range", "vec2", group="Camera", decimals=0),
+        AttrSpec("proxy", "Proxy Footage", "enum", group="Footage", choices=PROXIES),
+        AttrSpec("footage_pattern", "Pattern", "str", group="Footage", readonly=True),
+        AttrSpec("frame_step", "Step", "int", group="Footage", minimum=1, maximum=1000),
+        AttrSpec("frame_number_base", "First Frame is Frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
+        AttrSpec("shutter_angle", "Shutter Angle", "float", "deg", "Footage", minimum=0.0, maximum=360.0),
+        AttrSpec("image_type", "Image Type", "enum", group="Footage", choices=IMAGE_TYPES),
+        AttrSpec("exr_import", "OpenEXR Import", "enum", group="Footage", choices=EXR_IMPORT),
+        AttrSpec("sxr_import", "SXR Import", "enum", group="Footage", choices=SXR_IMPORT),
+        AttrSpec("bw_points", "Black/White", "vec2", group="8 Bit", decimals=3),
+        AttrSpec("gamma_8bit", "Gamma", "float", group="8 Bit", minimum=0.05, maximum=10.0),
+        AttrSpec("softclip", "Softclip", "float", group="8 Bit", minimum=0.0, maximum=1.0),
+        AttrSpec("llc_enabled", "Long-Lat Conversion", "bool", group="Long-Lat"),
+        AttrSpec("llc_resolution", "Resolution", "vec2", "px", "Long-Lat", decimals=0),
+        AttrSpec("llc_hangle", "Horizontal Angle", "float", "deg", "Long-Lat", minimum=1.0, maximum=360.0),
+        AttrSpec("focal_mode", "Focal Length", "enum", group="Lens", choices=FOCAL_MODES),
+        AttrSpec("focus_mode", "Focus Distance", "enum", group="Lens", choices=FOCAL_MODES),
+        AttrSpec("grid_color", "Grid Color", "enum", group="Distortion Grid", choices=GRID_COLORS),
+        AttrSpec("grid_columns", "Number of Columns", "int", group="Distortion Grid", minimum=2, maximum=200),
+        AttrSpec("grid_rows", "Number of Rows", "int", group="Distortion Grid", minimum=2, maximum=200),
+        AttrSpec("snap_mode", "Matrix Snapping Mode", "enum", group="Distortion Grid", choices=SNAP_MODES),
+        AttrSpec("snap_noise", "Snapping Noise Limit", "float", group="Distortion Grid", minimum=0.0, maximum=1.0),
+        AttrSpec("pos_constraint", "Positional Camera Constraint", "enum", group="Constraints",
+                 choices=POS_CONSTRAINTS),
+        AttrSpec("constraint_axis", "Constraint Orientation", "enum", group="Constraints", choices=CONSTRAINT_AXES),
+        AttrSpec("force_path_y", "Force Camera Path to Y", "bool", group="Constraints"),
+        *(AttrSpec(f"lock_{c}", f"Lock {c[1].upper()} {'Position' if c[0] == 't' else 'Rotation'} Channel",
+                   "bool", group="Constraints") for c in ACTIVE_CHANNELS),
+        AttrSpec("at_points", "Active Points/Frame", "int", group="Autotracking", minimum=1, maximum=5000),
+        AttrSpec("at_min_length", "Minimum Track Length", "int", group="Autotracking", minimum=2, maximum=1e6),
+        AttrSpec("at_interval", "Search Interval", "int", group="Autotracking", minimum=1, maximum=1000),
+        AttrSpec("at_search_pct", "Search Area Size (%)", "float", group="Autotracking", minimum=0.5, maximum=50),
+        AttrSpec("at_pattern_pct", "Pattern Size (%)", "float", group="Autotracking", minimum=0.2, maximum=20),
+        AttrSpec("at_min_dist_pct", "Minimum Distance (%)", "float", group="Autotracking", minimum=0.1, maximum=50),
+        AttrSpec("at_sensitivity", "Tracking Sensitivity", "float", group="Autotracking", minimum=0.0, maximum=1.0),
+        AttrSpec("at_luma", "Compensate Luminance Changes", "bool", group="Autotracking"),
+        AttrSpec("spline_mask_on", "Spline Mask Enabled", "bool", group="Autotracking Masks"),
+        AttrSpec("spline_mask_invert", "Invert Spline Mask", "bool", group="Autotracking Masks"),
+        AttrSpec("image_mask_on", "Image Mask Enabled", "bool", group="Autotracking Masks"),
+        AttrSpec("image_mask_invert", "Invert Image Mask", "bool", group="Autotracking Masks"),
+        AttrSpec("mask_footage", "Mask Footage", "str", group="Autotracking Masks"),
+        AttrSpec("mask_start", "Start", "int", group="Autotracking Masks", minimum=-1e7, maximum=1e7),
+        AttrSpec("mask_end", "End", "int", group="Autotracking Masks", minimum=-1e7, maximum=1e7),
+        AttrSpec("mask_step", "Step", "int", group="Autotracking Masks", minimum=1, maximum=1000),
+        AttrSpec("mask_type", "Image Type", "enum", group="Autotracking Masks", choices=MASK_TYPES),
+        AttrSpec("sync_mode", "Camera is", "enum", group="Synchronization", choices=SYNC_MODES),
+        AttrSpec("sync_constraints", "Constraints", "enum", group="Synchronization", choices=SYNC_CONSTRAINTS),
+        AttrSpec("mirror_points", "Mirror Points", "bool", group="Synchronization"),
+        AttrSpec("adjust_timeshift", "Adjust Timeshift", "bool", group="Synchronization"),
+        AttrSpec("stereo_mode", "Camera is", "enum", group="Stereo", choices=STEREO_MODES),
+        AttrSpec("stereo_policy", "Rotation Policy", "enum", group="Stereo", choices=STEREO_POLICIES),
+        AttrSpec("stereo_side", "Orientation", "enum", group="Stereo", choices=STEREO_SIDES),
+        AttrSpec("vertical_shift", "Vertical Shift", "float", group="Stereo", decimals=4),
+        AttrSpec("depth_shift", "Depth Shift", "float", group="Stereo", decimals=4),
+        AttrSpec("rs_adjust", "Adjust", "bool", group="Sensor"),
+        AttrSpec("rs_content_distance", "Content Distance", "float", group="Sensor", minimum=0.0, maximum=1e9),
+        AttrSpec("ic_enabled", "Image Controls", "enum", group="Image controls", choices=("on", "off")),
         # 3DE's rootframes: the two frames the calc starts from (Special Frames menu)
         AttrSpec("rootframe_a", "Rootframe A", "int", group="Calc", hidden=True),
         AttrSpec("rootframe_b", "Rootframe B", "int", group="Calc", hidden=True),
@@ -335,14 +429,145 @@ class Camera(Node):
     ic_blue: float = 0.0
     ic_brightness: float = 0.0
     ic_curve: str = ""                # tone curve "x,y;x,y" (core/image_controls.py), "" identity
+    ic_chroma: str = ""               # chroma key picks "+r,g,b;-r,g,b" (core/image_controls.py), "" off
+    ic_chroma_tol: float = 0.15
+    ic_chroma_on: bool = True
+    ic_chroma_invert: bool = False
+    ic_chroma_contrast: float = 0.0
     ic_color_on: bool = True          # 3DE's per-section switches
     ic_curves_on: bool = False
     ic_blur_on: bool = True
     rootframe_a: int = NO_FRAME       # NO_FRAME: the calc picks its start frames itself
     rootframe_b: int = NO_FRAME
+    enabled: bool = True              # off: left out of the calc
+    weight: float = 1.0               # weight of this camera's tracks in the calc
+    calc_range_on: bool = False       # calc only calc_range (camera frames)
+    calc_range: tuple[float, float] = (1.0, 100.0)
+    proxy: str = "off"                # display at 1:2 / 1:4 / 1:8
+    frame_step: int = 1               # playback / tracking step
+    frame_number_base: int = 0        # the number the first frame is shown as; 0 = the footage's own numbers
+    shutter_angle: float = 180.0      # motion blur rendering
+    image_type: str = "auto"
+    exr_import: str = "display_window"
+    sxr_import: str = "left"
+    bw_points: tuple[float, float] = (0.0, 1.0)     # 8 bit conversion of float images: black, white
+    gamma_8bit: float = 1.0
+    softclip: float = 0.0
+    llc_enabled: bool = False         # the footage is a long-lat (equirectangular) image
+    llc_resolution: tuple[float, float] = (1920.0, 1080.0)   # of the regular image it is turned into
+    llc_hangle: float = 90.0
+    focal_mode: str = "fixed"
+    focus_mode: str = "from_lens"
+    grid_color: str = "white"
+    grid_columns: int = 9
+    grid_rows: int = 7
+    snap_mode: str = "corner"
+    snap_noise: float = 0.2
+    pos_constraint: str = "none"      # calc mode of this camera (none = free)
+    constraint_axis: str = "y"
+    force_path_y: bool = False        # camera height held at its current value
+    at_points: int = 40
+    at_min_length: int = 15
+    at_interval: int = 10
+    at_search_pct: float = 5.0
+    at_pattern_pct: float = 2.0
+    at_min_dist_pct: float = 5.0
+    at_sensitivity: float = 0.5
+    at_luma: bool = False
+    spline_mask_on: bool = True
+    spline_mask_invert: bool = False
+    image_mask_on: bool = False
+    image_mask_invert: bool = False
+    mask_footage: str = ""            # image sequence: white = autotrack here (black when inverted)
+    mask_start: int = 1
+    mask_end: int = 100
+    mask_step: int = 1
+    mask_type: str = "auto"
+    sync_mode: str = "independent"
+    sync_constraints: str = "none"
+    mirror_points: bool = False
+    adjust_timeshift: bool = False
+    stereo_mode: str = "mono"
+    stereo_policy: str = "converged"
+    stereo_side: str = "left"
+    vertical_shift: float = 0.0
+    depth_shift: float = 0.0
+    rs_adjust: bool = False           # the calc solves the readout time
+    rs_content_distance: float = 0.0  # 0: point depth; else a fixed depth for the display
+    ic_enabled: str = "on"
+
+    @property
+    def footage_pattern(self) -> str:
+        import os
+        return os.path.basename(self.footage)
+
+    @footage_pattern.setter
+    def footage_pattern(self, _v) -> None:
+        pass
     # channel -> {"type": "off"|"smooth"|"fourier"|"median", "value": 0..100}; see solve/postfilter.py
     postfilter: dict = field(default_factory=dict)
     locked_frames: dict = field(default_factory=dict)  # channel -> [[first, last], ...] (curves/frame_locks.py)
+
+
+def _get_lock_tx(self) -> bool:
+    return "tx" in self.locked
+
+
+def _set_lock_tx(self, on) -> None:
+    (self.locked.add if on else self.locked.discard)("tx")
+
+
+Camera.lock_tx = property(_get_lock_tx, _set_lock_tx)
+
+def _get_lock_ty(self) -> bool:
+    return "ty" in self.locked
+
+
+def _set_lock_ty(self, on) -> None:
+    (self.locked.add if on else self.locked.discard)("ty")
+
+
+Camera.lock_ty = property(_get_lock_ty, _set_lock_ty)
+
+def _get_lock_tz(self) -> bool:
+    return "tz" in self.locked
+
+
+def _set_lock_tz(self, on) -> None:
+    (self.locked.add if on else self.locked.discard)("tz")
+
+
+Camera.lock_tz = property(_get_lock_tz, _set_lock_tz)
+
+def _get_lock_rx(self) -> bool:
+    return "rx" in self.locked
+
+
+def _set_lock_rx(self, on) -> None:
+    (self.locked.add if on else self.locked.discard)("rx")
+
+
+Camera.lock_rx = property(_get_lock_rx, _set_lock_rx)
+
+def _get_lock_ry(self) -> bool:
+    return "ry" in self.locked
+
+
+def _set_lock_ry(self, on) -> None:
+    (self.locked.add if on else self.locked.discard)("ry")
+
+
+Camera.lock_ry = property(_get_lock_ry, _set_lock_ry)
+
+def _get_lock_rz(self) -> bool:
+    return "rz" in self.locked
+
+
+def _set_lock_rz(self, on) -> None:
+    (self.locked.add if on else self.locked.discard)("rz")
+
+
+Camera.lock_rz = property(_get_lock_rz, _set_lock_rz)
 
 
 @dataclass
@@ -403,6 +628,12 @@ class Point(Node):
         AttrSpec("pos", "Solved position", "vec3", group="Result", decimals=4, readonly=True),
         AttrSpec("solved", "Solved", "bool", group="Result", readonly=True),
         AttrSpec("error_px", "Average error", "float", "px", "Result", decimals=3, readonly=True),
+        AttrSpec("color3d", "3D Point Color", "enum", group="Display", choices=POINT_3D_COLORS),
+        AttrSpec("triangulation", "Triangulation Behaviour", "enum", group="Solve", choices=TRIANGULATION),
+        AttrSpec("survey_radius", "Approx. Survey Radius", "float", group="Survey", minimum=0.0, maximum=1e9),
+        AttrSpec("infinite", "Infinitely Distant", "bool", group="Solve"),
+        AttrSpec("valid_mode", "Valid", "enum", group="Solve", choices=POINT_VALID),
+        AttrSpec("mocap_zfilter", "Mocap Z-Depth Filter", "float", group="Solve", minimum=0.0, maximum=1e9),
     )
 
     color: str = "#ffcc33"
@@ -418,6 +649,12 @@ class Point(Node):
     tracks: dict[str, Track2D] = field(default_factory=dict)  # camera id -> track
     errors: dict[str, Curve] = field(default_factory=dict)    # camera id -> per-frame px error
     weighting: dict = field(default_factory=dict)  # camera id -> weight settings (track/weights.py)
+    color3d: str = "same"          # colour of the 3D point in the 3D views
+    triangulation: str = "default"  # strict: needs 3 cameras/views far apart; loose: any 2
+    survey_radius: float = 0.0     # approximate survey: how far off the survey position may be
+    infinite: bool = False         # infinitely distant (stars, horizon): direction only
+    valid_mode: str = "inside_fov"  # always: positions outside the image are used too
+    mocap_zfilter: float = 0.0     # mocap groups: smooth the depth channel (frames), 0 off
 
 
 def point_color(pt) -> str:
@@ -438,6 +675,14 @@ class PointGroup(Node):
         AttrSpec("rotation_order", "Rotation order", "enum", group="Pivot", choices=ROTATION_ORDERS),
         AttrSpec("pivot_parent_id", "Pivot parent", "ref", group="Pivot", ref_kind="group"),
         AttrSpec("solve_channels", "Solved channels", "str", group="Pivot"),
+        AttrSpec("enabled", "Point Group Enabled", "bool", group="Group"),
+        AttrSpec("auto_rootframes", "Autom. Determine Rootframes", "bool", group="Group"),
+        AttrSpec("affect_synced", "Affect Calculation of Synced Cameras", "bool", group="Group"),
+        AttrSpec("invert_hint", "Invert Point Cloud Hint Enabled", "bool", group="Invert"),
+        AttrSpec("invert_near_id", "Near Point", "str", group="Invert", hidden=True),
+        AttrSpec("invert_far_id", "Far Point", "str", group="Invert", hidden=True),
+        AttrSpec("overall_motion", "Overall Motion Extraction", "enum", group="Mocap", choices=OVERALL_MOTION),
+        AttrSpec("motion_point_ids", "Motion Points", "str", group="Mocap", hidden=True),
     )
 
     kind: str = "object"
@@ -450,6 +695,14 @@ class PointGroup(Node):
     points: list[Point] = field(default_factory=list)
     postfilter: dict = field(default_factory=dict)   # as Camera.postfilter (object groups)
     locked_frames: dict = field(default_factory=dict)  # as Camera.locked_frames
+    enabled: bool = True           # off: left out of the calc
+    auto_rootframes: bool = True
+    affect_synced: bool = True
+    invert_hint: bool = False      # the calc flips the point cloud so near is nearer than far
+    invert_near_id: str = ""
+    invert_far_id: str = ""
+    overall_motion: str = "off"    # mocap: extract the motion of three points as the group's
+    motion_point_ids: str = ""     # "id1 id2 id3"
 
 
 CONSTRAINT_KINDS = (
@@ -500,6 +753,22 @@ class Mesh(Node):
         AttrSpec("scale", "Scale", "vec3", group="Transform", decimals=4),
         AttrSpec("group_id", "Attached to group", "ref", group="Transform", ref_kind="group"),
         AttrSpec("survey", "Contains Survey Data", "bool", group="Mesh"),
+        AttrSpec("reference_only", "Is Reference Only", "bool", group="Mesh"),
+        AttrSpec("inherit_positions", "Inherit Positions From Regular Points", "bool", group="Mesh"),
+        AttrSpec("performance", "Performance Rendering", "bool", group="Mesh"),
+        AttrSpec("quality", "Rendering Quality", "int", group="Mesh", minimum=1, maximum=100),
+        AttrSpec("proxy", "Proxy Geometry", "enum", group="Mesh", choices=MESH_PROXY),
+        AttrSpec("alpha", "Alpha", "float", group="Rendering", minimum=0.0, maximum=1.0),
+        AttrSpec("vertex_colors", "Per Vertex Colors", "bool", group="Rendering"),
+        AttrSpec("texture_mapping", "Texture Mapping", "enum", group="Rendering", choices=TEXTURE_MAPPING),
+        AttrSpec("uv_map", "UV Map", "str", group="Rendering"),
+        AttrSpec("show_points", "Show Points", "bool", group="Rendering"),
+        AttrSpec("show_lines", "Show Lines", "bool", group="Rendering"),
+        AttrSpec("show_polygons", "Show Polygons", "bool", group="Rendering"),
+        AttrSpec("hidden_lines", "Hidden Lines", "bool", group="Rendering"),
+        AttrSpec("culling", "Backface Culling", "enum", group="Rendering", choices=CULLING),
+        AttrSpec("snap_to_point", "Snap To Point", "bool", group="Snapping"),
+        AttrSpec("snap_point_id", "Snap Point", "str", group="Snapping", hidden=True),
     )
 
     source: str = "primitive:cube"
@@ -510,6 +779,22 @@ class Mesh(Node):
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
     group_id: str = ""
     survey: bool = False        # "contains survey data": its vertices are measured, it is not moved
+    reference_only: bool = False   # shown, never projected on or snapped to
+    inherit_positions: bool = False  # vertices named like points follow the points' solved positions
+    performance: bool = False      # draw as a bounding box while the view moves
+    quality: int = 100             # % of the triangles drawn
+    proxy: str = "off"
+    alpha: float = 1.0
+    vertex_colors: bool = False
+    texture_mapping: str = "none"
+    uv_map: str = ""               # image file mapped through the model's UVs
+    show_points: bool = False
+    show_lines: bool = True
+    show_polygons: bool = True
+    hidden_lines: bool = False
+    culling: str = "off"
+    snap_to_point: bool = False    # the model's origin follows a point
+    snap_point_id: str = ""
     params: dict[str, float] = field(default_factory=dict)        # primitive size etc.
     lineup: list[dict[str, Any]] = field(default_factory=list)    # lineup points on the mesh
     # vertices kept in the project (source "inline:"): {"v": [[x, y, z]...], "t": [[a, b, c]...],
@@ -532,11 +817,46 @@ class Project(Node):
         _NAME,
         AttrSpec("units", "Scene units", "enum", group="Project", choices=UNITS),
         AttrSpec("notes", "Notes", "str", group="Project"),
+        AttrSpec("point_finetune", "Point Finetuning", "int", group="Calculation Settings", minimum=0, maximum=1000),
+        AttrSpec("min_end_finetune", "Minimum End Finetuning", "int", group="Calculation Settings",
+                 minimum=0, maximum=10000),
+        AttrSpec("max_end_finetune", "Maximum End Finetuning", "int", group="Calculation Settings",
+                 minimum=1, maximum=10000),
+        AttrSpec("zoom_end_finetune", "Max. Zoom Curve End Finetuning", "int", group="Calculation Settings",
+                 minimum=1, maximum=10000),
+        AttrSpec("grid_size", "Grid Size", "float", group="3D Rendering Settings", minimum=0.0, maximum=1e9),
+        AttrSpec("clip_near_lineup", "Near Clipping Plane (F1/F5)", "float", group="3D Rendering Settings",
+                 minimum=1e-6, maximum=1e9, decimals=4),
+        AttrSpec("clip_far_lineup", "Far Clipping Plane (F1/F5)", "float", group="3D Rendering Settings",
+                 minimum=1e-3, maximum=1e12),
+        AttrSpec("clip_near_3d", "Near Clipping Plane (F6)", "float", group="3D Rendering Settings",
+                 minimum=1e-6, maximum=1e9, decimals=4),
+        AttrSpec("clip_far_3d", "Far Clipping Plane (F6)", "float", group="3D Rendering Settings",
+                 minimum=1e-3, maximum=1e12),
+        AttrSpec("mblur_samples", "Motionblur Rendering Samples", "int", group="3D Rendering Settings",
+                 minimum=2, maximum=64),
+        AttrSpec("line_width", "Line Rendering Width", "float", group="3D Rendering Settings",
+                 minimum=0.5, maximum=10.0),
+        AttrSpec("horizon_lines", "Show Vertical Horizon Lines", "bool", group="3D Rendering Settings"),
+        AttrSpec("horizon_crosses", "Show Horizon Crosses", "bool", group="3D Rendering Settings"),
     )
 
     name: str = "Untitled"
     units: str = "cm"
     notes: str = ""
+    point_finetune: int = 0        # extra point-only passes after the calc
+    min_end_finetune: int = 5      # end bundle: at least this many iterations
+    max_end_finetune: int = 50     # ... and at most this many
+    zoom_end_finetune: int = 50    # end bundle iterations when a zoom curve is solved
+    grid_size: float = 0.0         # 3D grid size in scene units, 0 = automatic
+    clip_near_lineup: float = 0.1
+    clip_far_lineup: float = 1e6
+    clip_near_3d: float = 0.1
+    clip_far_3d: float = 1e6
+    mblur_samples: int = 7
+    line_width: float = 1.0
+    horizon_lines: bool = False
+    horizon_crosses: bool = False
     lenses: list[Lens] = field(default_factory=list)
     cameras: list[Camera] = field(default_factory=list)
     groups: list[PointGroup] = field(default_factory=list)

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from PySide6.QtWidgets import QMenu
 
 from rexjaw.ui.control_window import ControlWindow
@@ -27,6 +29,12 @@ class OverviewOptions(LineupOptions):
     infos: str = "none"
     points3d: str = "none"
     horizon: bool = False
+    anaglyph: bool = False         # View > Anaglyph Stereoscopic Rendering
+    overscan: bool = False         # View > Overscan
+    foreground: bool = False       # View > Render Foreground Mask
+    cache: bool = False            # Options > Cache Rendered Frames
+    cache_res: str = "full"        # Options > Cache Resolution
+    cache_native: bool = False     # Options > Display Cache in Native Resolution
 
 
 class OverviewWindow(ControlWindow):
@@ -44,6 +52,92 @@ class OverviewWindow(ControlWindow):
             prev = ov.horizon_hook
             ov.horizon_hook = lambda: (self.o.horizon if getattr(window, "environment", "") == ENV
                                        else (prev() if prev is not None else False))
+            ov.foreground_hook = lambda: self._here() and self.o.foreground
+        window.proxy_hook = lambda: ({"full": 1, "half": 2, "quarter": 4}[self.o.cache_res]
+                                     if self._here() and self.o.cache else 1)
+        window.anaglyph_hook = self._anaglyph
+
+    def _here(self) -> bool:
+        return getattr(self.w, "environment", "") == ENV
+
+    def _anaglyph(self, cam, frame, proxy, img):
+        """Red from this camera's plate, green and blue from its stereo partner's."""
+        if not (self._here() and self.o.anaglyph):
+            return img
+        p = self.w.session.project
+        partner = p.try_find(cam.stereo_partner_id) if getattr(cam, "stereo_partner_id", "") else None
+        if partner is None or not partner.footage:
+            return img
+        f2 = int(round((frame * (cam.sync_rate or 1.0) + cam.frame_offset - partner.frame_offset)
+                       / (partner.sync_rate or 1.0)))
+        other = self.w.plates.frame_blocking(partner, f2, proxy)
+        if other is None or other.shape[:2] != img.shape[:2]:
+            return img
+        out = img.copy()
+        if out.ndim == 3 and out.shape[2] >= 3 and other.ndim == 3 and other.shape[2] >= 3:
+            from rexjaw.ui.start_dirs import NUMBERS
+
+            k = float(NUMBERS.get("anaglyph_correction", 0.0))   # Preferences: Anaglyph Correction
+            if k > 0:
+                lum = np.array([0.2126, 0.7152, 0.0722], np.float32)
+                la, lb = img[..., :3] @ lum, other[..., :3] @ lum
+                out[..., 0] = (1 - k) * img[..., 0] + k * la
+                out[..., 1] = (1 - k) * other[..., 1] + k * lb
+                out[..., 2] = (1 - k) * other[..., 2] + k * lb
+            else:
+                out[..., 1:3] = other[..., 1:3]
+        return out
+
+    def _redisplay(self) -> None:
+        self.w._show_frame(int(self.w.playback.frame))
+        self._changed()
+
+    def set_overscan(self) -> None:
+        self.o.overscan = self.reg.actions["ov.overscan"].isChecked()
+        vp = self.w.viewport
+        vp.fit()
+        if self.o.overscan:
+            vp.xf.zoom_about(vp.width() / 2.0, vp.height() / 2.0, 0.6)
+            vp.view_changed.emit()
+            vp.update()
+
+    def set_cache(self) -> None:
+        """Cache Rendered Frames: every frame of the camera read into the
+        cache at the Cache Resolution (Overview only)."""
+        self._redisplay()
+        cam = self.w.active_camera()
+        if cam is None or not cam.footage or not self.o.cache:
+            return
+        proxy = self.w._proxy_for(cam)
+        frames = list(range(int(cam.first_frame), int(cam.last_frame) + 1))
+        self.w.plates.prefetch(cam, frames, proxy)
+        if self.o.cache_native:
+            self.w.viewport.one_to_one()
+
+    def depth_maps(self, folder=None, scale: int = 1) -> int:
+        from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
+
+        from rexjaw.core.render.depth import write_depth_maps
+
+        cam = self.w.active_camera()
+        if cam is None or not self.w.session.project.meshes:
+            QMessageBox.information(self.w, "Save out Depth Maps", "Needs a camera and 3D models.")
+            return 0
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self.w, "Save out Depth Maps")
+            if not folder:
+                return 0
+        first, last = int(cam.first_frame), int(cam.last_frame)
+        dlg = QProgressDialog("Rendering depth maps...", "Cancel", 0, last - first + 1, self.w)
+        dlg.setMinimumDuration(500)
+
+        def prog(i, n):
+            dlg.setValue(i)
+            return not dlg.wasCanceled()
+        files = write_depth_maps(self.w.session.project, cam, folder, first, last, scale, prog)
+        dlg.close()
+        self.w.statusBar().showMessage(f"{len(files)} depth map(s) written to {folder}", 6000)
+        return len(files)
 
     def _changed(self) -> None:
         self.w.viewport.update()
@@ -52,7 +146,7 @@ class OverviewWindow(ControlWindow):
 
     def _register(self) -> None:
         s = dict(script=True)
-        self._add("ov.anaglyph", "Anaglyph Stereoscopic Rendering", checkable=True)
+        self._toggle("ov.anaglyph", "Anaglyph Stereoscopic Rendering", "anaglyph", self._redisplay)
         self._toggle("ov.show_fov", "Show FOV", "show_fov")
         self._toggle("ov.show_fov_mask", "Show FOV Crop Mask", "show_fov_mask")
         names = self._add("ov.names", "Show Point Names", lambda: self._set(
@@ -71,14 +165,16 @@ class OverviewWindow(ControlWindow):
                      self._changed)
         self._toggle("ov.horizon", "Show Horizon Line", "horizon")
         self._toggle("ov.mblur", "Render Motion Blur", "mblur", self._changed)
-        self._add("ov.remove_rshutter", "Remove Rolling Shutter", checkable=True)
-        self._add("ov.overscan", "Overscan", checkable=True)
-        self._add("ov.foreground", "Render Foreground Mask", checkable=True)
-        self._add("ov.cache", "Cache Rendered Frames", checkable=True)
-        for k, text in (("full", "Full 1:1"), ("half", "Half 1:2"), ("quarter", "Quarter 1:4")):
-            self._add(f"ov.cache_res.{k}", text, checkable=True)
-        self._add("ov.cache_native", "Display Cache in Native Resolution", checkable=True)
-        self._add("ov.depth_maps", "Save out Depth Maps...", **s)
+        self._add("ov.remove_rshutter", "Remove Rolling Shutter",
+                  lambda: getattr(self.w, "rs_view", None) and self.w.rs_view.toggle("ov.remove_rshutter"),
+                  checkable=True)
+        self._add("ov.overscan", "Overscan", self.set_overscan, checkable=True)
+        self._toggle("ov.foreground", "Render Foreground Mask", "foreground")
+        self._toggle("ov.cache", "Cache Rendered Frames", "cache", self.set_cache)
+        self._choice("ov.cache_res.", "cache_res", (("full", "Full 1:1"), ("half", "Half 1:2"),
+                                                     ("quarter", "Quarter 1:4")), self.set_cache)
+        self._toggle("ov.cache_native", "Display Cache in Native Resolution", "cache_native", self.set_cache)
+        self._add("ov.depth_maps", "Save out Depth Maps...", self.depth_maps, **s)
 
     def _sync_checks(self) -> None:
         super()._sync_checks()

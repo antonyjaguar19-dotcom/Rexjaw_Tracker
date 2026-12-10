@@ -42,6 +42,10 @@ PREDICTIONS = ("none", "velocity", "acceleration")
 IMAGE_SOURCES = ("controls", "raw")
 TRACK_CHANNELS = ("auto", "luma", "red", "green", "blue")
 POLARITIES = ("auto", "bright", "dark")
+DIRECTIONS = ("forward", "backward", "both")
+BLURS = ("none", "low", "medium", "high")
+BLUR_SIGMA = {"none": 0.0, "low": 0.7, "medium": 1.5, "high": 3.0}
+KEY_EVERY = 10               # Create Keyframes While Tracking: a keyframe every this many frames
 
 
 def quality_channel(camera_id: str) -> str:
@@ -73,12 +77,28 @@ class TrackSettings:
     max_occlusion: int = 100       # frames a mask may hide the point before it stops
     fade_in: int = 0               # weight fade length at the start of a track
     fade_out: int = 0              # ... and at its end
+    direction: str = "forward"     # what Track (T) does for this point
+    rgb: tuple = (0.2126, 0.7152, 0.0722)   # channel weights of the luminance image
+    blur: str = "none"             # none | low | medium | high: blur before matching
+    deep: int = 0                  # extra refinement passes per frame
+    luma: bool = False             # compensate luminance changes (high-pass the image)
+    ref_rotate: bool = True        # the reference pattern may rotate ...
+    ref_scale: bool = True         # ... and scale (both off: translation only)
+    keys_while: bool = False       # a keyframe every KEY_EVERY tracked frames
+    stop_low: bool = True          # stop when quality drops below min_quality
+    spline_boxes: bool = False     # draw the tracking boxes with round corners
+
+    def effective_deform(self) -> str:
+        if self.deform == "affine":
+            return "affine"
+        return "similarity" if (self.ref_rotate or self.ref_scale) else "translation"
 
     def validated(self) -> "TrackSettings":
         s = copy.copy(self)
         for name, choices in (("mode", MODES), ("deform", DEFORMS), ("template", TEMPLATE_UPDATES),
                               ("predict", PREDICTIONS), ("image", IMAGE_SOURCES),
-                              ("channel", TRACK_CHANNELS), ("polarity", POLARITIES)):
+                              ("channel", TRACK_CHANNELS), ("polarity", POLARITIES),
+                              ("direction", DIRECTIONS), ("blur", BLURS)):
             if getattr(s, name) not in choices:
                 raise ValueError(f"{name} must be one of {choices}")
         s.pattern_w = float(max(5.0, s.pattern_w))
@@ -87,6 +107,8 @@ class TrackSettings:
         s.search_h = float(max(s.pattern_h + 2, s.search_h))
         s.max_occlusion = int(max(0, s.max_occlusion))
         s.fade_in, s.fade_out = int(max(0, s.fade_in)), int(max(0, s.fade_out))
+        s.deep = int(min(10, max(0, s.deep)))
+        s.rgb = tuple(float(max(0.0, x)) for x in (list(s.rgb) + [0.0, 0.0, 0.0])[:3])
         return s
 
     def to_dict(self) -> dict[str, Any]:

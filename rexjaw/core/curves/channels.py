@@ -17,6 +17,9 @@ families the graph editor shows for points and lenses:
   point's "keyframed curve" weighting is on. Editable.
 * ``raw:<channel>`` on a camera / object: the unfiltered solve the post
   filter starts from (solve/postfilter.py). Read-only.
+* ``global:<channel>`` on an object point group: its motion in world space
+  (its parent groups and pivot applied), the Curve Editor's Show Curves in
+  Global Space. Derived and read-only.
 * ``dyn:<param>`` on a lens: the value a dynamic distortion table
   (``Lens.dynamic[param]``) gives at each frame's focal and focus. Derived and
   read-only; "Bake" turns it into an editable ``dist:<param>`` curve.
@@ -50,8 +53,9 @@ DYNAMIC = "dyn:"
 WEIGHT = "weight:"
 WKEY = "wkey:"
 RAW = "raw:"
+GLOBAL = "global:"
 TRACK_LOCK = "track2d"
-READONLY_KINDS = ("error", "quality", "dynamic", "weight", "raw")
+READONLY_KINDS = ("error", "quality", "dynamic", "weight", "raw", "global")
 CAMERA_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz", "focal")
 GROUP_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz")
 LENS_CHANNELS = ("focal_mm", "focus_m")
@@ -85,6 +89,8 @@ def channel_kind(channel: str) -> str:
         return "weight"
     if channel.startswith(RAW):
         return "raw"
+    if channel.startswith(GLOBAL):
+        return "global"
     return "curve"
 
 
@@ -252,6 +258,8 @@ def channel_name(project: Project, channel: str) -> str:
         return f"{axis} ({c.name if c else cam})"
     if channel.startswith(RAW):
         return f"{channel[len(RAW):]} (raw solve)"
+    if channel.startswith(GLOBAL):
+        return f"{channel[len(GLOBAL):]} (global)"
     for prefix, word in ((ERROR, "error"), (QUALITY, "quality"), (WEIGHT, "weight"), (WKEY, "weight keys")):
         if channel.startswith(prefix):
             c = project.try_find(channel[len(prefix):])
@@ -294,6 +302,8 @@ def read(project: Project, ref: ChannelRef) -> ChannelData | None:
         return _dynamic_data(project, node, ref.channel[len(DYNAMIC):])
     if k == "weight":
         return _weight_data(project, node, ref.channel[len(WEIGHT):])
+    if k == "global":
+        return _global_data(project, node, ref.channel[len(GLOBAL):])
     if k == "error":
         c = getattr(node, "errors", {}).get(ref.channel[len(ERROR):])
     else:
@@ -301,6 +311,32 @@ def read(project: Project, ref: ChannelRef) -> ChannelData | None:
     if c is None:
         return None
     return ChannelData(c.frames, c.values, tangents=c.tangents, slopes=c.slopes, interp=c.interp)
+
+
+def _global_data(project: Project, group: Node, ch: str) -> ChannelData | None:
+    """World-space tx..rz of an object group at the frames of its curves."""
+    if not isinstance(group, PointGroup) or ch not in GROUP_CHANNELS:
+        return None
+    frames = sorted({int(f) for c in GROUP_CHANNELS for f in getattr(group.curves.get(c), "frames", [])})
+    if not frames:
+        return None
+    from rexjaw.core.solve import transforms as T
+
+    k = GROUP_CHANNELS.index(ch)
+    vals = []
+    for f in frames:
+        try:
+            M = T.group_to_world(project, group, float(f)) @ T.pivot_frame(group)
+        except ValueError:
+            return None
+        if k < 3:
+            vals.append(float(M[k, 3]))
+        else:
+            R = M[:3, :3] / np.linalg.norm(M[:3, :3], axis=0)
+            vals.append(float(T.matrix_to_euler(R, group.rotation_order)[k - 3]))
+    if k >= 3:
+        vals = list(np.degrees(np.unwrap(np.radians(vals))))
+    return ChannelData(np.asarray(frames), np.asarray(vals), interp="linear")
 
 
 def _weight_data(project: Project, point: Node, cam_id: str) -> ChannelData | None:

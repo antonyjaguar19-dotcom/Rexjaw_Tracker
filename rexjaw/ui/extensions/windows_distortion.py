@@ -2,18 +2,27 @@
 buttons, entry for entry as 3DEqualizer4 has them.
 
 Header: the window's name (the control sets), Edit, View, Options, Calc and
-Config. 3DE snaps a matrix of points onto a grid chart; RexJaw finds the
-chart's corners ("Snap": the chart detection of the Lens Calibration panel)
-and calibrates the lens from them ("Calc Distortion/Camera Geometry...").
-Editing single matrix points is not in RexJaw yet: those entries stay in
-place, greyed out. RexJaw's straight-line calibration and lens library stay
-at the bottom of the Edit and Calc menus, under a separator.
+Config. A matrix of points (rexjaw/core/lens/matrix.py) is placed over the
+chart: Reset Distortion Grid lays it out, its points are dragged (Manual),
+snapped onto the chart's corners (Snap, Auto) and added or deleted a row or
+column at a time; Calc Distortion/Camera Geometry calibrates the lens from
+the placed points of every frame with a matrix (with no matrix, from the
+corners the chart detection finds). In the view: click a matrix point to
+select it (Shift adds), drag it to place it. RexJaw's straight-line
+calibration and lens library stay at the bottom of the Edit and Calc
+menus, under a separator.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtWidgets import QMenu
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPen
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QMenu)
+
+from rexjaw.core.lens import matrix as MX
 
 from rexjaw.ui.control_window import ControlWindow
 from rexjaw.ui.extensions.track_window import MTOptions
@@ -28,6 +37,89 @@ class DistortionOptions(MTOptions):
     tracking_boxes: bool = False
     show_matrix: bool = True
     show_disabled: bool = False
+    snap_release: bool = False      # Options > Automatically Snap on Release
+    snap_added: bool = False        # Options > Automatically Snap Added Points
+
+
+def _values_dialog(parent, title: str, fields) -> dict | None:
+    d = QDialog(parent)
+    d.setWindowTitle(title)
+    f = QFormLayout(d)
+    boxes = {}
+    for key, text, val in fields:
+        b = QDoubleSpinBox()
+        b.setRange(-1e6, 1e6)
+        b.setDecimals(3)
+        b.setValue(val)
+        f.addRow(text, b)
+        boxes[key] = b
+    bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    bb.accepted.connect(d.accept)
+    bb.rejected.connect(d.reject)
+    f.addRow(bb)
+    if d.exec() != QDialog.Accepted:
+        return None
+    return {k: b.value() for k, b in boxes.items()}
+
+
+class MatrixTool:
+    """Viewport tool of the Distortion Grid window: click a matrix point to
+    select it (Shift adds), drag it to place it (Manual); with Automatically
+    Snap on Release it snaps where it is dropped."""
+
+    def __init__(self, win: "DistortionWindow"):
+        self.win = win
+        self.drag: tuple[int, tuple[float, float]] | None = None
+
+    def _hit(self, ix, iy):
+        m = self.win.matrix()
+        if m is None:
+            return None, None
+        xf = self.win.w.viewport.xf
+        r = 8.0 / max(abs(xf.sx), 1e-9)
+        return m, MX.nearest(m, (ix, iy), r)
+
+    def press(self, e, ix, iy) -> bool:
+        if e.button() != Qt.LeftButton:
+            return False
+        m, i = self._hit(ix, iy)
+        if i is None:
+            if not e.modifiers() & Qt.ShiftModifier:
+                self.win.selected = set()
+                self.win.w.viewport.update()
+            return m is not None
+        if e.modifiers() & Qt.ShiftModifier:
+            self.win.selected ^= {i}
+        elif i not in self.win.selected:
+            self.win.selected = {i}
+        self.drag = (i, (ix, iy))
+        return True
+
+    def move(self, e, ix, iy) -> bool:
+        if self.drag is None:
+            return False
+        self.drag = (self.drag[0], (ix, iy))
+        self.win.w.viewport.update()
+        return True
+
+    def release(self, e, ix, iy) -> bool:
+        if self.drag is None:
+            return False
+        i, xy = self.drag
+        self.drag = None
+        m = self.win.matrix()
+        if m is None:
+            return True
+        if np.hypot(*(np.asarray(xy) - np.asarray(m["pts"][i]))) < 0.25:
+            self.win.w.viewport.update()
+            return True
+        m = MX.move(m, i, xy)
+        if self.win.o.snap_release:
+            img = self.win._image()
+            if img is not None:
+                m, _n = MX.snap(m, img, [i], float(self.win._cam().snap_noise))
+        self.win._store(m, "Move matrix point")
+        return True
 
 
 class DistortionWindow(ControlWindow):
@@ -47,35 +139,404 @@ class DistortionWindow(ControlWindow):
     def _register(self) -> None:
         s = dict(script=True)
         pan = self.panel
-        self._add("dg.reset_grid", "Reset Distortion Grid")
+        self.tool = MatrixTool(self)
+        self.selected: set[int] = set()
+        self._add("dg.reset_grid", "Reset Distortion Grid", self.reset_grid)
         for k, text in SIDES:
-            self._add(f"dg.add.{k}", text)
-            self._add(f"dg.delete.{k}", text)
+            self._add(f"dg.add.{k}", text, lambda k=k: self.edit_sides(k, True))
+            self._add(f"dg.delete.{k}", text, lambda k=k: self.edit_sides(k, False))
         for k, text in (("released", "Released"), ("manual", "Manually Snapped"), ("auto", "Automatically Snapped")):
-            self._add(f"dg.status.{k}", text)
-        self._add("dg.enable", "Enable Matrix Points")
-        self._add("dg.disable", "Disable Matrix Points")
-        self._add("dg.enable_btn", "Enable Points")
-        self._add("dg.disable_btn", "Disable Points")
+            self._add(f"dg.status.{k}", text, lambda k=k: self.set_status(k))
+        self._add("dg.enable", "Enable Matrix Points", lambda: self.set_enabled(True))
+        self._add("dg.disable", "Disable Matrix Points", lambda: self.set_enabled(False))
+        self._add("dg.enable_btn", "Enable Points", lambda: self.set_enabled(True))
+        self._add("dg.disable_btn", "Disable Points", lambda: self.set_enabled(False))
         self._add("dg.reset_matrix", "Reset Matrix", self.reset_matrix if pan is not None else None)
-        for aid, text in (("dg.stmap_matrix", "Convert stMap Image File to Matrix..."),
-                          ("dg.regular_points", "Create Regular Points from Matrix"),
-                          ("dg.lookup", "Distortion 2D Lookup Table Tool..."),
-                          ("dg.animate", "Distortion Animation Tool..."), ("dg.conversion", "Distortion Conversion..."),
-                          ("dg.flatten_rot", "Flatten Lens Rotation..."), ("dg.image_warp", "Image Warp"),
-                          ("dg.squeeze", "Normalize Squeeze X/Y for Focus Driven Anamorphic"),
-                          ("dg.smart_reset", "Smart Reset Matrix..."), ("dg.transform", "Transform Matrix Points...")):
-            self._add(aid, text, **s)
+        for aid, text, slot in (("dg.stmap_matrix", "Convert stMap Image File to Matrix...", self.stmap_matrix),
+                                ("dg.regular_points", "Create Regular Points from Matrix", self.regular_points),
+                                ("dg.lookup", "Distortion 2D Lookup Table Tool...", self.lookup_table),
+                                ("dg.animate", "Distortion Animation Tool...", self.animate),
+                                ("dg.conversion", "Distortion Conversion...", self.conversion),
+                                ("dg.flatten_rot", "Flatten Lens Rotation...", self.flatten_rotation),
+                                ("dg.image_warp", "Image Warp", self.image_warp),
+                                ("dg.squeeze", "Normalize Squeeze X/Y for Focus Driven Anamorphic", self.squeeze),
+                                ("dg.smart_reset", "Smart Reset Matrix...", self.smart_reset),
+                                ("dg.transform", "Transform Matrix Points...", self.transform_points)):
+            self._add(aid, text, slot, **s)
         self._add("dg.overscan_box", "Calc Lens Distortion Overscan Bounding Box", self.overscan_box, **s)
         self._toggle("dg.show_fov", "Show FOV", "show_fov")
         self._toggle("dg.show_matrix", "Show Matrix", "show_matrix", self._apply)
-        self._add("dg.show_disabled", "Show Disabled Matrix Points", checkable=True)
-        self._add("dg.remove_rshutter", "Remove Rolling Shutter", checkable=True)
-        self._add("dg.snap_release", "Automatically Snap on Release", checkable=True)
-        self._add("dg.snap_added", "Automatically Snap Added Points", checkable=True)
+        self._toggle("dg.show_disabled", "Show Disabled Matrix Points", "show_disabled", self._apply)
+        self._add("dg.remove_rshutter", "Remove Rolling Shutter",
+                  lambda: getattr(self.w, "rs_view", None) and self.w.rs_view.toggle("dg.remove_rshutter"),
+                  checkable=True)
+        self._toggle("dg.snap_release", "Automatically Snap on Release", "snap_release")
+        self._toggle("dg.snap_added", "Automatically Snap Added Points", "snap_added")
         self._add("dg.calc", "Calc Distortion/Camera Geometry...", self.calc if pan is not None else None)
         self._add("dg.snap", "Snap", self.snap if pan is not None else None)
         self._toggle("dg.full_frame", "Full Frame", "full_frame", self.mt._full_frame_changed)
+        self.w.viewport.overlays.append(self.draw_matrix)
+
+    # --------------------------------------------------------------- matrix
+
+    def _cam(self):
+        return self.w.active_camera()
+
+    def _frame(self) -> int:
+        return int(self.w.playback.frame)
+
+    def matrix(self) -> dict | None:
+        cam = self._cam()
+        return None if cam is None else MX.matrix(self.w.session.project, cam.id, self._frame())
+
+    def _store(self, m: dict | None, label: str) -> None:
+        cam = self._cam()
+        if cam is None:
+            return
+        self.w.session.batch(label, [MX.set_cmd(self.w.session.project, cam.id, self._frame(), m, label)])
+        self.w.viewport.update()
+
+    def _sel(self, m: dict) -> list[int]:
+        return sorted(i for i in self.selected if i < len(m["pts"])) or list(range(len(m["pts"])))
+
+    def _image(self):
+        cam = self._cam()
+        if cam is None or not cam.footage:
+            return None
+        return self.w.plates.frame_blocking(cam, self._frame(), 1)
+
+    def reset_grid(self) -> None:
+        """Reset Distortion Grid: a regular matrix of the camera's Number of
+        Columns x Rows (Attribute Editor) over the image."""
+        cam = self._cam()
+        if cam is None:
+            self.message("No camera.")
+            return
+        w, h = cam.width or 1920, cam.height or 1080
+        self.selected = set()
+        self._store(MX.regular(int(cam.grid_columns), int(cam.grid_rows), w, h), "Reset distortion grid")
+        self.w.viewport.set_tool(self.tool)
+
+    def _need(self) -> dict | None:
+        m = self.matrix()
+        if m is None:
+            self.message("No matrix on this frame: Edit > Reset Distortion Grid first.")
+        return m
+
+    def edit_sides(self, side: str, add: bool) -> None:
+        m = self._need()
+        if m is None:
+            return
+        n0 = len(m["pts"])
+        m2 = MX.add_side(m, side) if add else MX.delete_side(m, side)
+        if add and self.o.snap_added:
+            img = self._image()
+            if img is not None:
+                new = [i for i in range(len(m2["pts"])) if m2["status"][i] == "released"]
+                m2, _n = MX.snap(m2, img, new, float(self._cam().snap_noise))
+        self.selected = set()
+        self._store(m2, ("Add" if add else "Delete") + f" matrix {side} points ({n0} -> {len(m2['pts'])})")
+
+    def set_status(self, status: str) -> None:
+        m = self._need()
+        if m is not None:
+            self._store(MX.set_status(m, self._sel(m), status), f"Set matrix points {status}")
+
+    def set_enabled(self, on: bool) -> None:
+        m = self._need()
+        if m is not None:
+            self._store(MX.set_enabled(m, self._sel(m), on), "Enable matrix points" if on else
+                        "Disable matrix points")
+
+    def transform_points(self) -> None:
+        m = self._need()
+        if m is None:
+            return
+        v = _values_dialog(self.w, "Transform Matrix Points", (("dx", "Offset X (px)", 0.0), ("dy", "Offset Y (px)", 0.0),
+                                                               ("s", "Scale", 1.0), ("r", "Rotation (deg)", 0.0)))
+        if v is not None:
+            self._store(MX.transform(m, sorted(self.selected), **v), "Transform matrix points")
+
+    def smart_reset(self) -> None:
+        """Smart Reset Matrix: on a found chart the matrix takes its corners;
+        otherwise the matrix is laid out through the lens's current distortion."""
+        cam = self._cam()
+        if cam is None:
+            return
+        pan = self.panel
+        det = pan.detections.get(self._frame()) if pan is not None else None
+        if det is None and pan is not None:
+            img = self._image()
+            if img is not None:
+                from rexjaw.core.lens.calib_grid import detect_grid
+
+                det = detect_grid(img, (int(cam.grid_columns), int(cam.grid_rows)), self._frame())
+        if det is not None:
+            self._store(MX.from_detection(det), "Smart reset matrix (chart)")
+            return
+        st = self._lens()
+        m = self.matrix() or MX.regular(int(cam.grid_columns), int(cam.grid_rows), cam.width or 1920,
+                                        cam.height or 1080)
+        if st is None:
+            self._store(m, "Smart reset matrix")
+            return
+        _c, _l, model, params, ctx = st
+        self._store(MX.distorted_regular(m, model, params, ctx), "Smart reset matrix (lens)")
+
+    def snap(self) -> int:
+        """Snap: matrix points onto the chart's corners (Auto); with no
+        matrix, the chart detection finds the corners (3DE: snap the matrix)."""
+        m = self.matrix()
+        if m is not None:
+            img = self._image()
+            if img is None:
+                self.message("Snap: no image on this frame.")
+                return 0
+            sel = sorted(self.selected) or None
+            m2, n = MX.snap(m, img, sel, float(self._cam().snap_noise))
+            self._store(m2, "Snap matrix points")
+            self.message(f"Snap: {n} matrix point(s) snapped")
+            return n
+        pan = self.panel
+        pan.add_current_frame()
+        n = pan.detect()
+        self.message(f"Snap: chart found on {n} of {len(pan.frames())} frame(s)")
+        return n
+
+    def _matrix_detections(self) -> list:
+        cam = self._cam()
+        if cam is None:
+            return []
+        out = []
+        for f, m in sorted(MX.all_matrices(self.w.session.project).get(cam.id, {}).get("frames", {}).items(),
+                           key=lambda kv: int(kv[0])):
+            d = MX.to_detection(m, int(f))
+            if d is not None:
+                out.append(d)
+        return out
+
+    def calc(self):
+        pan = self.panel
+        dets = self._matrix_detections()
+        if dets:
+            pan.detections = {d.frame: d for d in dets}
+        elif not pan.detections:
+            self.snap()
+        return pan.calibrate()
+
+    def regular_points(self) -> None:
+        m = self._need()
+        cam = self._cam()
+        ctl = getattr(self.w, "track", None)
+        if m is None or cam is None or ctl is None:
+            return
+        g = ctl.target_group()
+        if g is None:
+            self.message("No point group.")
+            return
+        cmds, made = MX.to_points_cmds(self.w.session.project, cam, g, m, self._frame())
+        if cmds:
+            self.w.session.batch("Create regular points from matrix", cmds)
+        self.message(f"{len(made)} point(s) created from the matrix")
+
+    def stmap_matrix(self, path: str | None = None) -> None:
+        cam = self._cam()
+        if cam is None:
+            return
+        if path is None:
+            path, _f = QFileDialog.getOpenFileName(self.w, "Convert stMap Image File to Matrix", "",
+                                                   "STMap (*.exr *.tif *.tiff);;All files (*)")
+            if not path:
+                return
+        from rexjaw.core.lens.stmap import read_stmap
+
+        st = read_stmap(path)
+        self._store(MX.from_stmap(st, int(cam.grid_columns), int(cam.grid_rows)), "Matrix from stMap")
+
+    def _lens(self):
+        from rexjaw.ui.extensions.lens_editor import lens_state
+
+        return lens_state(self.w)
+
+    def _lens_cmds(self, params: dict, label: str, model_name: str | None = None) -> None:
+        """Write lens parameters (after switching the model, when given)."""
+        from rexjaw.core.lens import editing
+
+        st = self._lens()
+        cam, lens = st[0], st[1]
+        if model_name and model_name != lens.model:
+            self.w.session.batch(label + " (model)", editing.set_model_commands(lens, model_name))
+            lens = self.w.session.project.find(lens.id)
+        self.w.session.batch(label, editing.apply_values_commands(lens, params, self._frame(), cam))
+
+    def lookup_table(self, path: str | None = None) -> None:
+        from rexjaw.core.lens import tools as LT
+
+        st = self._lens()
+        if st is None:
+            self.message("No lens.")
+            return
+        if path is None:
+            path, _f = QFileDialog.getSaveFileName(self.w, "Distortion 2D Lookup Table", "distortion_lut.csv",
+                                                   "CSV (*.csv)")
+            if not path:
+                return
+        _c, lens, model, params, ctx = st
+        LT.write_lookup_table(path, LT.lookup_table(model, params, ctx),
+                              f"{lens.name} {model.name} frame {self._frame()} {ctx.width_px}x{ctx.height_px}")
+        self.message(f"Lookup table written: {path}")
+
+    def animate(self) -> None:
+        """Distortion Animation Tool: key every distortion parameter (and the
+        focal length) at this frame, so the lens animates between keys."""
+        from rexjaw.core.lens import editing
+
+        st = self._lens()
+        if st is None:
+            self.message("No lens.")
+            return
+        cam, lens, model, params, _ctx = st
+        f = self._frame()
+        cmds = []
+        for p in model.params:
+            if editing.param_mode(lens, p.name) != "animated":
+                cmds += editing.set_mode_commands(lens, p.name, "animated", f, cam)
+        cmds += editing.apply_values_commands(lens, params, f, cam)
+        self.w.session.batch("Key distortion at frame", cmds)
+        self.message(f"Distortion keyed at frame {f}")
+
+    def conversion(self, dst: str | None = None) -> float | None:
+        from rexjaw.core.lens import MODELS, get_model
+
+        get_model("none")                    # registers the models
+        model_names = lambda: sorted(MODELS)  # noqa: E731
+        from rexjaw.core.lens import tools as LT
+
+        st = self._lens()
+        if st is None:
+            self.message("No lens.")
+            return None
+        _c, lens, model, params, ctx = st
+        if dst is None:
+            d = QDialog(self.w)
+            d.setWindowTitle("Distortion Conversion")
+            f = QFormLayout(d)
+            box = QComboBox()
+            for n in model_names():
+                if n not in ("none", model.name):
+                    box.addItem(n)
+            f.addRow("Convert to model", box)
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.accepted.connect(d.accept)
+            bb.rejected.connect(d.reject)
+            f.addRow(bb)
+            if d.exec() != QDialog.Accepted:
+                return None
+            dst = box.currentText()
+        new, rms = LT.convert(model, params, get_model(dst), ctx)
+        self._lens_cmds(new, f"Distortion conversion to {dst}", dst)
+        self.message(f"Converted to {dst}: {rms:.3f} px RMS difference")
+        return rms
+
+    def flatten_rotation(self) -> float | None:
+        from rexjaw.core.lens import tools as LT
+
+        st = self._lens()
+        if st is None:
+            return None
+        _c, _lens, model, params, ctx = st
+        try:
+            new, rms = LT.flatten_rotation(model, params, ctx)
+        except ValueError as exc:
+            self.message(f"Flatten Lens Rotation: {exc}")
+            return None
+        self._lens_cmds(new, "Flatten lens rotation")
+        self.message(f"Lens rotation flattened: {rms:.3f} px RMS difference")
+        return rms
+
+    def squeeze(self) -> None:
+        from rexjaw.core.lens import tools as LT
+
+        st = self._lens()
+        if st is None:
+            return
+        try:
+            new = LT.normalize_squeeze(st[3])
+        except ValueError as exc:
+            self.message(f"Normalize Squeeze: {exc}")
+            return
+        self._lens_cmds(new, "Normalize squeeze X/Y")
+
+    def image_warp(self, path: str | None = None) -> None:
+        """Image Warp: the current frame undistorted through the lens, saved."""
+        from rexjaw.core import image_io
+        from rexjaw.core.lens import tools as LT
+
+        st = self._lens()
+        img = self._image()
+        if st is None or img is None:
+            self.message("Image Warp: needs a lens and an image.")
+            return
+        if path is None:
+            path, _f = QFileDialog.getSaveFileName(self.w, "Image Warp (undistorted frame)",
+                                                   f"undistorted.{self._frame():04d}.exr", "Images (*.exr *.png *.tif)")
+            if not path:
+                return
+        _c, _l, model, params, ctx = st
+        out = LT.warp_image(np.asarray(img, np.float32), model, params, ctx)
+        writer = getattr(image_io, "write", None)
+        if writer is not None:
+            writer(path, out)
+        else:
+            import OpenImageIO as oiio
+
+            o = oiio.ImageOutput.create(path)
+            o.open(path, oiio.ImageSpec(out.shape[1], out.shape[0], out.shape[2], "half"))
+            o.write_image(out)
+            o.close()
+        self.message(f"Undistorted frame written: {path}")
+
+    # --------------------------------------------------------------- drawing
+
+    def draw_matrix(self, p, xf, frame) -> None:
+        if getattr(self.w, "environment", "") != ENV or not self.o.show_matrix:
+            return
+        cam = self._cam()
+        if cam is None:
+            return
+        m = MX.matrix(self.w.session.project, cam.id, int(frame))
+        if m is None:
+            return
+        drag = self.tool.drag
+        P = np.asarray(m["pts"], float)
+        if drag is not None:
+            P[drag[0]] = drag[1]
+        W = np.array([xf.image_to_widget(*q) for q in P])
+        G = W.reshape(m["rows"], m["cols"], 2)
+        en = np.asarray(m["enabled"], bool).reshape(m["rows"], m["cols"])
+        col = {"white": (235, 235, 235), "red": (255, 80, 80), "green": (80, 230, 110), "blue": (90, 150, 255),
+               "yellow": (250, 220, 70), "black": (20, 20, 20)}.get(cam.grid_color, (235, 235, 235))
+        p.save()
+        p.setPen(QPen(QColor(*col, 150), 1))
+        for j in range(m["rows"]):
+            for i in range(m["cols"]):
+                if not en[j, i] and not self.o.show_disabled:
+                    continue
+                if i + 1 < m["cols"] and (en[j, i + 1] or self.o.show_disabled):
+                    p.drawLine(QPointF(*G[j, i]), QPointF(*G[j, i + 1]))
+                if j + 1 < m["rows"] and (en[j + 1, i] or self.o.show_disabled):
+                    p.drawLine(QPointF(*G[j, i]), QPointF(*G[j + 1, i]))
+        stc = {"released": QColor(200, 200, 200), "manual": QColor(255, 200, 60), "auto": QColor(80, 230, 110)}
+        for k, (q, s_, e) in enumerate(zip(W, m["status"], m["enabled"])):
+            if not e and not self.o.show_disabled:
+                continue
+            c = QColor(stc.get(s_, QColor(200, 200, 200)))
+            if not e:
+                c.setAlpha(90)
+            p.setPen(QPen(c, 2 if k in self.selected else 1))
+            r = 4 if k in self.selected else 3
+            p.drawRect(QRectF(q[0] - r, q[1] - r, 2 * r, 2 * r))
+        p.restore()
 
     def overscan_box(self) -> None:
         from rexjaw.ui.extensions.lens_view import show_overscan_box
@@ -120,21 +581,10 @@ class DistortionWindow(ControlWindow):
 
     # ----------------------------------------------------------- functions
 
-    def snap(self) -> int:
-        """Find the chart's corners on this frame (3DE: snap the matrix)."""
-        pan = self.panel
-        pan.add_current_frame()
-        n = pan.detect()
-        self.message(f"Snap: chart found on {n} of {len(pan.frames())} frame(s)")
-        return n
-
-    def calc(self):
-        pan = self.panel
-        if not pan.detections:
-            self.snap()
-        return pan.calibrate()
-
     def reset_matrix(self) -> None:
+        cam = self._cam()
+        if cam is not None and self.matrix() is not None:
+            self._store(None, "Reset matrix")
         pan = self.panel
         pan.detections.clear()
         pan.grid_result = None

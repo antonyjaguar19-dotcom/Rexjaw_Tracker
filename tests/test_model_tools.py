@@ -71,7 +71,7 @@ def test_orientation_entries(tmp_path):
         w.browser.select([c.id])
         ow.select_linked()
         assert set(w.browser.selected_ids()) == set(c.point_ids)
-        assert not w.reg["or.lambertizer"].isEnabled()          # still to do
+        assert w.reg["or.lambertizer"].isEnabled()
     finally:
         w.session.undo_stack.set_clean()
         w.close()

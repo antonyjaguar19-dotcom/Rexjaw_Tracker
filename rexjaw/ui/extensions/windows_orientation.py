@@ -146,22 +146,22 @@ class OrientationWindow(ControlWindow):
         self._add("or.manip_reset", "Reset", lambda: self.manip_size(0.0))
         self._add("or.bake_scene", "Bake Scene", self.bake_scene, **s)
         self._add("or.to_surveyed", "Convert To Surveyed", self.convert_to_surveyed, **s)
-        self._add("or.copy_mocap", "Copy Mocap Animation Data...", **s)
+        self._add("or.copy_mocap", "Copy Mocap Animation Data...", self.copy_mocap, **s)
         self._add("or.distance", "Display Distance", self.display_distance, **s)
         self._add("or.dup_survey", "Duplicate Survey Points", self.duplicate_survey, **s)
-        self._add("or.mocap_motion", "Extract Overall Motion of Mocap PGroup", **s)
+        self._add("or.mocap_motion", "Extract Overall Motion of Mocap PGroup", self.mocap_motion, **s)
         self._add("or.transform_survey", "Transform Survey Points...", self.transform_survey, **s)
         # 3D Models
         self._add("or.cone", "Cone", lambda: self.reg["view3d.add_cone"].trigger())
-        self._add("or.skinning", "Advanced Skinning...")
-        self._add("or.blocking", "Blocking Objects...")
+        self._add("or.skinning", "Advanced Skinning...", self.skinning)
+        self._add("or.blocking", "Blocking Objects...", self.blocking)
         self._add("or.delete_models", "Delete...", self.delete_models)
         self._add("or.snap_to_point", "Snap To Point", self.snap_to_point)
         self._add("or.align_global", "Align To Global Space", self.align_global)
-        self._add("or.setup_uv", "Setup UV Coordinates...")
-        self._add("or.lambertizer", "Lambertizer...")
+        self._add("or.setup_uv", "Setup UV Coordinates...", self.setup_uv)
+        self._add("or.lambertizer", "Lambertizer...", self.lambertizer)
         self._add("or.refine", "Refine Polygons...", self.refine)
-        self._add("or.uv_map", "Generate UV Texture Map...")
+        self._add("or.uv_map", "Generate UV Texture Map...", self.uv_texture_map)
         for aid, text, slot in (("or.align_model_model", "Align 3D Model to 3D Model...", self.align_model_model),
                                 ("or.align_model_points", "Align Model to Points", self.align_model_points),
                                 ("or.attach_pair", "Attach 3D Model to Point Pair", self.attach_pair),
@@ -218,13 +218,13 @@ class OrientationWindow(ControlWindow):
         self._choice("or.pgpaths.", "pg_paths", groups)
         self._choice("or.points.", "points", groups)
         self._toggle("or.names", "Show Point Names", "names")
-        self._choice("or.mocap.", "mocap", [(k, t, False) for k, t in (("none", "None"),
-                                                                        ("selected", "Selected Points Only"),
-                                                                        ("all", "All"))])
+        self._choice("or.mocap.", "mocap", [("none", "None"), ("selected", "Selected Points Only"), ("all", "All")])
         self._choice("or.models.", "models", groups)
         self._choice("or.geo.", "geo", groups)
         self._toggle("or.constraints", "Show Constraints", "constraints")
-        self._add("or.remove_rshutter", "Remove Rolling Shutter", checkable=True)
+        self._add("or.remove_rshutter", "Remove Rolling Shutter",
+                  lambda: getattr(self.w, "rs_view", None) and self.w.rs_view.toggle("or.remove_rshutter"),
+                  checkable=True)
         # Options
         self._toggle("or.allow_geo", "Allow Selection of Geo Objects", "allow_geo", self._apply_selection)
         self._toggle("or.allow_constr", "Allow Selection of Constraints", "allow_constraints", self._apply_selection)
@@ -496,6 +496,220 @@ class OrientationWindow(ControlWindow):
             return False
         return self._batch("Move 3D model pivot to point",
                            MT.pivot_to_point_cmds(self.project, m, pts[0], self._frame()))
+
+    # ------------------------------------------------- mocap
+
+    def _mocap_group(self):
+        pts = self._selected_points()
+        g = self.project.group_of(pts[0].id) if pts else None
+        if g is None:
+            g = next((q for q in self.project.groups if q.kind == "mocap"), None)
+        return g if g is not None and g.kind == "mocap" else None
+
+    def mocap_motion(self) -> bool:
+        from rexjaw.core.geometry import mocap as MC
+
+        g = self._mocap_group()
+        if g is None:
+            self.message("Extract Overall Motion: no mocap point group.")
+            return False
+        cmds, info = MC.overall_motion_cmds(self.project, g, int(self.w.playback.frame))
+        if not cmds:
+            self.message(f"Extract Overall Motion: {info}.")
+            return False
+        self.message(f"Extracted the {info}")
+        return self._batch("Extract overall motion of mocap group", cmds)
+
+    def copy_mocap(self, keep_offset: bool | None = None) -> bool:
+        """Copy Mocap Animation Data: the first selected point's motion onto
+        the other selected points."""
+        from rexjaw.core.geometry import mocap as MC
+
+        pts = self._selected_points()
+        if len(pts) < 2 or not MC.animated(pts[0]):
+            self.message("Copy Mocap Animation Data: select an animated mocap point, then the points to copy to.")
+            return False
+        if keep_offset is None:
+            v = self._ask("Copy Mocap Animation Data", (("off", "Keep each point's own position", "bool", True,
+                                                         None),))
+            if v is None:
+                return False
+            keep_offset = bool(v["off"])
+        return self._batch("Copy mocap animation data", MC.copy_cmds(pts[0], pts[1:], keep_offset))
+
+    # ------------------------------------------------- skinning / blocking
+
+    def _point_positions(self, what: str):
+        pts = self._selected_points()
+        if len(pts) < 3:
+            self.message(f"{what}: select 3 or more calculated points.")
+            return None
+        f = self.w.playback.frame
+        return np.array([xform.point_world(self.project, q, f) for q in pts])
+
+    def _add_mesh(self, data, name: str, M=None) -> bool:
+        from rexjaw.core.commands import AddNode
+        from rexjaw.core.geometry.loader import geometry_of
+        from rexjaw.core.scene import Mesh
+
+        m = Mesh(name=self.project.unique_name("mesh", name), source="inline:", geometry=geometry_of(data))
+        if M is not None:
+            m.translate = tuple(float(v) for v in M[:3, 3])
+            m.rotate = tuple(float(v) for v in T.matrix_to_euler(M[:3, :3], "ZXY"))
+        ok = self._batch(f"Add {name}", [AddNode(m)])
+        if ok and self.ctx is not None:
+            self.ctx.select_meshes([m.id])
+        return ok
+
+    def skinning(self, mode: str | None = None, max_edge: float | None = None) -> bool:
+        from rexjaw.core.geometry import uvtools as UV
+
+        P = self._point_positions("Advanced Skinning")
+        if P is None:
+            return False
+        if mode is None:
+            v = self._ask("Advanced Skinning", (("mode", "Surface", "choice", "plane",
+                                                 [("plane", "Over the points' plane"), ("hull", "Closed hull")]),
+                                                ("edge", "Max Edge Length (0: any)", "float", 0.0, (0.0, 1e6))))
+            if v is None:
+                return False
+            mode = v["mode"]
+            max_edge = v["edge"]
+        return self._try("Advanced Skinning",
+                         lambda: self._add_mesh(UV.skin(P, mode, float(max_edge or 0.0)), "Skin"))
+
+    def blocking(self, kind: str | None = None) -> bool:
+        from rexjaw.core.geometry import uvtools as UV
+
+        P = self._point_positions("Blocking Objects")
+        if P is None:
+            return False
+        if kind is None:
+            v = self._ask("Blocking Objects", (("kind", "Object", "choice", "box",
+                                                [(k, k.title()) for k in UV.BLOCKS]),))
+            if v is None:
+                return False
+            kind = v["kind"]
+
+        def run():
+            md, M = UV.block(P, kind)
+            return self._add_mesh(md, f"Block {kind}", M)
+        return self._try("Blocking Objects", run)
+
+    # ------------------------------------------------- UV / textures
+
+    def _camera_view(self):
+        cam = self.w.active_camera()
+        return None if cam is None or self.ctx is None else self.ctx.camera_view(cam, self.w.playback.frame)
+
+    def setup_uv(self, method: str | None = None) -> bool:
+        from rexjaw.core.geometry import uvtools as UV
+
+        m = self._one_model("Setup UV Coordinates")
+        if m is None:
+            return False
+        if method is None:
+            v = self._ask("Setup UV Coordinates", (("m", "Projection", "choice", "camera",
+                                                    [(k, k.replace("_", " ").title()) for k in UV.UV_METHODS]),))
+            if v is None:
+                return False
+            method = v["m"]
+        W = xform.mesh_to_world(self.project, m, self.w.playback.frame)
+        view = self._camera_view()
+
+        def cam_uv(V):
+            if view is None:
+                raise ValueError("camera projection needs a camera")
+            px, _front = view.project(xform.apply(W, V))
+            return np.stack([px[:, 0] / view.width, 1.0 - px[:, 1] / view.height], 1)
+
+        def run():
+            return self._batch("Setup UV coordinates", MT.geometry_edit_cmds(
+                self.project, m, lambda d: UV.setup_uv(d, method, cam_uv), "Setup UV coordinates"))
+        return self._try("Setup UV Coordinates", run)
+
+    def uv_texture_map(self, path: str | None = None, size: int | None = None) -> bool:
+        """Generate UV Texture Map: the current frame painted into the model's UVs."""
+        from rexjaw.core import image_io
+        from rexjaw.core.geometry import uvtools as UV
+        from rexjaw.core.geometry.loader import mesh_data
+
+        m = self._one_model("Generate UV Texture Map")
+        view = self._camera_view()
+        cam = self.w.active_camera()
+        if m is None or view is None or cam is None or not cam.footage:
+            if m is not None:
+                self.message("Generate UV Texture Map: needs a camera with footage.")
+            return False
+        if size is None or path is None:
+            v = self._ask("Generate UV Texture Map", (("size", "Texture Size (px)", "int", 1024, (64, 8192)),))
+            if v is None:
+                return False
+            size = int(v["size"])
+            path, _f = QFileDialog.getSaveFileName(self.w, "Generate UV Texture Map", f"{m.name}_uv.exr",
+                                                   "Images (*.exr *.png *.tif)")
+            if not path:
+                return False
+        img = self.w.plates.frame_blocking(cam, int(self.w.playback.frame), 1)
+        if img is None:
+            self.message("Generate UV Texture Map: no image on this frame.")
+            return False
+        md = mesh_data(self.project, m)
+        Wm = xform.mesh_to_world(self.project, m, self.w.playback.frame)
+        WV = xform.apply(Wm, md.vertices)
+
+        def run():
+            tex, cov = UV.texture_map(md, WV, lambda X: view.project(X)[0], img, int(size))
+            rgba = np.concatenate([tex[..., :3] if tex.shape[2] >= 3 else np.repeat(tex[..., :1], 3, 2),
+                                   cov[..., None].astype(np.float32)], 2)
+            image_io.write(path, rgba)
+            self._batch("Generate UV texture map", [SetAttr(m.id, "uv_map", str(path)),
+                                                    SetAttr(m.id, "texture_mapping", "uv")])
+            self.message(f"UV texture map written: {path}")
+            return True
+        return self._try("Generate UV Texture Map", run)
+
+    def lambertizer(self, strength: float | None = None) -> bool:
+        """Lambertizer: the shading of light from the camera divided out of
+        the model's UV texture map (written next to it, then used)."""
+        from pathlib import Path
+
+        from rexjaw.core import image_io
+        from rexjaw.core.geometry import uvtools as UV
+        from rexjaw.core.geometry.loader import mesh_data
+
+        m = self._one_model("Lambertizer")
+        view = self._camera_view()
+        if m is None:
+            return False
+        if not m.uv_map or not Path(m.uv_map).is_file() or view is None:
+            self.message("Lambertizer: generate the model's UV texture map first.")
+            return False
+        if strength is None:
+            v = self._ask("Lambertizer", (("s", "Strength", "float", 1.0, (0.0, 1.0)),))
+            if v is None:
+                return False
+            strength = v["s"]
+        tex = np.asarray(image_io.read(m.uv_map), np.float32)
+        md = mesh_data(self.project, m)
+        WV = xform.apply(xform.mesh_to_world(self.project, m, self.w.playback.frame), md.vertices)
+
+        def run():
+            term = UV.lambert_term(md, WV, view.center, tex.shape[0])
+            if term.shape != tex.shape[:2]:
+                import cv2
+
+                term = cv2.resize(term, (tex.shape[1], tex.shape[0]))
+            out = tex.copy()
+            out[..., :3] = UV.lambertize(tex[..., :3], term, strength=float(strength))
+            p = Path(m.uv_map)
+            dst = p.with_name(p.stem + "_lambert" + p.suffix)
+            image_io.write(str(dst), out if out.shape[2] == 4 else
+                           np.concatenate([out, np.ones(out.shape[:2] + (1,), np.float32)], 2))
+            self._batch("Lambertizer", [SetAttr(m.id, "uv_map", str(dst))])
+            self.message(f"Lambertized texture written: {dst}")
+            return True
+        return self._try("Lambertizer", run)
 
     def merge_models(self) -> bool:
         ms = self._selected_meshes()

@@ -34,6 +34,7 @@ class Step:
     y: float
     quality: float
     status: str       # tracked | occluded | keyed
+    newkey: bool = False   # made a keyframe while tracking (Create Keyframes While Tracking)
 
 
 @dataclass
@@ -74,6 +75,7 @@ class PointTracker:
     stopped: str = ""             # why the tracker stopped ("" while running)
     template_updates: int = 0
     neighbor_step: object = None  # (2,) motion of the neighbouring points onto this frame, or None
+    recipe_at: object = None      # fn(frame) -> ImageRecipe when the image controls are animated
 
     def __post_init__(self) -> None:
         s = self.settings
@@ -142,6 +144,8 @@ class PointTracker:
         """Track onto the next frame. Returns the step, or None when stopped."""
         if self.stopped:
             return None
+        if self.recipe_at is not None:
+            self.recipe = self.recipe_at(frame)
         s = self.settings
         pred = self._predict()
         key = self.anchors.get(frame)
@@ -180,7 +184,7 @@ class PointTracker:
             c, q = self._match_corner(crop, pred)
         else:
             c, q = self._match_pattern(crop, pred)
-        if c is None or q < s.min_quality:
+        if c is None or (q < s.min_quality and getattr(s, "stop_low", True)):
             self.stopped = f"quality {max(q, 0):.2f} below {s.min_quality:.2f}"
             return None
         if not self._inside(c):
@@ -201,6 +205,12 @@ class PointTracker:
         if s.template == "every" or (s.template == "drift" and q < s.refresh_quality):
             self._take_template(self._crop(view, c))
         st = Step(frame, c[0] + 0.5, c[1] + 0.5, float(q), TRACKED)
+        if getattr(s, "keys_while", False):        # Create Keyframes While Tracking
+            from rexjaw.core.track.data import KEY_EVERY
+
+            self.since_key = getattr(self, "since_key", 0) + 1
+            if self.since_key >= KEY_EVERY:
+                st.newkey, self.since_key = True, 0
         self.steps.append(st)
         return st
 
@@ -231,9 +241,17 @@ class PointTracker:
 
     def _match_pattern(self, crop: Crop, pred: np.ndarray):
         c0, v = self._coarse(crop, pred)
-        c, A, q = self._refine(crop, c0, self.settings.deform)
+        model = self.settings.effective_deform() if hasattr(self.settings, "effective_deform") \
+            else self.settings.deform
+        c, A, q = self._refine(crop, c0, model)
         if c is None:
             return None, max(0.0, v) * 0.5
+        for _ in range(int(getattr(self.settings, "deep", 0))):     # Deep Tracking: refine again
+            self.A = A
+            c2, A2, q2 = self._refine(crop, c, model)
+            if c2 is None or q2 < q:
+                break
+            c, A, q = c2, A2, q2
         self.A = A
         return c, q
 

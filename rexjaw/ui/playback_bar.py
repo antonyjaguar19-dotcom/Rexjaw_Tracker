@@ -68,6 +68,25 @@ class FrameBox(QSpinBox):
         super().resizeEvent(e)
         self.lineEdit().setGeometry(self.rect())    # a style sheet must not squeeze the digits
 
+    offset = 0      # shown number - frame: the camera's First Frame is Frame (Attribute Editor)
+
+    def textFromValue(self, v: int) -> str:
+        return str(int(v) + self.offset)
+
+    def valueFromText(self, text: str) -> int:
+        try:
+            return int(text.strip()) - self.offset
+        except ValueError:
+            return self.value()
+
+    def validate(self, text, pos):
+        from PySide6.QtGui import QValidator
+
+        t = text.strip()
+        ok = t in ("", "-") or t.lstrip("-").isdigit()
+        return (QValidator.Acceptable if ok and t not in ("", "-") else
+                QValidator.Intermediate if ok else QValidator.Invalid, text, pos)
+
 
 class RangeDialog(QDialog):
     """Playback > Adjust Playback Range."""

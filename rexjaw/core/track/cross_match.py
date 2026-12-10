@@ -20,7 +20,7 @@ def match_into(project: Project, point_id: str, cam: Camera, src: FrameView, src
     """The point's pattern at src_xy in `src`, found in `dst` near guess_xy.
     None when it is not found well enough (the point's own min quality)."""
     s = settings_for(project, point_id).validated()
-    recipe = ImageRecipe.for_camera(cam, s.image, s.channel)
+    recipe = ImageRecipe.for_settings(cam, s)
     t = PointTracker(point_id, s, recipe, dst.w, dst.h)
     t.start(0, src, float(src_xy[0]), float(src_xy[1]))
     t.neighbor_step = np.asarray(guess_xy, float) - np.asarray(src_xy, float)

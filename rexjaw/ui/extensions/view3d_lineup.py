@@ -109,6 +109,7 @@ class PlateOverlay:
         self.gl_failed = False
         self.mesh_filter = None        # fn(mesh) -> bool: which models are drawn (None: all)
         self.horizon_hook = None       # fn() -> bool: draw the horizon outside the Lineup environment
+        self.foreground_hook = None    # fn() -> bool: Render Foreground Mask (models white over black)
         self.cameras_hook = None       # fn() -> bool: the Lineup window's Show Cameras
         self.mblur_hook = None         # fn() -> bool: Render Motion Blur of the plate window shown
         self.rs_hook = None            # fn() -> bool: Show Rolling Shutter/Time Shift of the window shown
@@ -175,6 +176,9 @@ class PlateOverlay:
         if cam is None or not xform.has_motion(cam):
             return
         view = ctx.camera_view(cam, frame)
+        if self.foreground_hook is not None and self.foreground_hook():
+            self._draw_foreground(p, xf, view, frame)
+            return
         lineup_env = getattr(self.w, "environment", "") == "Lineup"
         mode = s.overlay_mode
         show = mode != "off" and bool(self.meshes())
@@ -204,7 +208,9 @@ class PlateOverlay:
         # grid and frame lines on top of the geometry, as in 3DE's lineup view
         if (s.plate_grid or s.plate_axes) and lineup_env:
             self._draw_grid(p, xf, view)
-        if ((s.horizon or s.sky_markers) and lineup_env) or (self.horizon_hook is not None and self.horizon_hook()):
+        pj = self.ctx.project
+        if (((s.horizon or s.sky_markers) and lineup_env) or (self.horizon_hook is not None and self.horizon_hook())
+                or getattr(pj, "horizon_lines", False) or getattr(pj, "horizon_crosses", False)):
             self._draw_horizon(p, xf, view)
         if s.ref_lines and lineup_env:
             self._draw_ref_lines(p, xf, view)
@@ -266,6 +272,33 @@ class PlateOverlay:
         keep = self.mesh_filter
         return [m for m in self.ctx.project.meshes if keep is None or keep(m)]
 
+    def _draw_foreground(self, p, xf, view, frame) -> None:
+        """Render Foreground Mask: black, the models' polygons filled white."""
+        from PySide6.QtGui import QPolygonF
+
+        from rexjaw.core.geometry.loader import try_mesh_data
+
+        p.save()
+        p.fillRect(QRectF(0, 0, xf.ww, xf.wh), QColor(0, 0, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255))
+        p.setRenderHint(p.RenderHint.Antialiasing, True)
+        for m in self.meshes():
+            if m.display == "hidden":
+                continue
+            md = try_mesh_data(self.ctx.project, m, frame)
+            if md is None or not len(md.tris):
+                continue
+            V = xform.apply(xform.mesh_to_world(self.ctx.project, m, frame), md.vertices)
+            px, front = view.project(V)
+            wx, wy = xf.image_to_widget(px[:, 0], px[:, 1])
+            W = np.stack([np.asarray(wx, float), np.asarray(wy, float)], 1)
+            for t in np.asarray(md.tris, int):
+                if not front[t].all() or not np.all(np.isfinite(W[t])):
+                    continue
+                p.drawPolygon(QPolygonF([QPointF(*W[i]) for i in t]))
+        p.restore()
+
     def _draw_wire(self, p, xf, view, alpha=1.0) -> None:
         s = self.ctx.settings
         layers = []
@@ -319,7 +352,9 @@ class PlateOverlay:
 
     def blur_views(self, cam, frame) -> list:
         """Camera views at the sub-frame times the shutter is open."""
-        offs = np.linspace(-0.5, 0.5, self.MBLUR_SAMPLES) * self.MBLUR_SHUTTER
+        n = int(getattr(self.ctx.project, "mblur_samples", self.MBLUR_SAMPLES))     # project setting
+        shutter = float(getattr(cam, "shutter_angle", self.MBLUR_SHUTTER * 360.0)) / 360.0  # camera setting
+        offs = np.linspace(-0.5, 0.5, max(2, n)) * shutter
         views = [self.ctx.camera_view(cam, float(frame) + float(o)) for o in offs]
         return [v for v in views if v is not None]
 
@@ -440,7 +475,16 @@ class PlateOverlay:
             for k, el in enumerate(HORIZON_BANDS_DEG):
                 ring(-el, QColor(150, 150, 150, max(60, 170 - 25 * k)), 1.0)
             ring(0.0, QColor(70, 215, 70), 2.0)
-        if s.sky_markers:
+        if getattr(self.ctx.project, "horizon_lines", False):
+            # Show Vertical Horizon Lines (project): meridians every 15 degrees
+            el = np.linspace(-89.0, 89.0, 357)
+            for az0 in range(0, 360, 15):
+                w = to_widget(directions(np.full_like(el, float(az0)), el))
+                seg = np.stack([w[:-1], w[1:]], 1)
+                ok = np.all(np.isfinite(seg), (1, 2)) & (np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) < 0.25 * diag)
+                p.setPen(QPen(QColor(120, 190, 120, 110), 1.0))
+                p.drawLines(_qlines(seg[ok]))
+        if s.sky_markers or getattr(self.ctx.project, "horizon_crosses", False):
             px_per_deg = float(view.fx) * float(xf.zoom) * np.pi / 180.0
             sky, ground = sky_markers(sky_step(px_per_deg))
             ws = to_widget(sky)

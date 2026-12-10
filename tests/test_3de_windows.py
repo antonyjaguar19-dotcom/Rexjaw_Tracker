@@ -331,7 +331,7 @@ def test_autotracking_window(win):
     assert c["bottom-center"] == ["Auto..."]
     aw = win.autotracking_window
     greyed_say_so(aw, win.reg)
-    assert "at.auto" in aw.pending                       # RexJaw has no automatic tracking yet
+    assert not aw.pending                                 # every entry works
     assert win.manual_tracking.active is aw and win.reg["mt.controls.autotracking"].isEnabled()
     win.reg["at.p3d.distorted"].trigger()
     assert aw.o.points3d == "distorted" and win.manual_tracking.opts is aw.o
@@ -382,7 +382,7 @@ def test_attribute_editor_tab_as_3de(win, kind):
     rows = ae_rows(ed)
     assert list(rows)[:len(AE_SECTIONS[kind])] == AE_SECTIONS[kind]
     greyed = [r for sec in AE_SECTIONS[kind] for r in rows[sec] if not r[1]]
-    assert greyed and all(t for _l, _e, t in greyed)                     # each says why it is greyed
+    assert not greyed                                                    # every 3DE row works
 
 
 def test_attribute_editor_rows_edit_rexjaw_values(win):
@@ -390,20 +390,20 @@ def test_attribute_editor_rows_edit_rexjaw_values(win):
     ed.show_kind("camera")
     rows = ae_rows(ed)
     cam = [lab for lab, on, _t in rows["Camera"] if on]
-    assert cam[:2] == ["Identifier", "Camera Type"]
+    assert cam[:3] == ["Camera Enabled", "Identifier", "Camera Type"]
     foot = {lab: on for lab, on, _t in rows["Live Action Footage"]}
-    assert foot["Browse..."] and foot["Start"] and foot["End"] and not foot["Pattern"]
+    assert foot["Browse..."] and foot["Start"] and foot["End"] and foot["Pattern"]
     assert ("Timeshift", True) in [(lab, on) for lab, on, _t in rows["Synchronization"]]
-    head = ed.section_heads["Distortion Grid"]
-    assert not head.isChecked()                                          # nothing of RexJaw in it: folded
     fps = ed.fields["fps"].signals[0]
     assert fps.suffix() == " fps"                                        # 3DE writes the unit in the value
     fps.setValue(30.0)
     fps.editingFinished.emit()
     assert win.session.project.find(win.cam.id).fps == pytest.approx(30.0)
     ed.show_kind("lens")
-    tips = {lab: t for lab, _on, t in ae_rows(ed)["Focal Length"]}
-    assert "Camera tab" in tips["Filmback Width"]
+    fb = ed.fields["~fb_w"].signals[0]
+    fb.setValue(24.0)
+    fb.editingFinished.emit()
+    assert win.session.project.find(win.cam.id).filmback[0] == pytest.approx(24.0)
 
 
 # ------------------------------------------------------------------ Preferences

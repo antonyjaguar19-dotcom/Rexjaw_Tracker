@@ -113,16 +113,19 @@ _MESH_VS = """
 #version 330 core
 layout(location = 0) in vec3 pos;
 layout(location = 1) in vec4 tuv;   // projected plate (u*d, v*d, d) + valid flag
+layout(location = 2) in vec4 vcol;  // per vertex colour (a = 1) or none (a = 0)
 uniform mat4 mvp;
 uniform mat4 mv;
 out vec3 vpos;
 out vec4 vuv;
-void main() { vuv = tuv; vpos = (mv * vec4(pos, 1.0)).xyz; gl_Position = mvp * vec4(pos, 1.0); }
+out vec4 vc;
+void main() { vuv = tuv; vc = vcol; vpos = (mv * vec4(pos, 1.0)).xyz; gl_Position = mvp * vec4(pos, 1.0); }
 """
 _MESH_FS = """
 #version 330 core
 in vec3 vpos;
 in vec4 vuv;
+in vec4 vc;
 uniform vec4 base;
 uniform int textured;     // 0 shaded, 1 projected plate, 2 |plate - projected| difference
 uniform sampler2D plate;
@@ -135,7 +138,7 @@ out vec4 color;
 void main() {
     vec3 n = normalize(cross(dFdx(vpos), dFdy(vpos)));
     float l = 0.35 + 0.65 * abs(dot(n, normalize(-vpos)));
-    vec4 c = vec4(base.rgb * l, base.a);
+    vec4 c = vec4((vc.a > 0.5 ? vc.rgb : base.rgb) * l, base.a);
     vec2 tc = vuv.xy / max(vuv.z, 1e-12);
     if (textured >= 1 && vuv.w > 0.999 && all(greaterThanEqual(tc, vec2(0.0)))
         && all(lessThanEqual(tc, vec2(1.0)))) {
@@ -432,6 +435,8 @@ class Renderer:
         if n == 0:
             return
         self._bind_static(buf, (0.0, 0.0, 0.0, 0.0))        # location 1 = plate uv: none
+        GL.glDisableVertexAttribArray(2)
+        GL.glVertexAttrib4f(2, 0.0, 0.0, 0.0, 0.0)          # no vertex colours
         p = self.mesh
         GL.glUseProgram(p)
         GL.glUniformMatrix4fv(self.u(p, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
@@ -488,7 +493,7 @@ class Renderer:
 
     def triangles(self, mvp, mv, verts: np.ndarray, tris: np.ndarray, rgba, tuv: np.ndarray | None = None,
                   mode: int = 0, depth: bool = True, write_depth: bool = True, blend: bool = False,
-                  extra: dict | None = None) -> None:
+                  extra: dict | None = None, vcol: np.ndarray | None = None) -> None:
         """Shaded triangles; tuv (N, 4) per-vertex plate uv, valid, projector depth; mode 1 projected
         plate, 2 difference against the current plate (extra: viewport_px, plate_rect, gain)."""
         if len(tris) == 0:
@@ -500,7 +505,13 @@ class Renderer:
             q = np.asarray(tuv, np.float64)
             d = q[:, 3] if q.shape[1] > 3 else np.ones(len(q))
             t = np.stack([q[:, 0] * d, q[:, 1] * d, d, q[:, 2]], 1).astype(np.float32)[tris.reshape(-1)]
-        self._upload(np.c_[v, t], [(0, 3), (1, 4)])
+        if vcol is not None and len(vcol) == len(verts):
+            c = np.asarray(vcol, np.float32)[:, :3][tris.reshape(-1)]
+            self._upload(np.c_[v, t, c, np.ones((len(c), 1), np.float32)], [(0, 3), (1, 4), (2, 4)])
+        else:
+            self._upload(np.c_[v, t], [(0, 3), (1, 4)])
+            GL.glDisableVertexAttribArray(2)
+            GL.glVertexAttrib4f(2, 0.0, 0.0, 0.0, 0.0)
         p = self.mesh
         GL.glUseProgram(p)
         GL.glUniformMatrix4fv(self.u(p, "mvp"), 1, GL.GL_FALSE, _mat(mvp))

@@ -92,17 +92,113 @@ def _pick_rgba(names: list[str], prefix: str) -> list[int | None]:
     return rgb + [a]
 
 
+def split_options(layer: str) -> tuple[str, dict]:
+    """A layer id with the camera's import options after "|" (see footage_layer):
+    "1:left|dw|eye=right|bw=0,1|g=2.2|s=0.1" -> ("1:left", {...})."""
+    base, *opts = (layer or "").split("|")
+    out: dict = {}
+    for o in opts:
+        k, _, v = o.partition("=")
+        out[k] = v if _ else True
+    return base, out
+
+
+def footage_layer(cam, info: "ImageInfo | None" = None) -> str:
+    """The layer id a camera's frames are read with: its layer plus its
+    footage options (Image Type, OpenEXR / SXR Import, 8 Bit conversion)."""
+    layer = getattr(cam, "layer", "") or ""
+    opts = []
+    if getattr(cam, "exr_import", "display_window") == "data_window" and (
+            info is None or info.data_window != info.display_window):
+        opts.append("dw")
+    eye = getattr(cam, "sxr_import", "left")
+    if eye == "right" and not layer:
+        opts.append("eye=right")
+    bw = tuple(getattr(cam, "bw_points", (0.0, 1.0)) or (0.0, 1.0))
+    g, s = float(getattr(cam, "gamma_8bit", 1.0)), float(getattr(cam, "softclip", 0.0))
+    if bw != (0.0, 1.0):
+        opts.append(f"bw={float(bw[0]):g},{float(bw[1]):g}")
+    if g != 1.0:
+        opts.append(f"g={g:g}")
+    if s > 0.0:
+        opts.append(f"s={s:g}")
+    it = getattr(cam, "image_type", "auto")
+    if it not in ("auto", ""):
+        opts.append(f"type={it}")
+    return "|".join([layer] + opts) if opts else layer
+
+
+def levels(img: np.ndarray, opts: dict) -> np.ndarray:
+    """8 Bit conversion of a float frame: black / white points, softclip of the
+    highlights, gamma (alpha untouched)."""
+    if not any(k in opts for k in ("bw", "g", "s")):
+        return img
+    out = np.asarray(img, np.float32).copy()
+    rgb = out[..., :3]
+    if "bw" in opts:
+        b, w = (float(x) for x in str(opts["bw"]).split(","))
+        rgb = (rgb - b) / max(1e-6, w - b)
+    s = float(opts.get("s", 0.0))
+    if s > 0.0:                       # highlights above 1 - s roll off towards 1 instead of clipping
+        k = 1.0 - s
+        hi = rgb > k
+        rgb = np.where(hi, k + s * (1.0 - np.exp(-(rgb - k) / max(s, 1e-6))), rgb)
+    g = float(opts.get("g", 1.0))
+    if g != 1.0:
+        rgb = np.power(np.maximum(rgb, 0.0), 1.0 / max(0.05, g))
+    out[..., :3] = rgb
+    return out.astype(img.dtype)
+
+
 def read(path: str, layer: str = "", proxy: int = 1) -> np.ndarray:
     """Read one frame as float16 RGBA (h, w, 4), display window, top row first.
 
-    proxy > 1 shrinks the image by that integer factor with a box filter.
+    proxy > 1 shrinks the image by that integer factor with a box filter. A
+    layer id may carry the camera's import options (``footage_layer``).
     """
+    layer, opts = split_options(layer)
+    if opts:
+        if "eye" in opts and not layer:
+            layer = _eye_layer(path, str(opts["eye"]))
+        img = _read(path, layer, proxy, data_window=bool(opts.get("dw")), fmt=str(opts.get("type", "")))
+        return levels(img, opts)
+    return _read(path, layer, proxy)
+
+
+def _eye_layer(path: str, eye: str) -> str:
+    """SXR Import: the layer of the right (or left) view of a stereo EXR."""
+    try:
+        info = probe(path)
+    except OSError:
+        return ""
+    for lay in info.layers:
+        prefix = lay.id.partition(":")[2].lower()
+        if eye in prefix.split(".") or prefix.endswith(eye) or prefix.startswith(eye) or eye in lay.label.lower():
+            return lay.id
+    return ""
+
+
+# Footage: Image Type - the reader used whatever the file name says
+READERS = {"openexr": "openexr", "sxr": "openexr", "dpx": "dpx", "cineon": "cineon", "tiff": "tiff",
+           "jpeg": "jpeg", "png": "png"}
+
+
+def _open(path: str, fmt: str = ""):
+    name = READERS.get(fmt)
+    if name:
+        inp = oiio.ImageInput.create(name)
+        if inp is not None and inp.open(path):
+            return inp
+    return oiio.ImageInput.open(path)
+
+
+def _read(path: str, layer: str = "", proxy: int = 1, data_window: bool = False, fmt: str = "") -> np.ndarray:
     part = 0
     prefix = ""
     if layer:
         p, _, prefix = layer.partition(":")
         part = int(p or 0)
-    inp = oiio.ImageInput.open(path)
+    inp = _open(path, fmt)
     if inp is None:
         raise OSError(f"cannot open {path}: {oiio.geterror()}")
     try:
@@ -125,7 +221,7 @@ def read(path: str, layer: str = "", proxy: int = 1) -> np.ndarray:
     fx, fy = spec.full_x, spec.full_y
     fw, fh = spec.full_width or spec.width, spec.full_height or spec.height
     whole = (spec.x, spec.y, spec.width, spec.height) == (fx, fy, fw, fh)
-    if whole:
+    if whole or data_window:          # OpenEXR Import: Data Window - the data window is the image
         return _assemble(data, rel, proxy)  # channel pick + shrink in one pass
     # Data window differs from the display window: place it, then shrink.
     out = _assemble(data, rel, 1)

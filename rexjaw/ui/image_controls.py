@@ -60,6 +60,7 @@ _COLOR = (
 _SHARPEN = ("ic_sharpen", "3x3 Sharpen", -1.0, 2.0, 0.0)
 _EXTRA = (("ic_exposure", "Exposure (stops)", -8.0, 8.0, 0.0),)
 SECTION_KEYS = {
+    "chroma": ("ic_chroma_on", ("ic_chroma", "ic_chroma_tol", "ic_chroma_invert", "ic_chroma_contrast")),
     "curves": ("ic_curves_on", ("ic_curve",)),
     "color": ("ic_color_on", tuple(a for a, *_r in _COLOR)),
     "blur": ("ic_blur_on", ("ic_sharpen",)),
@@ -319,10 +320,11 @@ class ImageControlsPanel(QWidget):
         self.enabled.setToolTip("Show the plate with or without the image controls (I)")
         self.preset = QToolButton()
         self.preset.setText("Preset #1")
-        self.preset.setEnabled(False)
-        self.preset.setToolTip(NOT_YET)
+        self.preset.setToolTip("Image control presets: store this camera's controls, or recall them")
+        self.preset.setPopupMode(QToolButton.InstantPopup)
         self.preset.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.pending.append(self.preset)
+        self._preset_menu()
+        self.actions = None          # the main window's action registry (Pick + / Pick -)
         reset = QPushButton("Reset All")
         reset.setToolTip("Every image control back to its neutral value")
         reset.clicked.connect(self._reset)
@@ -332,32 +334,40 @@ class ImageControlsPanel(QWidget):
         top.addWidget(reset)
         lay.addLayout(top)
 
-        # Chroma Key: in its place, greyed
-        sec = _Section("Chroma Key", self, None)
+        # Chroma Key: colours picked on the plate (Pick + / Pick -) turn the image into a key
+        sec = _Section("Chroma Key", self, "chroma")
         self.sections["chroma"] = sec
         lay.addWidget(sec)
         chroma = QHBoxLayout()
-        cube = QLabel()
-        cube.setMinimumHeight(90)
-        cube.setStyleSheet("background: black;")
-        cube.setToolTip(NOT_YET)
-        chroma.addWidget(cube, 1)
+        self.chroma_cube = QLabel()
+        self.chroma_cube.setMinimumHeight(90)
+        self.chroma_cube.setStyleSheet("background: black;")
+        self.chroma_cube.setToolTip("The picked colours: + on top, - below")
+        chroma.addWidget(self.chroma_cube, 1)
         col = QVBoxLayout()
-        for t in ("Pick +", "Pick -", "Undo", "Mask"):
+        self.chroma_buttons = {}
+        for t, slot in (("Pick +", lambda: self._pick(1)), ("Pick -", lambda: self._pick(-1)),
+                        ("Undo", self._chroma_undo), ("Mask", None)):
             b = QPushButton(t)
-            b.setEnabled(False)
-            b.setToolTip(NOT_YET)
-            self.pending.append(b)
+            if slot is None:
+                b.setCheckable(True)
+                b.setToolTip("Invert the key: picked colours black, the rest white")
+                b.toggled.connect(lambda v: self._commit("ic_chroma_invert", bool(v)))
+            else:
+                b.clicked.connect(slot)
+            self.chroma_buttons[t] = b
             col.addWidget(b)
+        self.chroma_buttons["Pick +"].setToolTip("Click colours on the plate to key in")
+        self.chroma_buttons["Pick -"].setToolTip("Click colours on the plate to leave out of the key")
+        self.chroma_buttons["Undo"].setToolTip("Take the last picked colour away")
         col.addStretch(1)
         chroma.addLayout(col)
         lay.addLayout(chroma)
-        for t in ("Range", "Contrast"):
-            s = DeltaSlider(0.0, 1.0, 4, label=t)
-            s.setValue(0.2 if t == "Range" else 0.0)
-            s.setEnabled(False)
-            s.setToolTip(NOT_YET)
-            self.pending.append(s)
+        self.chroma_sliders = {}
+        for t, attr, lo, hi in (("Range", "ic_chroma_tol", 0.001, 1.0), ("Contrast", "ic_chroma_contrast", 0.0, 1.0)):
+            s = DeltaSlider(lo, hi, 4, label=t)
+            s.committed.connect(lambda v, a=attr: self._commit(a, float(v)))
+            self.chroma_sliders[attr] = s
             lay.addWidget(s)
         lay.addWidget(_rule())
 
@@ -446,7 +456,13 @@ class ImageControlsPanel(QWidget):
         cam = self.camera()
         if cam is None:
             return {}
-        return {s.name: getattr(cam, s.name) for s in cam.ATTRS if s.name.startswith("ic_")}
+        from rexjaw.core import image_controls as IC
+
+        v = {s.name: getattr(cam, s.name) for s in cam.ATTRS if s.name.startswith("ic_")}
+        pb = getattr(self, "playback", None)          # set by the main window
+        if pb is not None and IC.animated(cam):          # Image Controls Animation Tool keys
+            v.update({k: x for k, x in IC.at_frame(cam, pb.frame).items() if k in IC.ANIMATABLE})
+        return v
 
     def refresh(self) -> None:
         cam = self.camera()
@@ -470,6 +486,88 @@ class ImageControlsPanel(QWidget):
         self.invert.blockSignals(True)
         self.invert.setChecked(cam.ic_invert)
         self.invert.blockSignals(False)
+        self._show_chroma(cam)
+
+    # ------------------------------------------------------------ chroma key
+
+    def _pick(self, sign: int) -> None:
+        aid = "mt.pick_plus" if sign > 0 else "mt.pick_minus"
+        act = self.actions.get(aid) if self.actions is not None else None
+        if act is not None:
+            act.trigger()
+
+    def _chroma_undo(self) -> None:
+        from rexjaw.core import image_controls as IC
+
+        cam = self.camera()
+        if cam is None or not cam.ic_chroma:
+            return
+        picks = IC.parse_chroma(cam.ic_chroma)[:-1]
+        self.session.set_attr(cam.id, "ic_chroma", IC.chroma_text(picks))
+
+    def _show_chroma(self, cam) -> None:
+        from rexjaw.core import image_controls as IC
+
+        picks = IC.parse_chroma(cam.ic_chroma)
+        plus = [c for s, c in picks if s > 0] or [(0.0, 0.0, 0.0)]
+        minus = [c for s, c in picks if s < 0]
+        stops = []
+        allc = plus + minus
+        for k, c in enumerate(allc):
+            col = "rgb({},{},{})".format(*(int(max(0.0, min(1.0, v)) * 255) for v in c))
+            stops.append(f"stop:{k / max(1, len(allc))} {col}, stop:{(k + 1) / len(allc) - 1e-4} {col}")
+        self.chroma_cube.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:0, y2:1, " +
+                                       ", ".join(stops) + ");")
+        b = self.chroma_buttons["Mask"]
+        b.blockSignals(True)
+        b.setChecked(bool(cam.ic_chroma_invert))
+        b.blockSignals(False)
+        for attr, s in self.chroma_sliders.items():
+            s.blockSignals(True)
+            s.setValue(float(getattr(cam, attr)))
+            s.blockSignals(False)
+
+    # ------------------------------------------------------------ presets
+
+    PRESETS = 4
+
+    def _preset_menu(self) -> None:
+        from PySide6.QtWidgets import QMenu
+
+        m = QMenu(self.preset)
+        for k in range(1, self.PRESETS + 1):
+            sub = m.addMenu(f"Preset #{k}")
+            sub.addAction("Recall", lambda k=k: self.recall_preset(k))
+            sub.addAction("Store", lambda k=k: self.store_preset(k))
+        self.preset.setMenu(m)
+
+    def _preset_keys(self, cam) -> list[str]:
+        return [s.name for s in cam.ATTRS if s.name.startswith("ic_") and s.name not in ("ic_enabled",)]
+
+    def store_preset(self, k: int) -> None:
+        from rexjaw.core.commands import SetData
+
+        cam = self.camera()
+        if cam is None:
+            return
+        p = self.session.project
+        ex = dict(p.extra)
+        presets = dict(ex.get("ic_presets", {}))
+        presets[str(k)] = {n: getattr(cam, n) for n in self._preset_keys(cam)}
+        ex["ic_presets"] = presets
+        self.session.batch(f"Store image controls preset #{k}", [SetData(p.id, "extra", ex, "Image controls preset")])
+        self.preset.setText(f"Preset #{k}")
+
+    def recall_preset(self, k: int) -> bool:
+        cam = self.camera()
+        pre = self.session.project.extra.get("ic_presets", {}).get(str(k)) if cam is not None else None
+        if not pre:
+            return False
+        edits = [(cam.id, n, v) for n, v in pre.items() if hasattr(cam, n) and getattr(cam, n) != v]
+        if edits:
+            self.session.set_attrs(edits, f"Recall image controls preset #{k}")
+        self.preset.setText(f"Preset #{k}")
+        return True
 
     def _preview(self, attr: str, value) -> None:
         self._live[attr] = value

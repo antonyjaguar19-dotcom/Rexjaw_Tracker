@@ -104,7 +104,7 @@ def read_plate(camera, frame: int) -> np.ndarray:
     seq = detect(camera.footage)
     if not seq.has(int(frame)):
         raise FileNotFoundError(f"{camera.name}: no plate frame {frame}")
-    return image_io.read(seq.path(int(frame)), camera.layer).astype(np.float32)
+    return image_io.read(seq.path(int(frame)), image_io.footage_layer(camera)).astype(np.float32)
 
 
 def read_image(path: str) -> np.ndarray:

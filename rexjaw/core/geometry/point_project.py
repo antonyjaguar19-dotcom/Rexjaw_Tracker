@@ -123,6 +123,11 @@ def scene_mesh(project, meshes, frame, world=None, data=None):
     return np.concatenate(vs), np.concatenate(fs), np.concatenate(owner)
 
 
+def _usable(meshes):
+    """Models points may be projected on: not the ones marked Is Reference Only."""
+    return [m for m in meshes if not getattr(m, "reference_only", False)]
+
+
 def hits(project, camera, frame, meshes, point_ids=None, nearest: bool = False, width=None, height=None,
          world=None, data=None):
     """{point id: (world position, model, frame used)} and the ids without a hit.
@@ -132,7 +137,10 @@ def hits(project, camera, frame, meshes, point_ids=None, nearest: bool = False, 
     found: dict = {}
     missed: list[str] = []
     by_frame: dict[int, list] = {}
+    meshes = _usable(meshes)
     points = [project.find(i) for i in point_ids] if point_ids is not None else list(project.points())
+    if not meshes:
+        return found, [p.id for p in points]
     for p in points:
         tr = p.tracks.get(camera.id)
         f = track_frame(tr, int(frame), nearest)

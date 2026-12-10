@@ -18,6 +18,7 @@ class PlaybackController(QObject):
         self.fps = 24.0
         self.direction = 0          # 0 stopped, 1 forward, -1 backward
         self.loop = True
+        self.frame_step = 1          # the camera's Step (Attribute Editor): frames per step
         self.realtime = True
         self.preroll_seconds = 1.0   # real time: decode this much ahead before the clock starts
         self.preroll_timeout = 3.0   # ...but never wait longer than this
@@ -57,7 +58,7 @@ class PlaybackController(QObject):
 
     def step(self, delta: int) -> None:
         self.stop()
-        f = self.frame + delta
+        f = self.frame + delta * max(1, int(self.frame_step))
         if f > self.last:
             f = self.first if self.loop else self.last
         elif f < self.first:
@@ -121,7 +122,8 @@ class PlaybackController(QObject):
             return
         if self.realtime:
             elapsed = self._clock.elapsed() / 1000.0
-            target = self._start_frame + self.direction * int(elapsed * self.fps)
+            k = max(1, int(self.frame_step))
+            target = self._start_frame + self.direction * int(elapsed * self.fps) * k
             wrapped = self._wrap(target)
             if wrapped is None:
                 self.seek(self.last if self.direction > 0 else self.first)
@@ -132,7 +134,7 @@ class PlaybackController(QObject):
         else:
             # every frame: advance only when the next frame is decoded, at most at fps
             due = self._clock.elapsed() >= 1000.0 / self.fps
-            nxt = self._wrap(self.frame + self.direction)
+            nxt = self._wrap(self.frame + self.direction * max(1, int(self.frame_step)))
             if nxt is None:
                 self.stop()
                 return

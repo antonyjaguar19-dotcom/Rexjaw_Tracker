@@ -201,8 +201,12 @@ class TrackController(QObject):
         return run
 
     def track_selected(self) -> None:
-        """The Track button: run the selected points in the chosen direction."""
-        self.track(self.direction)
+        """The Track button: run the selected points in the chosen direction, or
+        in the points' own Direction (Attribute Editor) when they set one."""
+        from rexjaw.core.track.data import point_overrides
+
+        own = {point_overrides(self.project, p.id).get("direction") for p in self.selected_points()} - {None}
+        self.track(own.pop() if len(own) == 1 else self.direction)
 
     def track_one(self, delta: int) -> None:
         """Track the selected points a single frame forward (1) or back (-1)."""

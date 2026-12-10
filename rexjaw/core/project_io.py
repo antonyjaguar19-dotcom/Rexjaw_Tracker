@@ -94,13 +94,30 @@ def load_project(path: str | os.PathLike) -> Project:
                          f"({type(exc).__name__}: {exc})") from exc
 
 
+def migrate(project: Project) -> Project:
+    """Older projects: lenses with dynamic tables but no Dynamic Lens Distortion
+    mode follow their tables; cameras whose lens animates the focus take it."""
+    for lens in project.lenses:
+        if lens.dynamic and getattr(lens, "dynamic_mode", "off") == "off":
+            bys = {t.get("by", "focal") for t in lens.dynamic.values() if isinstance(t, dict)}
+            lens.dynamic_mode = bys.pop() if len(bys) == 1 else "focal_focus"
+    for cam in project.cameras:          # rigs solved with a convergence before Rotation Policy existed
+        if cam.stereo_partner_id and getattr(cam, "stereo_policy", "") == "parallel" and abs(cam.convergence) > 1e-9:
+            cam.stereo_policy = "converged"
+    animated = {lens.id for lens in project.lenses if len(lens.curves.get("focus_m", ()))}
+    for cam in project.cameras:
+        if getattr(cam, "focus_mode", "") == "fixed" and cam.lens_id in animated:
+            cam.focus_mode = "from_lens"
+    return project
+
+
 def _load_project(path: Path) -> Project:
     doc = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise ValueError(f"{path.name} is not a RexJaw Tracker project")
     if not isinstance(doc.get("project"), dict):
         raise ValueError(f"{path.name} has no project data")
-    project = Project.from_dict(doc["project"])
+    project = migrate(Project.from_dict(doc["project"]))
 
     needs = any(n.curves for n in project.iter_nodes())
     pdocs = {pd["id"]: pd for gd in doc["project"].get("groups", []) for pd in gd.get("points", [])}

@@ -97,7 +97,7 @@ class _Worker(QObject):
         self.cancelled = False
 
     def run(self):
-        from rexjaw.core.solve import solve
+        from rexjaw.core.netcalc import solve     # on the calculation node when the preferences say so
         try:
             res = solve(self.project, self.options, progress=lambda f, t: self.progress.emit(float(f), str(t)),
                         cancel=lambda: self.cancelled)

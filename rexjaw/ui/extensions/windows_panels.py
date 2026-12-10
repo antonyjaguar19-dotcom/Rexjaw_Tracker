@@ -93,7 +93,7 @@ class Panels(ControlWindow):
         for k, text in (("raw", "Show Raw Curves"), ("filtered", "Show Filtered Curves")):
             a = self._add(f"ce.rotpos_{k}", text, gfn(lambda k=k: self._rotpos(k)), checkable=True)
             a.setChecked(True)
-        self._add("ce.rotpos_global", "Show Curves in Global Space", checkable=True)
+        self._add("ce.rotpos_global", "Show Curves in Global Space", gfn(self._rotpos_global), checkable=True)
         self._add("ce.show_value", "Show Curve Value", gfn(lambda: self._view_flag("show_value", "ce.show_value")),
                   checkable=True)
         self._add("ce.show_tangents", "Show Tangents",
@@ -113,8 +113,8 @@ class Panels(ControlWindow):
         self._add("ce.zoom_calc", "Calculate Zoom Curve...", self.zoom_calc)
         self._add("ce.zoom_classic", "Classic 'Frame by Frame' Zoom Curve Fintuning", self.zoom_classic)
         self._add("ce.zoom_consistent", "Make 3D Rot/Pos Curves Consistent", self.rotpos_consistent)
-        self._add("ce.focus_calc", "Calculate Custom Focus Curve...")
-        self._add("ce.io_calc", "Calculate Interocular Distance Curve...")
+        self._add("ce.focus_calc", "Calculate Custom Focus Curve...", self.focus_calc)
+        self._add("ce.io_calc", "Calculate Interocular Distance Curve...", self.io_calc)
         self._alias("ce.optimize", "Optimize CVs...", "curves.reduce", **s)
 
         # Timeline Editor
@@ -170,6 +170,45 @@ class Panels(ControlWindow):
         g = self.graph
         on = self.reg.actions[f"ce.rotpos_{which}"].isChecked()
         setattr(g.tree, "show_raw" if which == "raw" else "show_filtered", on)
+        g.tree.rebuild()
+
+    def focus_calc(self) -> bool:
+        """Calculate Custom Focus Curve: the lens's focus distance follows the
+        selected point (its distance to the camera on every frame)."""
+        from rexjaw.core.curves.derived import focus_curve_cmds
+
+        cam = self.w.active_camera()
+        ctl = getattr(self.w, "track", None)
+        pts = ctl.selected_points() if ctl is not None else self._selected("point")
+        if cam is None or len(pts) != 1:
+            self.w.statusBar().showMessage("Calculate Custom Focus Curve: select the point the focus follows.", 5000)
+            return False
+        try:
+            return self._run("Calculate custom focus curve", focus_curve_cmds(self.w.session.project, cam, pts[0]))
+        except ValueError as exc:
+            self.w.statusBar().showMessage(f"Calculate Custom Focus Curve: {exc}", 6000)
+            return False
+
+    def io_calc(self) -> bool:
+        """Calculate Interocular Distance Curve: the distance between the
+        current camera and its stereo partner on every frame."""
+        from rexjaw.core.curves.derived import interocular_curve_cmds
+
+        cam = self.w.active_camera()
+        if cam is None:
+            return False
+        try:
+            return self._run("Calculate interocular distance curve",
+                             interocular_curve_cmds(self.w.session.project, cam))
+        except ValueError as exc:
+            self.w.statusBar().showMessage(f"Calculate Interocular Distance Curve: {exc}", 6000)
+            return False
+
+    def _rotpos_global(self) -> None:
+        """View > 3D Rot/Pos Curves > Show Curves in Global Space: object point
+        groups show their motion in world space (read-only)."""
+        g = self.graph
+        g.tree.show_global = self.reg.actions["ce.rotpos_global"].isChecked()
         g.tree.rebuild()
 
     def _menus(self) -> None:

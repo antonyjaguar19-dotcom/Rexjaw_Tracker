@@ -135,19 +135,28 @@ class CameraView:
         uv[~front] = np.nan
         return uv, front
 
+    @property
+    def mirrored(self) -> bool:
+        """Camera: Synchronization > Mirror Points - the plate is a mirror image
+        (beam splitter rigs): plate x runs the other way."""
+        return bool(getattr(self.camera, "mirror_points", False))
+
     def distort(self, uv: np.ndarray) -> np.ndarray:
         out = np.array(uv, np.float64).reshape(-1, 2)
-        if not self.distorting:
-            return out
-        from rexjaw.core import lens as lensmod
+        if self.distorting:
+            from rexjaw.core import lens as lensmod
 
-        ok = np.all(np.isfinite(out), 1)
-        if ok.any():
-            out[ok] = lensmod.distort(self.camera, self.lens, self.frame, out[ok], self.width, self.height)
+            ok = np.all(np.isfinite(out), 1)
+            if ok.any():
+                out[ok] = lensmod.distort(self.camera, self.lens, self.frame, out[ok], self.width, self.height)
+        if self.mirrored:
+            out[:, 0] = self.width - out[:, 0]
         return out
 
     def undistort(self, xy: np.ndarray) -> np.ndarray:
         xy = np.array(xy, np.float64).reshape(-1, 2)
+        if self.mirrored:
+            xy[:, 0] = self.width - xy[:, 0]
         if not self.distorting:
             return xy
         from rexjaw.core import lens as lensmod
@@ -218,9 +227,17 @@ def pivot_world(project, group, frame: float) -> np.ndarray:
     return group_to_world(project, group, frame) @ T.pivot_frame(group)
 
 
+def _pos(point, frame: float):
+    """A point's rest-space position at a frame: mocap points move (pos_x/y/z curves)."""
+    c = point.curves
+    if c.get("pos_x") is not None and len(c["pos_x"]) and c.get("pos_y") is not None and c.get("pos_z") is not None:
+        return tuple(float(c[k].evaluate(float(frame))) for k in ("pos_x", "pos_y", "pos_z"))
+    return point.pos
+
+
 def point_world(project, point, frame: float, group=None) -> np.ndarray:
     g = group if group is not None else project.group_of(point.id)
-    return apply(group_to_world(project, g, frame), point.pos)[0]
+    return apply(group_to_world(project, g, frame), _pos(point, frame))[0]
 
 
 def solved_points_world(project, frame: float, only_solved: bool = True):
@@ -230,7 +247,7 @@ def solved_points_world(project, frame: float, only_solved: bool = True):
         sel = [p for p in g.points if p.solved or not only_solved]
         if sel:
             pts.extend(sel)
-            chunks.append(apply(group_to_world(project, g, frame), [p.pos for p in sel]))
+            chunks.append(apply(group_to_world(project, g, frame), [_pos(p, frame) for p in sel]))
     return pts, (np.concatenate(chunks) if chunks else np.zeros((0, 3)))
 
 
@@ -246,7 +263,13 @@ def mesh_to_world(project, mesh, frame: float) -> np.ndarray:
     if mesh.group_id:
         g = project.try_find(mesh.group_id)
         if g is not None and g.KIND == "group":
-            return group_to_world(project, g, frame) @ m
+            m = group_to_world(project, g, frame) @ m
+    if getattr(mesh, "snap_to_point", False) and getattr(mesh, "snap_point_id", ""):
+        # Snap To Point: the model's origin sits on the point's solved position
+        p = project.try_find(mesh.snap_point_id)
+        if p is not None and p.KIND == "point" and p.solved:
+            m = m.copy()
+            m[:3, 3] = point_world(project, p, frame)
     return m
 
 

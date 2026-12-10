@@ -56,6 +56,13 @@ ld_profile:   Nuke: JSON file mapping our lens models to the installed
 
 | Name | Extension | Default units | Description |
 | --- | --- | --- | --- |
+| `max` | `.ms` | cm | MAXScript that builds the cameras, points and object groups in 3ds Max. |
+| `aftereffects` | `.jsx` | cm | ExtendScript that builds a comp with the cameras and 3D nulls in After Effects. |
+| `cinema4d` | `.py` | cm | Script Manager script that builds the cameras and nulls in Cinema 4D. |
+| `fusion` | `.setting` | scene | Camera3D and Locator3D nodes to paste into Fusion. |
+| `lightwave` | `.lws` | m | LightWave Layout scene with the cameras and nulls. |
+| `xsi` | `.py` | cm | Python script that builds the cameras and nulls in Softimage. |
+| `alembic` | `.abc` | m | Alembic cache written by Blender in the background. |
 | `blender` | `.py` | m | Python script that builds the camera, plate, empties and meshes inside Blender. |
 | `fbx` | `.fbx` | cm | FBX 7.4 ASCII: animated camera, nulls for points and groups, primitive/OBJ meshes. |
 | `flame` | `.txt` | scene | Documented ASCII camera/point channels plus an FBX for Flame Action. |
@@ -95,6 +102,223 @@ of the rotation angle between the file's and the scene's camera rotations
 "frames": n, "points": n}.
 
 ## Format details
+
+### 3DS MAX script (.ms)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
+
+### After Effects script (.jsx)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
+
+### Cinema 4D script (.py)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
+
+### Fusion nodes (.setting)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
+
+### LightWave scene (.lws)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
+
+### Softimage XSI script (.py)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
+
+### Alembic (.abc)
+
+Camera exports for 3ds Max, After Effects, Cinema 4D, Fusion, LightWave,
+Softimage XSI and Alembic (3DE's Export Project submenu).
+
+Each writes the cameras (keyed every frame, focal length, film back, plate
+size), the calculated points as nulls / locators and object point groups as
+keyed nulls, in that application's own conventions:
+
+* 3ds Max (.ms MAXScript): Z up; cameras are Free Cameras with a
+  horizontal field of view; run with Scripting > Run Script.
+* After Effects (.jsx ExtendScript): a comp of the plate's size; y down, z
+  into the screen, lengths in comp pixels (1 target unit = 1 px, the world
+  origin at the comp centre); the camera has no point of interest; its
+  orientation is keyed through X / Y / Z Rotation (applied X, then Y, then Z).
+  Run with File > Scripts > Run Script File.
+* Cinema 4D (.py, Script Manager): y up, z forward (left-handed): z is
+  mirrored; cameras keyed through position and HPB rotation tracks.
+* Fusion (.setting, paste into the Flow / Nodes view): Camera3D nodes,
+  Y up, rotation order as the camera's, aperture in inches.
+* LightWave (.lws scene, version 3): y up, z forward (left-handed): z is
+  mirrored; heading / pitch / bank in radians, keys linear.
+* Softimage XSI (.py, Script Editor, Python): Y up, cameras keyed through
+  kine.local, rotation order as the camera's.
+* Alembic (.abc): written by Blender in the background (the Blender scene
+  script of File > Export > Blender, then Blender's Alembic export); needs
+  Blender installed. Without Blender the script is kept for running by hand.
+
+Written from each application's documented scripting interfaces; not run
+inside them on the build machine.
 
 ### Blender script (.py)
 

@@ -164,8 +164,20 @@ class Pane(QWidget):
         if self._menus_kind != (self.kind, self.area.menu_version):
             self._menus_kind = (self.kind, self.area.menu_version)
             self.menus.clear()
-            for m in self.area.menus_of(self.kind):
-                self.menus.addMenu(m)
+            from rexjaw.ui.start_dirs import FLAGS
+
+            ms = list(self.area.menus_of(self.kind))
+            if FLAGS.get("collapse_menus") and ms:      # Preferences: Always Collapse Menus
+                from PySide6.QtWidgets import QMenu
+
+                one = QMenu("Menus", self.menus)
+                for m in ms:
+                    one.addMenu(m)
+                self.menus.addMenu(one)
+                self._collapsed = one
+            else:
+                for m in ms:
+                    self.menus.addMenu(m)
 
 
 class ViewArea(QWidget):

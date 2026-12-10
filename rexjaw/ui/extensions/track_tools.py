@@ -249,19 +249,41 @@ class PointTool(_Geo):
 
 
 class MaskTool(_Geo):
+    """Draws and edits masks. auto=False: occlusion masks (Manual Tracking);
+    auto=True: autotracking masks (Autotracking window), spline=True draws
+    spline masks. A click inside a mask selects it (Shift adds), a click on
+    a CV selects the CV and drags it."""
+
     def __init__(self, ctl):
         super().__init__(ctl)
         self.pending: list[tuple[float, float]] = []
         self.drag: dict | None = None
         self.preview_poly: np.ndarray | None = None
         self.edit: tuple[str, np.ndarray] | None = None   # (mask id, polygon) while moving a corner
+        self.auto = False
+        self.spline = False
+        self.selected: set[str] = set()
+        self.cv_sel: set[tuple[str, int]] = set()
 
     def cancel(self) -> None:
         self.pending, self.drag, self.preview_poly, self.edit = [], None, None, None
 
+    def masks(self) -> dict:
+        ctl = self.ctl
+        return {k: m for k, m in Mk.masks_for(ctl.project, ctl.camera_id, auto=self.auto).items()
+                if m.get("visible", True)}
+
+    def _hit_inside(self, px, py):
+        ctl = self.ctl
+        for mid, m in self.masks().items():
+            poly = Mk.outline(m, Mk.mask_polygon(m, ctl.frame))
+            if poly is not None and Mk.inside(poly, px, py):
+                return mid
+        return None
+
     def _hit_vertex(self, wx, wy):
         ctl = self.ctl
-        for mid, m in Mk.masks_for(ctl.project, ctl.camera_id).items():
+        for mid, m in self.masks().items():
             poly = Mk.mask_polygon(m, ctl.frame)
             if poly is None or not len(poly):
                 continue
@@ -279,10 +301,15 @@ class MaskTool(_Geo):
         hit = None if self.pending else self._hit_vertex(wx, wy)
         if hit is not None:
             mid, k, poly = hit
+            if not e.modifiers() & Qt.ControlModifier:
+                self.cv_sel = set()
+            self.cv_sel.add((mid, k))
+            self.selected.add(mid)
             self.drag = {"kind": "vertex", "id": mid, "index": k}
             self.edit = (mid, poly.copy())
             return True
-        self.drag = {"kind": "new", "start": self.to_plate(ix, iy), "wstart": (wx, wy), "rect": False}
+        self.drag = {"kind": "new", "start": self.to_plate(ix, iy), "wstart": (wx, wy), "rect": False,
+                     "add": bool(e.modifiers() & Qt.ControlModifier)}
         return True
 
     def move(self, e, ix, iy) -> bool:
@@ -310,6 +337,8 @@ class MaskTool(_Geo):
             mid, poly = self.edit
             self.edit = None
             m = Mk.masks_for(ctl.project, ctl.camera_id).get(mid)
+            if np.allclose(poly, Mk.mask_polygon(m, ctl.frame)) if m is not None else True:
+                return True
             if m is not None:
                 ctl.session.run(Mk.set_mask_cmd(mid, Mk.keyed_mask(m, ctl.frame, poly), "Key mask shape"))
             return True
@@ -317,7 +346,17 @@ class MaskTool(_Geo):
             self._create(self.preview_poly)
             self.preview_poly = None
             return True
-        self.pending.append(self.to_plate(ix, iy))
+        px, py = self.to_plate(ix, iy)
+        inside_mid = None if self.pending else self._hit_inside(px, py)
+        if inside_mid is not None:
+            if not drag.get("add"):
+                self.selected, self.cv_sel = set(), set()
+            self.selected.add(inside_mid)
+            ctl.state_changed.emit()
+            return True
+        if not self.pending and not drag.get("add"):
+            self.selected, self.cv_sel = set(), set()
+        self.pending.append((px, py))
         return True
 
     def double_click(self, e, ix, iy) -> bool:
@@ -339,8 +378,15 @@ class MaskTool(_Geo):
     def _create(self, poly: np.ndarray) -> None:
         ctl = self.ctl
         first, last = ctl.frame_range()
-        n = len(Mk.masks_for(ctl.project, ctl.camera_id)) + 1
-        mid, cmd = Mk.add_mask_cmd(Mk.new_mask(ctl.camera_id, poly, ctl.frame, first, last, f"Mask {n}"))
+        n = len(Mk.masks_for(ctl.project, ctl.camera_id, auto=self.auto)) + 1
+        base = ("Spline Mask" if self.spline else "Autotracking Mask") if self.auto else "Mask"
+        m = Mk.new_mask(ctl.camera_id, poly, ctl.frame, first, last, f"{base} {n}")
+        if self.auto:
+            m["auto"] = True
+            if self.spline:
+                m["spline"], m["linear"] = True, [False] * len(poly)
+        mid, cmd = Mk.add_mask_cmd(m)
         ctl.session.run(cmd)
-        ctl.message(f"Mask {n} added for frames {first}-{last}")
+        self.selected = {mid}
+        ctl.message(f"{base} {n} added for frames {first}-{last}")
         ctl.state_changed.emit()

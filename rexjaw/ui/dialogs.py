@@ -128,17 +128,60 @@ class PreferencesDialog(QDialog):
         # bottom of the section they belong to.
         self.setMinimumWidth(640)
         paths = FoldSection("File Paths", open_=False)
-        for t in ("Projects...", "Images...", "Python...", "Objs..."):
-            self._pending(paths, t, button=True)
-        self._pending(paths, "Texteditor")
+        self.paths = {}
+        for t, key in (("Projects...", "path_projects"), ("Images...", "path_images"), ("Python...", "path_python"),
+                       ("Objs...", "path_objs")):
+            b = QPushButton(t)
+            e = QLineEdit(getattr(prefs, key))
+            e.setPlaceholderText("the dialogs' own default")
+            e.editingFinished.connect(self._changed)
+            b.clicked.connect(lambda _c=False, e=e, t=t: self._browse_dir(e, t))
+            paths.form.addRow(self._label_cell(b), e)
+            self.paths[key] = e
+        self.texteditor = QLineEdit(prefs.texteditor)
+        self.texteditor.setPlaceholderText("the system's editor")
+        self.texteditor.setToolTip("Command that opens scripts for editing, e.g. notepad++ or code")
+        self.texteditor.editingFinished.connect(self._changed)
+        paths.row("Texteditor", self.texteditor)
         look = FoldSection("Look And Feel")
-        for t in ("Transparency", "Brightness", "Widget Size", "Display Area Background"):
-            self._pending(look, t)
-        for t in ("Always Collapse Menus", "Autom. Close Progress Window", "Autom. Save Window Layout",
-                  "Show Latest Python Scripts Only", "Switch Attribute Tab Instantly"):
-            self._pending(look, t, check=True)
+        self.transparency = DeltaSlider(0, 80, 0, " %")
+        self.transparency.setValue(prefs.transparency)
+        self.transparency.setToolTip("How see-through floating windows are")
+        self.brightness = DeltaSlider(-50, 50, 0, " %")
+        self.brightness.setValue(prefs.brightness)
+        self.brightness.setToolTip("The interface lighter or darker")
+        self.widget_size = QSpinBox()
+        self.widget_size.setRange(0, 24)
+        self.widget_size.setSpecialValueText("As the look has it")
+        self.widget_size.setSuffix(" pt")
+        self.widget_size.setValue(prefs.widget_size)
+        self.display_bg = QPushButton(prefs.display_bg or "As the look has it")
+        self.display_bg.setToolTip("Colour around the image in the 2D and 3D views (right-click: back to the look's)")
+        self.display_bg.clicked.connect(self._pick_bg)
+        self.display_bg.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.display_bg.customContextMenuRequested.connect(lambda _p: self._set_bg(""))
+        self._bg = prefs.display_bg
+        for t, w in (("Transparency", self.transparency), ("Brightness", self.brightness),
+                     ("Widget Size", self.widget_size), ("Display Area Background", self.display_bg)):
+            look.row(t, w)
+        self.look_checks = {}
+        for t, key in (("Always Collapse Menus", "collapse_menus"),
+                       ("Autom. Close Progress Window", "auto_close_progress"),
+                       ("Autom. Save Window Layout", "auto_save_layout"),
+                       ("Show Latest Python Scripts Only", "latest_scripts_only"),
+                       ("Switch Attribute Tab Instantly", "switch_attr_tab")):
+            c = QCheckBox()
+            c.setChecked(bool(getattr(prefs, key)))
+            c.toggled.connect(self._changed)
+            look.row(t, c)
+            self.look_checks[key] = c
         look.row("Invert Mousewheel, Zooming Only", self.invert_wheel)
-        self._pending(look, "Use Legacy OpenGL Image Rendering", check=True)
+        self.legacy_gl = QCheckBox()
+        self.legacy_gl.setChecked(prefs.legacy_gl)
+        self.legacy_gl.setToolTip("Image controls and the display transform on the CPU (slower; for graphics "
+                                  "drivers that draw the image wrongly)")
+        self.legacy_gl.toggled.connect(self._changed)
+        look.row("Use Legacy OpenGL Image Rendering", self.legacy_gl)
         self._rule(look)
         look.row("Window Look", self.look)
         look.row("Show Tool Tips", self.tooltips)
@@ -151,14 +194,45 @@ class PreferencesDialog(QDialog):
         fbl.addWidget(self.fb_h)
         defaults.row("Default Filmback", fb)
         defaults.row("Default FPS", self.fps)
-        self._pending(defaults, "Default Gamma")
-        self._pending(defaults, "Default Softclip")
+        self.gamma = DeltaSlider(0.1, 5.0, 3)
+        self.gamma.setValue(prefs.default_gamma)
+        self.gamma.setToolTip("New cameras: gamma of the 8 bit conversion")
+        self.softclip = DeltaSlider(0.0, 1.0, 3)
+        self.softclip.setValue(prefs.default_softclip)
+        self.softclip.setToolTip("New cameras: softclip of the 8 bit conversion")
+        defaults.row("Default Gamma", self.gamma)
+        defaults.row("Default Softclip", self.softclip)
         defaults.row("Default First Frame", self.first)
-        self._pending(defaults, "Default Clipping Planes")
+        clip = prefs.default_clip or [0.0, 0.0]
+        self.clip_near = DeltaSlider(0.0, None, 4)
+        self.clip_near.setValue(clip[0])
+        self.clip_far = DeltaSlider(0.0, None, 1)
+        self.clip_far.setValue(clip[1])
+        cw = QWidget()
+        cl = QHBoxLayout(cw)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.addWidget(self.clip_near)
+        cl.addWidget(self.clip_far)
+        cw.setToolTip("New projects: near / far clipping planes of the 3D views (0 0: automatic)")
+        defaults.row("Default Clipping Planes", cw)
         defaults.row("Regular Units", self.units)
-        for t in ("Filmback Units", "Focal Length Units", "Focus Distance Units"):
-            self._pending(defaults, t, menu=True)
-        self._pending(defaults, "Compensate Luminance Default", check=True)
+        self.unit_boxes = {}
+        for t, key, opts in (("Filmback Units", "filmback_units", ("mm", "cm", "in")),
+                             ("Focal Length Units", "focal_units", ("mm", "cm", "in")),
+                             ("Focus Distance Units", "focus_units", ("m", "cm", "mm", "ft", "in"))):
+            b = QComboBox()
+            for o in opts:
+                b.addItem(o)
+            b.setCurrentText(getattr(prefs, key))
+            b.setToolTip("Units the Attribute Editor shows these values in")
+            b.activated.connect(self._changed)
+            defaults.row(t, b)
+            self.unit_boxes[key] = b
+        self.luminance = QCheckBox()
+        self.luminance.setChecked(prefs.compensate_luminance)
+        self.luminance.setToolTip("New points track with luminance changes compensated")
+        self.luminance.toggled.connect(self._changed)
+        defaults.row("Compensate Luminance Default", self.luminance)
         cache = FoldSection("Image Cache")
         cache.row("Image Cache Size", self.buf_size)
         cache.row("Image Cache Compression", self.buf_compress)
@@ -170,15 +244,57 @@ class PreferencesDialog(QDialog):
         cache.row("Image Buffers", self.buf_on)
         cache.row("Decoded Frame Cache", self.cache)
         network = FoldSection("Network Calculation", open_=False)
-        self._pending(network, "Network Calculation Mode", menu=True)
-        for t in ("Allow For Network Calculation", "Port", "Master Node Hostname", "Primary IP Address Range",
-                  "Primary Netmask", "Secondary IP Address Range", "Secondary Netmask", "3rd IP Address Range",
-                  "3rd Netmask"):
-            self._pending(network, t)
+        from rexjaw.core.netcalc import MODE_LABELS, MODES
+
+        self.net_mode = QComboBox()
+        for m in MODES:
+            self.net_mode.addItem(MODE_LABELS[m], m)
+        self.net_mode.setCurrentIndex(max(0, self.net_mode.findData(prefs.net_mode)))
+        self.net_mode.setToolTip("Send: solves run on the calculation node named below (here when it does not "
+                                 "answer). Calculation Node: this RexJaw solves projects other machines send.")
+        self.net_mode.activated.connect(self._changed)
+        network.row("Network Calculation Mode", self.net_mode)
+        self.net_allow = QCheckBox()
+        self.net_allow.setChecked(prefs.net_allow)
+        self.net_allow.setToolTip("Network calculation on or off")
+        self.net_allow.toggled.connect(self._changed)
+        network.row("Allow For Network Calculation", self.net_allow)
+        self.net_port = QSpinBox()
+        self.net_port.setRange(1024, 65535)
+        self.net_port.setValue(int(prefs.net_port))
+        self.net_port.valueChanged.connect(self._changed)
+        network.row("Port", self.net_port)
+        self.net_host = QLineEdit(prefs.net_host)
+        self.net_host.setToolTip("Host name or address of the calculation node solves are sent to")
+        self.net_host.editingFinished.connect(self._changed)
+        network.row("Master Node Hostname", self.net_host)
+        ranges = list(prefs.net_ranges or []) + [["", ""]] * 3
+        self.net_ranges = []
+        for k, name in enumerate(("Primary", "Secondary", "3rd")):
+            a, m = QLineEdit(ranges[k][0]), QLineEdit(ranges[k][1])
+            a.setPlaceholderText("e.g. 192.168.1.0")
+            m.setPlaceholderText("e.g. 255.255.255.0")
+            for e in (a, m):
+                e.setToolTip("Addresses a calculation node accepts work from (none: this machine only)")
+                e.editingFinished.connect(self._changed)
+            network.row(f"{name} IP Address Range", a)
+            network.row(f"{name} Netmask" if k < 2 else "3rd Netmask", m)
+            self.net_ranges.append((a, m))
         system = FoldSection("System")
-        self._pending(system, "Anaglyph Correction")
-        self._pending(system, "Autom. Determine # CPUs", check=True)
-        self._pending(system, "Autom. Determine Ram", check=True)
+        self.anaglyph = DeltaSlider(0.0, 1.0, 2)
+        self.anaglyph.setValue(prefs.anaglyph_correction)
+        self.anaglyph.setToolTip("Overview anaglyph: 0 full colour, 1 grey (least ghosting)")
+        system.row("Anaglyph Correction", self.anaglyph)
+        self.auto_cpus = QCheckBox()
+        self.auto_cpus.setChecked(prefs.auto_cpus)
+        self.auto_cpus.setToolTip("Decoding processes chosen from the CPU cores (Decoding below is then ignored)")
+        self.auto_ram = QCheckBox()
+        self.auto_ram.setChecked(prefs.auto_ram)
+        self.auto_ram.setToolTip("Decoded frame cache sized from the free memory (Decoded Frame Cache is then ignored)")
+        for w in (self.auto_cpus, self.auto_ram):
+            w.toggled.connect(self._changed)
+        system.row("Autom. Determine # CPUs", self.auto_cpus)
+        system.row("Autom. Determine Ram", self.auto_ram)
         system.row("Save Backups of Current Project", self.backups)
         self._rule(system)
         system.row("Decoding", self.decode)
@@ -212,8 +328,10 @@ class PreferencesDialog(QDialog):
             w.toggled.connect(self._changed)
         for w in (self.cache, self.minutes, self.undo, self.first, self.backups):
             w.valueChanged.connect(self._changed)
-        for w in (self.wheel, self.fps, self.fb_w, self.fb_h, self.buf_size, self.buf_quality):
+        for w in (self.wheel, self.fps, self.fb_w, self.fb_h, self.buf_size, self.buf_quality, self.transparency,
+                  self.brightness, self.gamma, self.softclip, self.clip_near, self.clip_far, self.anaglyph):
             w.committed.connect(self._changed)
+        self.widget_size.valueChanged.connect(self._changed)
         self.buf_dir.editingFinished.connect(self._changed)
 
     def _changed(self, *_a) -> None:
@@ -288,11 +406,55 @@ class PreferencesDialog(QDialog):
         p.decode_processes = int(self.decode.currentData())
         p.backups = self.backups.value()
         p.heavy_display_tris = int(self.heavy.currentData())
+        for key, e in self.paths.items():
+            setattr(p, key, e.text().strip())
+        p.texteditor = self.texteditor.text().strip()
+        p.transparency = int(round(self.transparency.value()))
+        p.brightness = int(round(self.brightness.value()))
+        p.widget_size = int(self.widget_size.value())
+        p.display_bg = self._bg
+        for key, c in self.look_checks.items():
+            setattr(p, key, c.isChecked())
+        p.default_gamma = float(self.gamma.value())
+        p.default_softclip = float(self.softclip.value())
+        near, far = float(self.clip_near.value()), float(self.clip_far.value())
+        p.default_clip = [near, far] if (near or far) else None
+        for key, b in self.unit_boxes.items():
+            setattr(p, key, b.currentText())
+        p.compensate_luminance = self.luminance.isChecked()
+        p.anaglyph_correction = float(self.anaglyph.value())
+        p.auto_cpus = self.auto_cpus.isChecked()
+        p.auto_ram = self.auto_ram.isChecked()
+        p.legacy_gl = self.legacy_gl.isChecked()
+        p.net_mode = self.net_mode.currentData()
+        p.net_allow = self.net_allow.isChecked()
+        p.net_port = int(self.net_port.value())
+        p.net_host = self.net_host.text().strip()
+        p.net_ranges = [[a.text().strip(), m.text().strip()] for a, m in self.net_ranges]
         if p.ui_theme != self.look.currentData():
             p.ui_theme = self.look.currentData()
             theme.apply(QApplication.instance(), p.ui_theme)
         p.save()
 
+
+    def _browse_dir(self, edit, title: str) -> None:
+        d = QFileDialog.getExistingDirectory(self, title.rstrip("."), edit.text())
+        if d:
+            edit.setText(d)
+            self._changed()
+
+    def _pick_bg(self) -> None:
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QColorDialog
+
+        c = QColorDialog.getColor(QColor(self._bg or theme.VIEW_BG), self, "Display Area Background")
+        if c.isValid():
+            self._set_bg(c.name())
+
+    def _set_bg(self, color: str) -> None:
+        self._bg = color
+        self.display_bg.setText(color or "As the look has it")
+        self._changed()
 
     def _browse_buffer_dir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Directory for buffer compression files", self.buf_dir.text())

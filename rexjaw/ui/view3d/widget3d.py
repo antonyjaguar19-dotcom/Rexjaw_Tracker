@@ -182,6 +182,25 @@ class View3DWidget(QOpenGLWidget):
         self._draw_overlay(painter, dl)
         painter.end()
 
+    def _uv_texture(self, path: str):
+        """The UV Map image of a model (cached), made roughly linear so the view
+        transform shows it as painted."""
+        if not path:
+            return None
+        cache = self.__dict__.setdefault("_uv_cache", {})
+        if path not in cache:
+            try:
+                from rexjaw.core import image_io
+
+                img = image_io.read(path).astype(np.float32)
+                if not path.lower().endswith((".exr", ".hdr")):
+                    img[..., :3] = np.power(np.clip(img[..., :3], 0.0, 1.0), 2.2)
+                cache[path] = img
+            except (OSError, ValueError):
+                log.warning("UV map %s could not be read", path)
+                cache[path] = None
+        return cache[path]
+
     def _plate_image(self, frame=None):
         vp = self.ctx.window.viewport
         if frame is None or frame == self.ctx.frame:
@@ -279,9 +298,19 @@ class View3DWidget(QOpenGLWidget):
         else:
             self.r.lines(mvp, make(), rgba, width)
 
+    def _clip_range(self):
+        """The project's clipping planes: Near/Far (F6) in the Orientation
+        window, Near/Far (F1/F5) elsewhere (Attribute Editor, Project)."""
+        p = self.ctx.project
+        if getattr(self.ctx.window, "environment", "") == "Orientation":
+            return float(getattr(p, "clip_near_3d", 0.1)), float(getattr(p, "clip_far_3d", 1e6))
+        return float(getattr(p, "clip_near_lineup", 0.1)), float(getattr(p, "clip_far_lineup", 1e6))
+
     def _draw_scene(self, dl) -> None:
         r, vc, ctx = self.r, self.vc, self.ctx
+        vc.clip_range = self._clip_range()
         mvp, view = vc.mvp(), vc.view_matrix()
+        lw = float(getattr(ctx.project, "line_width", 1.0))      # Line Rendering Width
         for ln in dl.lines[:1] if ctx.settings.show_grid else []:
             r.lines(mvp, ln.seg, ln.rgba, ln.width)
         rest = dl.lines[1:] if ctx.settings.show_grid else dl.lines
@@ -293,14 +322,53 @@ class View3DWidget(QOpenGLWidget):
             if proj_view is None or not r.plate.upload(self._plate_image(ref)):
                 proj_view = None
         for m in dl.meshes:
+            st = m.style or {}
             edge_col = SELECT if m.selected else m.rgba
             wire = (lambda m=m: m.verts[m.edges.reshape(-1)])
-            if not len(m.tris) and not len(m.edges):          # a point cloud (PLY / XYZ scan)
+            if (not len(m.tris) and not len(m.edges)) or st.get("points"):   # point cloud / Show Points
                 r.points_static(m.key or (m.mesh_id, len(m.verts)), mvp, lambda m=m: m.verts, edge_col,
                                 2.0 if m.selected else 1.5)
+                if not len(m.tris) and not len(m.edges):
+                    continue
+            cull = st.get("culling", "off")
+            if cull != "off":
+                from OpenGL import GL
+
+                GL.glEnable(GL.GL_CULL_FACE)
+                GL.glCullFace(GL.GL_BACK if cull == "back" else GL.GL_FRONT)
+            if st.get("hidden_lines") and len(m.tris) and m.display not in ("shaded", "transparent"):
+                bg = (0.16, 0.17, 0.19, 1.0)        # Hidden Lines: faces in the background hide lines behind
+                r.triangles(mvp, view, m.verts, m.tris, bg, None, 0)
+            tex, vcols = st.get("texture", "none"), st.get("vcolors")
+            if st.get("polygons", True) and len(m.tris) and proj_view is None \
+                    and (tex in ("camera_projection", "uv") or vcols is not None):
+                # Texture Mapping (the current plate projected, or an image through the UVs) / Per Vertex Colors
+                alpha = (0.35 if m.display == "transparent" else 1.0) * st.get("alpha", 1.0)
+                tuv = None
+                if tex == "camera_projection":
+                    pv = ctx.camera_view(frame=ctx.frame)
+                    if pv is not None and r.plate.upload(self._plate_image(ctx.frame)):
+                        tuv = plate_proj.texture_coords(pv, m.verts)
+                elif tex == "uv" and st.get("uv") is not None:
+                    img = self._uv_texture(st.get("uv_map", ""))
+                    if img is not None and r.plate.upload(img):
+                        uv = np.asarray(st["uv"], np.float64)
+                        one = np.ones(len(uv))
+                        tuv = np.c_[uv[:, 0], 1.0 - uv[:, 1], one, one]
+                r.triangles(mvp, view, m.verts, m.tris, m.rgba[:3] + (alpha,), tuv, 1,
+                            write_depth=alpha >= 1.0, blend=alpha < 1.0, vcol=vcols)
+                ec = tuple(c * 0.55 for c in edge_col[:3]) + (1.0,) if not m.selected else edge_col
+                if st.get("lines", True):
+                    self._wire(m, mvp, wire, ec, lw)
+                if cull != "off":
+                    from OpenGL import GL
+
+                    GL.glDisable(GL.GL_CULL_FACE)
                 continue
-            if m.display in ("shaded", "transparent") or proj_view is not None:
-                alpha = 0.35 if m.display == "transparent" else 1.0
+            if not st.get("polygons", True):
+                pass
+            elif m.display in ("shaded", "transparent") or proj_view is not None or st.get("alpha", 1.0) < 1.0:
+                alpha = (0.35 if m.display == "transparent" else 1.0) * st.get("alpha", 1.0)
                 if proj_view is not None or not m.key:
                     tuv = plate_proj.texture_coords(proj_view, m.verts) if proj_view is not None else None
                     r.triangles(mvp, view, m.verts, m.tris, m.rgba[:3] + (alpha,), tuv, 1,
@@ -309,12 +377,22 @@ class View3DWidget(QOpenGLWidget):
                     r.triangles_static(m.key, mvp, view, lambda m=m: m.verts[m.tris.reshape(-1)],
                                        m.rgba[:3] + (alpha,), write_depth=alpha >= 1.0, blend=alpha < 1.0)
                 ec = tuple(c * 0.55 for c in edge_col[:3]) + (1.0,) if not m.selected else edge_col
-                self._wire(m, mvp, wire, ec, 1.0)
-            else:
-                self._wire(m, mvp, wire, edge_col, 1.5 if m.selected else 1.0)
+                if st.get("lines", True):
+                    self._wire(m, mvp, wire, ec, lw)
+                if cull != "off":
+                    from OpenGL import GL
+
+                    GL.glDisable(GL.GL_CULL_FACE)
+                continue
+            if cull != "off":
+                from OpenGL import GL
+
+                GL.glDisable(GL.GL_CULL_FACE)
+            if st.get("lines", True):
+                self._wire(m, mvp, wire, edge_col, (1.5 if m.selected else 1.0) * lw)
         self._draw_planes(dl, mvp, view)
         for ln in rest:
-            r.lines(mvp, ln.seg, ln.rgba, ln.width, depth=not ln.overlay)
+            r.lines(mvp, ln.seg, ln.rgba, ln.width * lw, depth=not ln.overlay)
         if len(dl.pts):
             r.points(mvp, dl.pts, dl.pt_rgba, ctx.settings.point_size)
         for fn in ctx.extra_draw:
@@ -468,6 +546,7 @@ class View3DWidget(QOpenGLWidget):
 
     def mousePressEvent(self, e) -> None:
         self.ctx.last_3d_pane = self
+        self.ctx.moving = True            # Performance Rendering: models as boxes while the view moves
         pos = e.position()
         alt = bool(e.modifiers() & Qt.AltModifier)
         b = e.button()
@@ -595,6 +674,9 @@ class View3DWidget(QOpenGLWidget):
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:
+        if getattr(self.ctx, "moving", False):
+            self.ctx.moving = False
+            self.update()
         if self._drag is not None and self._drag[0] == "tool":
             pos = e.position()
             tool = getattr(self.ctx, "tool3d", None)

@@ -63,6 +63,8 @@ class CamSpec:
     g_rs: int = -1
     io: float = 0.0
     conv: float = 0.0
+    vshift: float = 0.0          # stereo secondary: Vertical Shift (camera +Y, scene units)
+    dshift: float = 0.0          # stereo secondary: Depth Shift (camera -Z, scene units)
     g_io: int = -1
     g_conv: int = -1
     g_piv: int = -1              # 3 consecutive globals (nodal pivot)
@@ -112,6 +114,7 @@ class Problem:
         self.lenses: list[LensSpec] = []
         self.objs: list[ObjSpec] = []
         self.point_ids: list[str] = []
+        self.point_tri: list[str] = []         # per point: default | strict | loose
         self.point_obj = np.zeros(0, np.int64)       # -1 = world point
         self.gnames: list[str] = []
         self.gcams: list[set] = []                   # cameras a global affects
@@ -195,9 +198,9 @@ class Problem:
         return CH
 
     def cam_arrays(self, st: State):
-        """Per camera: W, H, fbw, pa, cx_mm, cy_mm, rs, io, conv, piv(3), off(3)."""
+        """Per camera: W, H, fbw, pa, cx_mm, cy_mm, rs, io, conv, piv(3), off(3), vshift, dshift."""
         nc = len(self.cams)
-        a = np.zeros((nc, 15))
+        a = np.zeros((nc, 17))
         for i, c in enumerate(self.cams):
             L = self.lenses[c.lens]
             ce = st.G[L.g_center:L.g_center + 2] if L.g_center >= 0 else L.center
@@ -209,6 +212,7 @@ class Problem:
             a[i, 8] = st.G[m.g_conv] if m.g_conv >= 0 else m.conv
             a[i, 9:12] = st.G[c.g_piv:c.g_piv + 3] if c.g_piv >= 0 else c.piv
             a[i, 12:15] = st.G[c.g_off:c.g_off + 3] if c.g_off >= 0 else c.off
+            a[i, 15:17] = (c.vshift, c.dshift)
         return a
 
     def object_transforms(self, st: State) -> np.ndarray:
@@ -262,7 +266,8 @@ class Problem:
             io = ca[oc[m], 7]
             conv = ca[oc[m], 8]
             Rm = R[m]
-            C[m] = C[m] + Rm[:, :, 0] * io[:, None]
+            C[m] = C[m] + Rm[:, :, 0] * io[:, None] + Rm[:, :, 1] * ca[oc[m], 15][:, None] \
+                - Rm[:, :, 2] * ca[oc[m], 16][:, None]
             R[m] = Rm @ axis_matrix(1, np.radians(conv))
         focal = CH[own, 6]
         W, H, fbw, pa = ca[oc, 0], ca[oc, 1], ca[oc, 2], ca[oc, 3]

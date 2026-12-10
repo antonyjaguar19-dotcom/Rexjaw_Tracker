@@ -229,7 +229,9 @@ class ScriptEditor(QWidget):
                 self.namespace["__file__"] = ns_file
 
     def open_file(self) -> None:
-        p, _ = QFileDialog.getOpenFileName(self, "Open script", "", "Python (*.py)")
+        from rexjaw.ui.start_dirs import start
+
+        p, _ = QFileDialog.getOpenFileName(self, "Open script", start("python"), "Python (*.py)")
         if p:
             with open(p, encoding="utf-8") as fh:
                 self.code.setPlainText(fh.read())
@@ -248,7 +250,9 @@ def show_editor(window, editor, dock) -> None:
 
 
 def run_script_file(window, editor, dock) -> None:
-    p, _ = QFileDialog.getOpenFileName(window, "Run Python script", "", "Python (*.py)")
+    from rexjaw.ui.start_dirs import start
+
+    p, _ = QFileDialog.getOpenFileName(window, "Run Python script", start("python"), "Python (*.py)")
     if p:
         show_editor(window, editor, dock)
         editor.run_file(p)

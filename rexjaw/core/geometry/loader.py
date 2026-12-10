@@ -175,7 +175,8 @@ def inline_data(mesh) -> MeshData:
     v = np.asarray(g.get("v", []), np.float64).reshape(-1, 3)
     t = np.asarray(g.get("t", []), np.int64).reshape(-1, 3)
     e = np.asarray(g.get("e", []), np.int64).reshape(-1, 2)
-    m = MeshData(v, t, e, mesh.name)
+    uv = np.asarray(g["uv"], np.float64).reshape(-1, 2) if g.get("uv") else None
+    m = MeshData(v, t, e, mesh.name, uv=uv if uv is not None and len(uv) == len(v) else None)
     if len(_inline) > 256:
         _inline.clear()
     _inline[id(g)] = (g, m)
@@ -184,8 +185,11 @@ def inline_data(mesh) -> MeshData:
 
 def geometry_of(data: MeshData) -> dict:
     """Mesh.geometry for MeshData (the inverse of inline_data)."""
-    return {"v": np.asarray(data.vertices, float).round(9).tolist(),
-            "t": np.asarray(data.tris, int).tolist(), "e": np.asarray(data.edges, int).tolist()}
+    g = {"v": np.asarray(data.vertices, float).round(9).tolist(),
+         "t": np.asarray(data.tris, int).tolist(), "e": np.asarray(data.edges, int).tolist()}
+    if data.uv is not None and len(data.uv) == len(data.vertices):
+        g["uv"] = np.asarray(data.uv, float).round(7).tolist()
+    return g
 
 
 def try_mesh_data(project, mesh, frame: float = 0.0) -> MeshData | None:

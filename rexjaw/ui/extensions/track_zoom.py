@@ -90,7 +90,7 @@ class ZoomView(QWidget):
         hw, hh = self.width() / (2 * z), self.height() / (2 * z)
         x0, y0 = int(np.floor(x - hw)), int(np.floor(y - hh))
         x1, y1 = int(np.ceil(x + hw)) + 1, int(np.ceil(y + hh)) + 1
-        crop = FrameView(img, self._lut).crop(x0, y0, x1, y1, ImageRecipe.for_camera(cam, s.image, s.channel))
+        crop = FrameView(img, self._lut).crop(x0, y0, x1, y1, ImageRecipe.for_settings(cam, s))
         g = np.ascontiguousarray((np.clip(crop, 0, 1) * 255).astype(np.uint8))
         qimg = QImage(g.data, g.shape[1], g.shape[0], g.strides[0], QImage.Format_Grayscale8)
 

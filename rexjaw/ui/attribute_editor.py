@@ -85,6 +85,42 @@ CHOICES_3DE: dict[str, dict[str, str]] = {
                "lineup": "Lineup Only"},
     "kind": {"camera": "Camera", "object": "Object", "mocap": "Mocap"},
     "display": {"wireframe": "Wireframe", "shaded": "Shaded", "transparent": "Transparent", "hidden": "Hidden"},
+    "proxy": {"off": "Off", "1:2": "Proxy 1:2", "1:4": "Proxy 1:4", "1:8": "Proxy 1:8",
+              "bounding_box": "Bounding Box", "points": "Points Only"},
+    "image_type": {"auto": "Automatic", "openexr": "OpenEXR", "dpx": "DPX", "cineon": "Cineon", "tiff": "TIFF",
+                   "jpeg": "JPEG", "png": "PNG", "sxr": "SXR"},
+    "exr_import": {"display_window": "Display Window", "data_window": "Data Window"},
+    "sxr_import": {"left": "Left Eye", "right": "Right Eye"},
+    "focal_mode": {"fixed": "Fixed", "animated": "Animated (Zoom)", "from_lens": "From Lens"},
+    "focus_mode": {"fixed": "Fixed", "animated": "Animated", "from_lens": "From Lens"},
+    "snap_mode": {"corner": "Corner Snapping", "edge": "Edge Snapping", "off": "No Snapping"},
+    "pos_constraint": {"none": "No Constraint", "fixed": "Fixed Camera Position", "nodal": "Nodal Pan",
+                       "line": "Camera on Line", "plane": "Camera on Plane"},
+    "constraint_axis": {"x": "X Axis", "y": "Y Axis", "z": "Z Axis"},
+    "sync_mode": {"independent": "Independent", "primary": "Primary", "secondary": "Secondary"},
+    "sync_constraints": {"none": "None", "position": "Position", "rotation": "Rotation",
+                         "position_rotation": "Position & Rotation"},
+    "stereo_mode": {"mono": "Mono", "primary": "Primary Camera", "secondary": "Secondary Camera"},
+    "stereo_policy": {"parallel": "Parallel", "converged": "Converged", "free": "Free"},
+    "stereo_side": {"left": "Left", "right": "Right"},
+    "mask_type": {"auto": "Automatic", "alpha": "Alpha Channel", "luma": "Luminance"},
+    "ic_enabled": {"on": "Enabled", "off": "Disabled"},
+    "color3d": {"same": "Same as 2D Color", "white": "White", "red": "Red", "green": "Green", "blue": "Blue",
+                "yellow": "Yellow"},
+    "triangulation": {"default": "Default", "strict": "Strict", "loose": "Loose"},
+    "valid_mode": {"inside_fov": "Inside FOV Only", "always": "Valid Outside FOV"},
+    "~w_mode": {"static": "Static", "quality": "Tracking Quality"},
+    "overall_motion": {"off": "Off", "three_points": "Three Points"},
+    "texture_mapping": {"none": "None", "uv": "UV Coordinates", "camera_projection": "Camera Projection"},
+    "culling": {"off": "Off", "back": "Back Faces", "front": "Front Faces"},
+    "dynamic_mode": {"off": "Off", "focal": "Focal Length", "focus": "Focus Distance",
+                     "focal_focus": "Focal Length & Focus"},
+    "grid_color": {c: c.title() for c in ("white", "red", "green", "blue", "yellow", "black")},
+    "~ts_mode": {"pattern": "Pattern", "marker": "Marker", "corner": "Corner"},
+    "~ts_direction": {"forward": "Forward", "backward": "Backward", "both": "Both Ways"},
+    "~ts_blur": {"none": "No Blurring", "low": "Low", "medium": "Medium", "high": "High"},
+    "~ts_template": {"fixed": "Keyframe", "every": "Previous Frame", "drift": "Automatic Refresh"},
+    "~pf_mode": {"off": "Off", "smooth": "Smooth", "fourier": "Fourier", "median": "Median"},
 }
 # on/off attributes 3DE shows as a two-entry menu: (off text, on text)
 BOOL_MENUS = {("point", "passive"): ("Active - Calculate All", "Passive - Don't Calculate")}
@@ -98,103 +134,125 @@ BOOL_MENUS = {("point", "passive"): ("Active - Calculate All", "Passive - Don't 
 _C, _M, _B = "chk", "menu", "btn"
 LAYOUT_3DE: dict[str, tuple] = {
     "project": (
-        ("Calculation Settings", (("Point Finetuning", None), ("Minimum End Finetuning", None),
-                                  ("Maximum End Finetuning", None), ("Max. Zoom Curve End Finetuning", None))),
-        ("3D Rendering Settings", (("Grid Size", None), ("Near Clipping Plane (F1/F5)", None),
-                                   ("Far Clipping Plane (F1/F5)", None), ("Near Clipping Plane (F6)", None),
-                                   ("Far Clipping Plane (F6)", None), ("Motionblur Rendering Samples", None),
-                                   ("Line Rendering Width", None), ("Show Vertical Horizon Lines", None, _C),
-                                   ("Show Horizon Crosses", None, _C))),
+        ("Calculation Settings", (("Point Finetuning", "point_finetune"), ("Minimum End Finetuning", "min_end_finetune"),
+                                  ("Maximum End Finetuning", "max_end_finetune"),
+                                  ("Max. Zoom Curve End Finetuning", "zoom_end_finetune"))),
+        ("3D Rendering Settings", (("Grid Size", "grid_size"), ("Near Clipping Plane (F1/F5)", "clip_near_lineup"),
+                                   ("Far Clipping Plane (F1/F5)", "clip_far_lineup"),
+                                   ("Near Clipping Plane (F6)", "clip_near_3d"),
+                                   ("Far Clipping Plane (F6)", "clip_far_3d"),
+                                   ("Motionblur Rendering Samples", "mblur_samples"),
+                                   ("Line Rendering Width", "line_width"),
+                                   ("Show Vertical Horizon Lines", "horizon_lines", _C),
+                                   ("Show Horizon Crosses", "horizon_crosses", _C))),
     ),
     "camera": (
-        ("Camera", (("Camera Enabled", None, _C), ("Identifier", "name"), ("Camera Type", "kind"),
-                    ("Weight", None), ("Frame Range Calculation", None, _C), ("Frame Range", None), "-",
-                    (None, "rotation_order"))),
-        ("Live Action Footage", (("Proxy Footage", None, _M), ("Browse...", "footage"), ("Pattern", None),
-                                 ("Start", "first_frame"), ("End", "last_frame"), ("Step", None),
-                                 ("First Frame is Frame", None), ("Rate FPS", "fps"), ("Shutter Angle", None),
-                                 ("Image Type", None, _M), ("OpenEXR Import", None, _M), ("SXR Import", None, _M),
+        ("Camera", (("Camera Enabled", "enabled", _C), ("Identifier", "name"), ("Camera Type", "kind"),
+                    ("Weight", "weight"), ("Frame Range Calculation", "calc_range_on", _C),
+                    ("Frame Range", "calc_range"), "-", (None, "rotation_order"))),
+        ("Live Action Footage", (("Proxy Footage", "proxy", _M), ("Browse...", "footage"),
+                                 ("Pattern", "footage_pattern"), ("Start", "first_frame"), ("End", "last_frame"),
+                                 ("Step", "frame_step"), ("First Frame is Frame", "frame_number_base"),
+                                 ("Rate FPS", "fps"), ("Shutter Angle", "shutter_angle"),
+                                 ("Image Type", "image_type", _M), ("OpenEXR Import", "exr_import", _M),
+                                 ("SXR Import", "sxr_import", _M),
                                  ("Resolution", ("width", "height")), "-", (None, "layer"))),
-        ("8 Bit Color Conversion", (("Black/White", None), ("Gamma", None), ("Softclip", None), "-",
-                                    (None, "input_colorspace"))),
-        ("Long-Lat Conversion", (("Long-Lat Conversion", None, _C), ("Resolution", None),
-                                 ("Horizontal Angle (Focal Length)", None))),
-        ("Lens", (("Lens...", "lens_id"), ("Focal Length", None, _M), ("Focus Distance", None, _M), "-",
-                  (None, "filmback"), (None, "pixel_aspect"))),
-        ("Distortion Grid", (("Grid Color", None, _M), ("Number of Columns", None), ("Number of Rows", None),
-                             ("Matrix Snapping Mode", None, _M), ("Snapping Noise Limit", None))),
-        ("Camera Constraints", (("Positional Camera Constraint", None, _M), ("Constraint Orientation", None, _M),
-                                ("Force Camera Path to Y", None, _C), ("Lock X Position Channel", None, _C),
-                                ("Lock Y Position Channel", None, _C), ("Lock Z Position Channel", None, _C),
-                                ("Lock X Rotation Channel", None, _C), ("Lock Y Rotation Channel", None, _C),
-                                ("Lock Z Rotation Channel", None, _C))),
-        ("Autotracking Settings", (("Active Points/Frame", None), ("Minimum Track Length", None),
-                                   ("Search Interval", None), ("Search Area Size (%)", None),
-                                   ("Pattern Size (%)", None), ("Minimum Distance (%)", None),
-                                   ("Tracking Sensitivity", None), ("Compensate Luminance Changes", None, _C))),
-        ("Autotracking Masks", (("Spline Mask Enabled", None, _C), ("Invert Spline Mask", None, _C),
-                                ("Image Mask Enabled", None, _C), ("Invert Image Mask", None, _C),
-                                ("Browse...", None, _B), ("Pattern", None), ("Start", None), ("End", None),
-                                ("Step", None), ("Image Type", None, _M))),
-        ("Synchronization", (("Camera is", None, _M), ("Constraints", None, _M), ("Mirror Points", None, _C),
-                             ("Adjust Timeshift", None, _C), ("Timeshift", "frame_offset"), "-",
+        ("8 Bit Color Conversion", (("Black/White", "bw_points"), ("Gamma", "gamma_8bit"), ("Softclip", "softclip"),
+                                    "-", (None, "input_colorspace"))),
+        ("Long-Lat Conversion", (("Long-Lat Conversion", "llc_enabled", _C), ("Resolution", "llc_resolution"),
+                                 ("Horizontal Angle (Focal Length)", "llc_hangle"))),
+        ("Lens", (("Lens...", "lens_id"), ("Focal Length", "focal_mode", _M), ("Focus Distance", "focus_mode", _M),
+                  "-", (None, "filmback"), (None, "pixel_aspect"))),
+        ("Distortion Grid", (("Grid Color", "grid_color", _M), ("Number of Columns", "grid_columns"),
+                             ("Number of Rows", "grid_rows"), ("Matrix Snapping Mode", "snap_mode", _M),
+                             ("Snapping Noise Limit", "snap_noise"))),
+        ("Camera Constraints", (("Positional Camera Constraint", "pos_constraint", _M),
+                                ("Constraint Orientation", "constraint_axis", _M),
+                                ("Force Camera Path to Y", "force_path_y", _C),
+                                ("Lock X Position Channel", "lock_tx", _C), ("Lock Y Position Channel", "lock_ty", _C),
+                                ("Lock Z Position Channel", "lock_tz", _C), ("Lock X Rotation Channel", "lock_rx", _C),
+                                ("Lock Y Rotation Channel", "lock_ry", _C),
+                                ("Lock Z Rotation Channel", "lock_rz", _C))),
+        ("Autotracking Settings", (("Active Points/Frame", "at_points"), ("Minimum Track Length", "at_min_length"),
+                                   ("Search Interval", "at_interval"), ("Search Area Size (%)", "at_search_pct"),
+                                   ("Pattern Size (%)", "at_pattern_pct"), ("Minimum Distance (%)", "at_min_dist_pct"),
+                                   ("Tracking Sensitivity", "at_sensitivity"),
+                                   ("Compensate Luminance Changes", "at_luma", _C))),
+        ("Autotracking Masks", (("Spline Mask Enabled", "spline_mask_on", _C),
+                                ("Invert Spline Mask", "spline_mask_invert", _C),
+                                ("Image Mask Enabled", "image_mask_on", _C),
+                                ("Invert Image Mask", "image_mask_invert", _C),
+                                ("Browse...", "@browse_mask", _B), ("Pattern", "mask_footage"),
+                                ("Start", "mask_start"), ("End", "mask_end"),
+                                ("Step", "mask_step"), ("Image Type", "mask_type", _M))),
+        ("Synchronization", (("Camera is", "sync_mode", _M), ("Constraints", "sync_constraints", _M),
+                             ("Mirror Points", "mirror_points", _C),
+                             ("Adjust Timeshift", "adjust_timeshift", _C), ("Timeshift", "frame_offset"), "-",
                              (None, "sync_rate"))),
-        ("Stereoscopic", (("Camera is", None, _M), ("Rotation Policy", None, _M), ("Orientation", None, _M),
-                          ("Interocular Distance", "interocular"), ("Vertical Shift", None),
-                          ("Depth Shift", None), "-", (None, "stereo_partner_id"), (None, "convergence"))),
+        ("Stereoscopic", (("Camera is", "stereo_mode", _M), ("Rotation Policy", "stereo_policy", _M),
+                          ("Orientation", "stereo_side", _M),
+                          ("Interocular Distance", "interocular"), ("Vertical Shift", "vertical_shift"),
+                          ("Depth Shift", "depth_shift"), "-", (None, "stereo_partner_id"), (None, "convergence"))),
         ("Rolling Shutter Compensation", (("Rolling Shutter Enabled", "rolling_shutter"),
-                                          ("Framewise Time Shift", "rs_readout"), ("Adjust", None, _C),
-                                          ("(Visualisation Only) Content Distance", None))),
-        ("Image Controls", (("Image Controls", None, _M),)),
+                                          ("Framewise Time Shift", "rs_readout"), ("Adjust", "rs_adjust", _C),
+                                          ("(Visualisation Only) Content Distance", "rs_content_distance"))),
+        ("Image Controls", (("Image Controls", "ic_enabled", _M),)),
     ),
     "group": (
-        ("Point Group", (("Point Group Enabled", None, _C), ("Identifier", "name"), ("Point Group Type", "kind"),
-                         ("Autom. Determine Rootframes", None, _C),
-                         ("Affect Calculation of Synced Cameras", None, _C), "-", (None, "camera_id"))),
-        ("Postfilter", (("Postfilter Mode", None, _M), ("Position", None))),
-        ("Invert Point Cloud", (("Invert Point Cloud Hint Enabled", None, _C), ("Near Point...", None, _B),
-                                ("Far Point...", None, _B))),
-        ("Motion Capturing", (("Overall Motion Extraction", None, _M), ("Point #1...", None, _B),
-                              ("Point #2...", None, _B), ("Point #3...", None, _B))),
+        ("Point Group", (("Point Group Enabled", "enabled", _C), ("Identifier", "name"), ("Point Group Type", "kind"),
+                         ("Autom. Determine Rootframes", "auto_rootframes", _C),
+                         ("Affect Calculation of Synced Cameras", "affect_synced", _C), "-", (None, "camera_id"))),
+        ("Postfilter", (("Postfilter Mode", "~pf_mode", _M), ("Position", "~pf_value"))),
+        ("Invert Point Cloud", (("Invert Point Cloud Hint Enabled", "invert_hint", _C),
+                                ("Near Point...", "@pick_near", _B), ("Far Point...", "@pick_far", _B))),
+        ("Motion Capturing", (("Overall Motion Extraction", "overall_motion", _M), ("Point #1...", "@pick_motion1", _B),
+                              ("Point #2...", "@pick_motion2", _B), ("Point #3...", "@pick_motion3", _B))),
     ),
     "point": (
-        ("Point", (("Identifier", "name"), ("Color", "color"), ("3D Point Color", None, _M),
-                   ("Hide From Display Area", None, _C))),
-        ("2D Tracking", (("Trackingmode", None, _M), ("Direction", None, _M), ("RGB Weights", None),
-                         ("Blurring", None, _M), ("Deep Tracking", None),
-                         ("Compensate Luminance Changes", None, _C), ("Reference Pattern", None, _M),
-                         ("Rotate Reference Pattern", None, _C), ("Scale Reference Pattern", None, _C),
-                         ("Create Keyframes While Tracking", None, _C), ("Sensitivity", None),
-                         ("Stop Low Quality Tracking", None, _C), ("Spline Tracking Boxes", None, _C))),
-        ("3D Calculation", (("Calculation", "passive"), ("Triangulation Behaviour", None, _M),
+        ("Point", (("Identifier", "name"), ("Color", "color"), ("3D Point Color", "color3d", _M),
+                   ("Hide From Display Area", "~hidden", _C))),
+        ("2D Tracking", (("Trackingmode", "~ts_mode", _M), ("Direction", "~ts_direction", _M),
+                         ("RGB Weights", "~ts_rgb"), ("Blurring", "~ts_blur", _M), ("Deep Tracking", "~ts_deep"),
+                         ("Compensate Luminance Changes", "~ts_luma", _C), ("Reference Pattern", "~ts_template", _M),
+                         ("Rotate Reference Pattern", "~ts_ref_rotate", _C),
+                         ("Scale Reference Pattern", "~ts_ref_scale", _C),
+                         ("Create Keyframes While Tracking", "~ts_keys_while", _C), ("Sensitivity", "~ts_min_quality"),
+                         ("Stop Low Quality Tracking", "~ts_stop_low", _C),
+                         ("Spline Tracking Boxes", "~ts_spline_boxes", _C))),
+        ("3D Calculation", (("Calculation", "passive"), ("Triangulation Behaviour", "triangulation", _M),
                             ("Survey Type", "survey"), ("Position XYZ", "survey_pos"),
-                            ("Approx. Survey Radius", None), ("Infinitely Distant", None, _C),
-                            ("Valid", None, _M), ("Point Weighting", None, _M), ("Static Weight", None),
-                            ("Position Weight Blending", None, _C), ("Timeline Weight Blending", None, _C),
-                            ("Mocap Z-Depth Filter", None), "-", ("Approx. Survey Weight", "survey_weight"),
+                            ("Approx. Survey Radius", "survey_radius"), ("Infinitely Distant", "infinite", _C),
+                            ("Valid", "valid_mode", _M), ("Point Weighting", "~w_mode", _M),
+                            ("Static Weight", "~w_weight"),
+                            ("Position Weight Blending", "~w_position", _C),
+                            ("Timeline Weight Blending", "~w_timeline", _C),
+                            ("Mocap Z-Depth Filter", "mocap_zfilter"), "-", ("Approx. Survey Weight", "survey_weight"),
                             ("Survey Source", "survey_source"))),
     ),
     "mesh": (
         ("3D Model", (("Identifier", "name"), ("Model Contains Survey Data", "survey"),
-                      ("Is Reference Only", None, _C), ("Inherit Positions From Regular Points", None, _C),
-                      ("Performance Rendering", None, _C), ("Rendering Quality", None),
-                      ("Proxy Geometry", None, _M), ("Import...", "source"))),
-        ("Rendering", (("Show 3D Model", None, _B), ("Red", None), ("Green", None), ("Blue", None),
-                       ("Alpha", None), ("Per Vertex Colors", None, _C), ("Texture Mapping", None, _M),
-                       ("UV Map...", None), ("Show Points", None, _C), ("Show Lines", None, _C),
-                       ("Show Polygons", None, _C), ("Hidden Lines", None, _C), ("Backface Culling", None, _M),
+                      ("Is Reference Only", "reference_only", _C),
+                      ("Inherit Positions From Regular Points", "inherit_positions", _C),
+                      ("Performance Rendering", "performance", _C), ("Rendering Quality", "quality"),
+                      ("Proxy Geometry", "proxy", _M), ("Import...", "source"))),
+        ("Rendering", (("Show 3D Model", "@toggle_mesh", _B), ("Red", "~rgb_r"), ("Green", "~rgb_g"),
+                       ("Blue", "~rgb_b"), ("Alpha", "alpha"), ("Per Vertex Colors", "vertex_colors", _C),
+                       ("Texture Mapping", "texture_mapping", _M), ("UV Map...", "uv_map"),
+                       ("Show Points", "show_points", _C), ("Show Lines", "show_lines", _C),
+                       ("Show Polygons", "show_polygons", _C), ("Hidden Lines", "hidden_lines", _C),
+                       ("Backface Culling", "culling", _M),
                        "-", ("Display Mode", "display"), ("Color", "color"))),
-        ("Point Snapping", (("Snap To Point", None, _C), ("Browse...", None, _B))),
-        ("Statistics", (("Points/Lines/Polygons", None),)),
+        ("Point Snapping", (("Snap To Point", "snap_to_point", _C), ("Browse...", "@pick_snap_point", _B))),
+        ("Statistics", (("Points/Lines/Polygons", "~stats"),)),
     ),
     "lens": (
         ("Lens", (("Identifier", "name"),)),
-        ("Focal Length", (("Filmback Width", None), ("Filmback Height", None), ("Focal Length", "focal_mm"),
-                          ("Film Aspect", None), ("Lens Center Offset X/Y", "center_offset"))),
-        ("Angle of View", (("Horizontal Angle", None), ("Vertical Angle", None))),
-        ("Pixel Aspect", (("Pixel Aspect", None),)),
+        ("Focal Length", (("Filmback Width", "~fb_w"), ("Filmback Height", "~fb_h"), ("Focal Length", "focal_mm"),
+                          ("Film Aspect", "~film_aspect"), ("Lens Center Offset X/Y", "center_offset"))),
+        ("Angle of View", (("Horizontal Angle", "~h_angle"), ("Vertical Angle", "~v_angle"))),
+        ("Pixel Aspect", (("Pixel Aspect", "~pixel_aspect"),)),
         ("Custom Parameters", (("Focus Distance", "focus_m"),)),
-        ("Lens Distortion", (("Lens Distortion Model", "model"), ("Dynamic Lens Distortion", None, _M), "-",
+        ("Lens Distortion", (("Lens Distortion Model", "model"), ("Dynamic Lens Distortion", "dynamic_mode", _M), "-",
                              ("Anamorphic Squeeze", "squeeze"))),
     ),
 }
@@ -208,6 +266,25 @@ NOT_YET = "Not in RexJaw yet"
 COLORS_3DE = (("Red", "#ff3333"), ("Green", "#33ff33"), ("Blue", "#3399ff"), ("Yellow", "#ffcc33"),
               ("Black", "#000000"), ("White", "#ffffff"), ("Gray", "#888888"), ("Purple", "#cc33ff"),
               ("Cyan", "#33ffff"), ("Magenta", "#ff33cc"), ("Orange", "#ff7f00"))
+
+
+# Preferences > Defaults: Filmback / Focal Length / Focus Distance Units (shown; stored mm / mm / m)
+UNIT_ROWS = {"filmback": "filmback", "~fb_w": "filmback", "~fb_h": "filmback", "focal_mm": "focal",
+             "focus_m": "focus"}
+TO_UNIT = {"filmback": {"mm": 1.0, "cm": 0.1, "in": 1 / 25.4}, "focal": {"mm": 1.0, "cm": 0.1, "in": 1 / 25.4},
+           "focus": {"m": 1.0, "cm": 100.0, "mm": 1000.0, "ft": 1 / 0.3048, "in": 1 / 0.0254}}
+
+
+def display_factor(name: str) -> tuple[float, str]:
+    """(stored value * factor = shown value, unit shown) of an attribute row."""
+    from rexjaw.ui.start_dirs import UNITS
+
+    cat = UNIT_ROWS.get(name)
+    if cat is None:
+        return 1.0, ""
+    u = UNITS.get(cat, "")
+    f = TO_UNIT[cat].get(u)
+    return (f, u) if f is not None and f != 1.0 else (1.0, "")
 
 
 class _Field:
@@ -236,6 +313,9 @@ class AttributeEditor(QWidget):
         # such as "colorspace" and "layer"; set by the main window.
         self.choice_providers: dict[str, Callable[[Node], list[tuple[str, str]]]] = {}
         self.browse_footage: Callable[[str], None] | None = None   # set by the main window
+        # 3DE's button rows ("Near Point...", "Browse..."): key -> fn(node ids); set by extensions
+        self.row_actions: dict[str, Callable[[list[str]], None]] = {}
+        self._virtual: dict[str, Any] = {}       # "~name" rows of the shown kind (attr_virtual.py)
         self.ids: list[str] = []
         # Extra sections from extensions: fn(nodes) -> (title, widget) or None. The
         # widget may have refresh(); it is called whenever the project changes.
@@ -245,6 +325,7 @@ class AttributeEditor(QWidget):
         self._seen_sections: set[tuple[str, str]] = set()
         self.section_heads: dict[str, QPushButton] = {}
         self.fields: dict[str, _Field] = {}
+        self._scale: dict[str, float] = {}       # rows shown in other units (Preferences)
         # kind -> ids last selected of that kind, for the tabs
         self.remembered: dict[str, list[str]] = {}
         # kind -> id of the node a tab shows when nothing of that kind was
@@ -304,7 +385,10 @@ class AttributeEditor(QWidget):
         if nodes:
             kind = nodes[0].KIND
             self.remembered[kind] = [n.id for n in nodes]
-            self._show_tab(kind)
+            from rexjaw.ui.start_dirs import FLAGS
+
+            if FLAGS.get("switch_attr_tab", True):        # Preferences: Switch Attribute Tab Instantly
+                self._show_tab(kind)
         self._build()
 
     def _show_tab(self, kind: str) -> None:
@@ -368,6 +452,7 @@ class AttributeEditor(QWidget):
                 w.hide()           # it is only deleted later
                 w.deleteLater()
         self.fields.clear()
+        self._scale.clear()
         self.section_heads = {}
         self.extra_widgets = []
         nodes = self._nodes()
@@ -464,7 +549,20 @@ class AttributeEditor(QWidget):
     def _row(self, form: QFormLayout, label: str, spec: AttrSpec, in_value: bool = False) -> None:
         """One attribute row. ``in_value``: the unit goes in the value ("30.0000 mm",
         as 3DE writes it), not in the label."""
+        f, u = display_factor(spec.name)
+        if f != 1.0:
+            import dataclasses
+
+            spec = dataclasses.replace(
+                spec, unit=u, decimals=max(spec.decimals, 4),
+                minimum=None if spec.minimum is None else spec.minimum * f,
+                maximum=None if spec.maximum is None else spec.maximum * f)
+            self._scale[spec.name] = f
         fld = self._make_field(spec)
+        if f != 1.0:
+            raw = fld.setter
+            fld.setter = (lambda v, raw=raw, f=f: raw(tuple(float(x) * f for x in v)
+                                                      if isinstance(v, (tuple, list)) else float(v) * f))
         spins = [w for w in fld.signals if isinstance(w, (QSpinBox, QDoubleSpinBox))] if in_value else []
         for w in spins:
             w.setSuffix(f" {spec.unit}")
@@ -493,9 +591,20 @@ class AttributeEditor(QWidget):
             x.setProperty("pending", True)
         form.addRow(lab, w)
 
+    def _action_row(self, form: QFormLayout, label: str, key: str) -> None:
+        """A 3DE button row: runs row_actions[key] on the shown nodes."""
+        b = QPushButton(label)
+        b.setFocusPolicy(Qt.NoFocus)
+        fn = self.row_actions.get(key)
+        b.setEnabled(fn is not None and bool(self.ids))
+        if fn is not None:
+            b.clicked.connect(lambda _c=False, fn=fn: (fn(list(self.ids)), self.refresh()))
+        form.addRow(self._label(""), b)
+
     def _layout_3de(self, kind: str, specs: dict, boxes: dict) -> set[str]:
         """3DE's sections and rows (LAYOUT_3DE); returns the attributes placed."""
         placed: set[str] = set()
+        self._virtual = {}
         for section, rows in LAYOUT_3DE.get(kind, ()):
             has = any(isinstance(r, tuple) and isinstance(r[1], (str, tuple)) and
                       all(a in specs for a in ((r[1],) if isinstance(r[1], str) else r[1]))
@@ -527,6 +636,20 @@ class AttributeEditor(QWidget):
                     self.fields["footage"] = fld
                     placed.add("footage")
                     continue
+                if isinstance(attr, str) and attr.startswith("@"):
+                    self._action_row(form, label, attr[1:])
+                    continue
+                if isinstance(attr, str) and attr.startswith("~"):
+                    from rexjaw.ui.attr_virtual import VIRTUAL
+
+                    v = VIRTUAL.get(kind, {}).get(attr)
+                    if v is None:
+                        self._pending(form, kind, label, look[0] if look else "")
+                        continue
+                    if v.spec.readonly and len(self.ids) > 1:
+                        continue
+                    self._virtual[attr] = v
+                    specs = {**specs, attr: v.spec}
                 attrs = (attr,) if isinstance(attr, str) else tuple(attr or ())
                 got = [specs[a] for a in attrs if a in specs]
                 if not attrs or (not got and not extra):
@@ -599,6 +722,13 @@ class AttributeEditor(QWidget):
         if n0.KIND == "project" and not self.notes.hasFocus() and self.notes.toPlainText() != n0.notes:
             self.notes.setPlainText(n0.notes)
         for name, fld in self.fields.items():
+            v = self._virtual.get(name)
+            if v is not None:
+                try:
+                    fld.show(v.get(self.session.project, n0))
+                except Exception:          # a virtual row must never break the editor
+                    log.exception("attribute row %s", name)
+                continue
             fld.show(getattr(n0, name))
         for w in self.extra_widgets:
             fn = getattr(w, "refresh", None)
@@ -608,7 +738,20 @@ class AttributeEditor(QWidget):
     # ------------------------------------------------------------------ commit
 
     def _commit(self, attr: str, value: Any) -> None:
+        f = self._scale.get(attr, 1.0)
+        if f != 1.0:                                   # shown in the preferences' units: back to stored ones
+            value = tuple(float(x) / f for x in value) if isinstance(value, (tuple, list)) else float(value) / f
         nodes = self._nodes()
+        v = self._virtual.get(attr)
+        if v is not None:
+            try:
+                cmds = v.cmds(self.session.project, nodes, value)
+                if cmds:
+                    self.session.batch(f"Set {v.spec.label}", cmds)
+            except (ValueError, KeyError) as exc:
+                log.warning("%s", exc)
+            self.refresh()
+            return
         edits = [(n.id, attr, value) for n in nodes if getattr(n, attr) != value]
         if not edits:
             return

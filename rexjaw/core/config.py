@@ -68,6 +68,41 @@ class Prefs:
     heavy_display_tris: int = 300_000  # lidar scans: triangles drawn over the plate (3D views 10x); 0 = all
     startup_environment: str = ""     # Configure Environments > Make Startup ("" = as left)
     backups: int = 0                  # older copies kept next to the project on save (name.rjt~1 ...)
+    # 3DE's File Paths
+    path_projects: str = ""
+    path_images: str = ""
+    path_python: str = ""
+    path_objs: str = ""
+    texteditor: str = ""              # command; "" = the system's editor
+    # 3DE's Look And Feel
+    transparency: int = 0             # % see-through of floating windows
+    brightness: int = 0               # -50..50 % lighter / darker interface
+    widget_size: int = 0              # interface font size in points, 0 = as the look has it
+    display_bg: str = ""              # Display Area Background (#rrggbb), "" = the look's
+    collapse_menus: bool = False      # window header menus in one menu button
+    auto_close_progress: bool = True  # progress windows close when the work is done
+    auto_save_layout: bool = True     # the window layout is kept on exit
+    latest_scripts_only: bool = False  # Python > Installed Scripts: newest version of each only
+    switch_attr_tab: bool = True      # the Attribute Editor shows the tab of what is selected
+    # 3DE's Defaults
+    default_gamma: float = 1.0        # new cameras: 8 bit conversion gamma
+    default_softclip: float = 0.0     # new cameras: 8 bit conversion softclip
+    default_clip: list[float] | None = None   # new projects: [near, far] clipping planes, None = as is
+    filmback_units: str = "mm"        # Attribute Editor display units
+    focal_units: str = "mm"
+    focus_units: str = "m"
+    compensate_luminance: bool = False  # new points track with luminance changes compensated
+    # 3DE's System
+    anaglyph_correction: float = 0.0  # Overview anaglyph: 0 colour, 1 grey (less ghosting)
+    auto_cpus: bool = True            # decoding processes chosen automatically
+    auto_ram: bool = False            # decoded frame cache sized automatically
+    legacy_gl: bool = False           # Use Legacy OpenGL Image Rendering: image controls on the CPU
+    # 3DE's Network Calculation (rexjaw.core.netcalc)
+    net_mode: str = "off"             # off | send | node
+    net_allow: bool = False           # Allow For Network Calculation
+    net_port: int = 31410
+    net_host: str = ""                # the calculation node to send work to
+    net_ranges: list[list[str]] | None = None   # [[address, netmask] x3] a node accepts work from
 
     @classmethod
     def load(cls) -> "Prefs":

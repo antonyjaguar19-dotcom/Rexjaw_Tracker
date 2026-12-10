@@ -62,6 +62,7 @@ class ChannelTree(QWidget):
         # Curve Editor > View > 3D Rot/Pos Curves: the unfiltered solve (raw:) and the filtered curves
         self.show_raw = True
         self.show_filtered = True
+        self.show_global = False       # object groups: world-space curves (Show Curves in Global Space)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search channels")
         self.search.setClearButtonEnabled(True)
@@ -139,11 +140,13 @@ class ChannelTree(QWidget):
         return out
 
     def _rotpos(self, node, chs: list[str]) -> list[str]:
-        from rexjaw.core.curves.channels import RAW
+        from rexjaw.core.curves.channels import GLOBAL, RAW
 
+        motion = ("tx", "ty", "tz", "rx", "ry", "rz")
+        if self.show_global and node.KIND == "group" and getattr(node, "kind", "") == "object":
+            chs = [GLOBAL + c if c in motion else c for c in chs]
         if self.show_raw and self.show_filtered:
             return chs
-        motion = ("tx", "ty", "tz", "rx", "ry", "rz")
         out = []
         for ch in chs:
             if ch.startswith(RAW) and ch[len(RAW):] in motion and not self.show_raw:

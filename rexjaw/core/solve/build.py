@@ -43,6 +43,8 @@ def plate_size(project, cam, options=None) -> tuple[tuple[int, int], bool]:
 
             seq = detect(cam.footage)
             info = image_io.probe(seq.path(seq.first))
+            if getattr(cam, "exr_import", "") == "data_window":     # the data window is the image
+                return (int(info.data_window[2]), int(info.data_window[3])), True
             return (int(info.width), int(info.height)), True
         except Exception:
             pass
@@ -92,6 +94,7 @@ class Build:
     lock_OCH: np.ndarray = None         # OCH cells on locked frame ranges
     OCH0: np.ndarray = None             # object channels as the project holds them
     passive: list = field(default_factory=list)     # (point, group) triangulated after
+    infinite: list = field(default_factory=list)    # (point, group) infinitely distant: direction only
     mocap: list = field(default_factory=list)
     unknown_size: list = field(default_factory=list)
     messages: list = field(default_factory=list)
@@ -101,6 +104,21 @@ class Build:
     gauge_fixed: bool = False
     obj_gauge_fixed: dict = field(default_factory=dict)
     approx_pts: list = field(default_factory=list)
+    project: object = None              # the project built from (attributes the calc reads later)
+
+
+def _extra_weights(cam, pt, cid, frames, xy, W, H) -> np.ndarray:
+    """Per-observation factor from the Attribute Editor: the camera's Weight
+    and the point's Valid (inside the image only). The point's own weighting
+    (static, quality, blending) is in W_.frame_weights."""
+    n = len(frames)
+    w = np.full(n, float(getattr(cam, "weight", 1.0)))
+    if not n:
+        return w
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    if getattr(pt, "valid_mode", "inside_fov") != "always":
+        w[(xy[:, 0] < 0) | (xy[:, 0] > W) | (xy[:, 1] < 0) | (xy[:, 1] > H)] = 0.0
+    return w
 
 
 def _selected(ids, node_id):
@@ -112,11 +130,14 @@ def build_problem(project, opts) -> Build:
     p.robust = opts.robust_loss
     p.robust_px = float(getattr(opts, "robust_scale_px", 2.0))
     b = Build(p, None, opts)
+    b.project = project
     msgs = b.messages
     sel_cams = list(opts.cameras or [])
     # ------------------------------------------------------------- cameras
     cam_nodes = []
     for cam in project.cameras:
+        if not getattr(cam, "enabled", True):         # Attribute Editor: Camera Enabled off
+            continue
         if _selected(sel_cams, cam.id):
             cam_nodes.append((cam, "solve"))
         elif camera_has_pose(cam):
@@ -139,6 +160,9 @@ def build_problem(project, opts) -> Build:
             frames = frames[:1]
         if cam.kind != "reference":
             frames = frames[(frames >= cam.first_frame) & (frames <= cam.last_frame)]
+            if getattr(cam, "calc_range_on", False):      # Frame Range Calculation
+                lo, hi = sorted(int(round(v)) for v in cam.calc_range)
+                frames = frames[(frames >= lo) & (frames <= hi)]
         st = shot_time(cam, frames)
         if fr is not None and cam.kind != "reference":
             keep = (st >= fr[0]) & (st <= fr[1])
@@ -176,12 +200,17 @@ def build_problem(project, opts) -> Build:
                 keep = ~held
                 frames, st, ch, held = frames[keep], st[keep], ch[keep], held[keep]
         mode = opts.mode if (role == "solve" and cam.kind == "sequence") else "free"
+        pc = getattr(cam, "pos_constraint", "none")       # Positional Camera Constraint
+        if role == "solve" and cam.kind == "sequence" and pc in ("fixed", "nodal") and mode == "free":
+            mode = {"fixed": "fixed_position", "nodal": "nodal"}[pc]
         spec = CamSpec(cam.id, cam.name, W, H, float(cam.filmback[0]), float(cam.pixel_aspect),
                        cam.rotation_order, lens_index[lkey], row0, frames, st, pose_mode=mode,
                        role=role, kind=cam.kind,
                        rs=float(cam.rs_readout) if cam.rolling_shutter else 0.0,
                        io=float(getattr(cam, "interocular", 0.0)),
-                       conv=float(getattr(cam, "convergence", 0.0)))
+                       conv=float(getattr(cam, "convergence", 0.0)),
+                       vshift=float(getattr(cam, "vertical_shift", 0.0)),
+                       dshift=float(getattr(cam, "depth_shift", 0.0)))
         p.cams.append(spec)
         b.cam_nodes.append(cam)
         CH_rows.append(ch)
@@ -208,7 +237,13 @@ def build_problem(project, opts) -> Build:
         # the camera listed first in the project is the rig master
         if partner.stereo_partner_id == cam.id and j < i:
             continue
+        if getattr(cam, "stereo_policy", "converged") == "free":     # Rotation Policy: each eye solved on its own
+            continue
+        if getattr(cam, "stereo_policy", "converged") == "parallel":  # parallel eyes: no convergence
+            p.cams[i].conv = 0.0
         p.cams[j].master = i
+        p.cams[j].vshift = float(getattr(partner, "vertical_shift", 0.0)) or p.cams[i].vshift
+        p.cams[j].dshift = float(getattr(partner, "depth_shift", 0.0)) or p.cams[i].dshift
         p.cams[j].pose_mode = "free"
     # ---------------------------------------------------------------- globals
     fCH = np.zeros(CH.shape, bool)
@@ -254,12 +289,20 @@ def build_problem(project, opts) -> Build:
         solve_rows = ~b.held_row[r]
         if c.role != "solve":
             continue
-        if opts.solve_rolling_shutter and cam.rolling_shutter and "rs_readout" not in cam.locked \
-                and c.kind == "sequence":
+        if (opts.solve_rolling_shutter or getattr(cam, "rs_adjust", False)) and cam.rolling_shutter \
+                and "rs_readout" not in cam.locked and c.kind == "sequence":
             c.g_rs = add_g(f"rs:{cam.name}", c.rs, True, [i])
         elif opts.solve_rolling_shutter and not cam.rolling_shutter:
             msgs.append(f"{cam.name}: rolling shutter is off on this camera; readout not solved")
         free = np.array([ch not in cam.locked for ch in CAM_CH])
+        ax = {"x": 0, "y": 1, "z": 2}.get(getattr(cam, "constraint_axis", "y"), 1)
+        if getattr(cam, "force_path_y", False):         # Force Camera Path to Y: height held
+            free[1] = False
+        pc = getattr(cam, "pos_constraint", "none")
+        if pc == "plane":                               # on the plane across the axis
+            free[ax] = False
+        elif pc == "line":                              # on the line along the axis
+            free[[k for k in range(3) if k != ax]] = False
         if c.master >= 0:
             free[:6] = False
         if c.pose_mode in ("nodal", "nodal_offset", "fixed_position"):
@@ -292,7 +335,7 @@ def build_problem(project, opts) -> Build:
             pair = [i, c.master]
             if "interocular" not in mnode.locked:
                 m.g_io = add_g(f"io:{mnode.name}", m.io, True, pair)
-            if "convergence" not in mnode.locked:
+            if "convergence" not in mnode.locked and getattr(mnode, "stereo_policy", "converged") != "parallel":
                 m.g_conv = add_g(f"conv:{mnode.name}", m.conv, True, pair)
     # --------------------------------------------------------------- groups
     sel_groups = list(opts.groups or [])
@@ -303,6 +346,8 @@ def build_problem(project, opts) -> Build:
     orow0 = 0
     group_obj = {}
     for g in project.groups:
+        if not getattr(g, "enabled", True):             # Point Group Enabled off
+            continue
         selected = _selected(sel_groups, g.id)
         if g.kind == "mocap":
             if selected:
@@ -366,6 +411,9 @@ def build_problem(project, opts) -> Build:
                 continue
             if not pt.passive and W_.excluded(pt):
                 continue
+            if getattr(pt, "infinite", False):          # placed by direction after the calc
+                b.infinite.append((pt, g))
+                continue
             if pt.passive:
                 b.passive.append((pt, g))
                 continue
@@ -392,9 +440,12 @@ def build_problem(project, opts) -> Build:
             pt_known.append(known)
             pt_fixed.append(exact or held)
             if pt.survey == "approximate" and not held:
-                approx.append((len(pts) - 1, pt.survey_pos, pt.survey_weight))
+                # Approx. Survey Radius: the further the point may be off, the weaker the pull
+                rad = float(getattr(pt, "survey_radius", 0.0))
+                approx.append((len(pts) - 1, pt.survey_pos, pt.survey_weight / (1.0 + rad)))
     b.point_nodes = pts
     p.point_ids = [pt.id for pt in pts]
+    p.point_tri = [getattr(pt, "triangulation", "default") for pt in pts]   # Triangulation Behaviour
     p.point_obj = np.array(pt_obj, np.int64)
     p.objs = objs
     PX = np.array(PX, np.float64).reshape(-1, 3)
@@ -406,16 +457,25 @@ def build_problem(project, opts) -> Build:
     b.approx_pts = approx
     # ---------------------------------------------------------- observations
     o_cam, o_row, o_prow, o_orow, o_pt, o_raw, o_w = [], [], [], [], [], [], []
+    # Point Group: Affect Calculation of Synced Cameras off - its points do not
+    # steer secondary (synchronized) cameras
+    no_sync = {pt.id for g in project.groups if not getattr(g, "affect_synced", True) for pt in g.points}
+    synced = {i for i, n in enumerate(b.cam_nodes) if getattr(n, "sync_mode", "") == "secondary"}
     for ii, pt in enumerate(pts):
         oi = pt_obj[ii]
         for cid, tr in pt.tracks.items():
             ci = cam_idx.get(cid)
             if ci is None:
                 continue
+            if ci in synced and pt.id in no_sync:
+                continue
             c = p.cams[ci]
             m = tr.valid.copy()
             fv = tr.frames[m]
             xy = tr.xy[m]
+            if getattr(b.cam_nodes[ci], "mirror_points", False):     # mirrored plate (beam splitter)
+                xy = xy.copy()
+                xy[:, 0] = c.W - xy[:, 0]
             pos = np.searchsorted(c.frames, fv)
             pos = np.minimum(pos, len(c.frames) - 1)
             hit = c.frames[pos] == fv
@@ -444,6 +504,7 @@ def build_problem(project, opts) -> Build:
             # per-frame weight of this point on this camera (static or animated, 0..100);
             # frames weighted 0 are left out of the solve
             wf = W_.frame_weights(pt, cid, c.frames[rows - c.row0], xy, (c.W, c.H))
+            wf = wf * _extra_weights(b.cam_nodes[ci], pt, cid, c.frames[rows - c.row0], xy, c.W, c.H)
             keepw = wf > 0
             rows, prows, orows, xy, wf = rows[keepw], prows[keepw], orows[keepw], xy[keepw], wf[keepw]
             n = len(rows)

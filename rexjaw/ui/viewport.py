@@ -44,8 +44,14 @@ uniform vec2 curve_pts[16];
 uniform int curve_n;     // 0: no curve
 uniform int channel;   // 0 rgb, 1 red, 2 green, 3 blue, 4 alpha, 5 luma
 uniform int invert;
+uniform vec4 chroma[8];   // chroma key picks: rgb, sign (+1 / -1)
+uniform int chroma_n;
+uniform float chroma_tol;
+uniform int chroma_invert;
+uniform float chroma_contrast;
 uniform sampler2D warp;   // optional: plate texture coords per view texel
 uniform int use_warp;
+uniform int passthru;     // 1: the plate texture is already display values (legacy rendering)
 
 vec3 shape(vec3 c) {
     vec3 s;
@@ -89,6 +95,10 @@ void main() {
         }
     }
     vec4 p = texture(plate, suv);
+    if (passthru == 1) {
+        color = vec4(clamp(p.rgb, 0.0, 1.0), 1.0);
+        return;
+    }
     if (sharpen != 0.0) {
         vec3 n = texture(plate, suv + vec2(texel.x, 0.0)).rgb
                + texture(plate, suv - vec2(texel.x, 0.0)).rgb
@@ -112,6 +122,21 @@ void main() {
         else if (channel == 2) c = vec3(c.g);
         else if (channel == 3) c = vec3(c.b);
         else if (channel == 5) c = vec3(dot(c, vec3(0.2126, 0.7152, 0.0722)));
+        if (chroma_n > 0) {
+            vec3 k = clamp(c, 0.0, 1.0);
+            float dp = 1e9;
+            float dm = 1e9;
+            for (int i = 0; i < 8; ++i) {
+                if (i >= chroma_n) break;
+                float d = distance(k, chroma[i].rgb);
+                if (chroma[i].a > 0.0) dp = min(dp, d); else dm = min(dm, d);
+            }
+            float v = clamp(1.0 - dp / max(chroma_tol, 1e-4), 0.0, 1.0);
+            if (dm < dp) v = 0.0;
+            v = clamp((v - 0.5) * (1.0 + 9.0 * chroma_contrast) + 0.5, 0.0, 1.0);
+            if (chroma_invert == 1) v = 1.0 - v;
+            c = vec3(v);
+        }
     }
     if (invert == 1) c = 1.0 - c;
     color = vec4(clamp(c, 0.0, 1.0), 1.0);
@@ -175,6 +200,7 @@ class Viewport2D(QOpenGLWidget):
         self._lut: DisplayLUT | None = None
         self._dirty_lut = False
         self.controls = dict(DEFAULT_CONTROLS)
+        self.legacy = False
         self.frame = 0
         self.missing = False
         self.message = "No footage. Set a camera's footage in the Footage panel."
@@ -275,7 +301,17 @@ class Viewport2D(QOpenGLWidget):
 
     def set_controls(self, controls: dict) -> None:
         self.controls = IC.effective({**DEFAULT_CONTROLS, **controls})
+        if self.legacy and self._image is not None:
+            self._dirty_tex = True
         self.update()
+
+    def set_legacy(self, on: bool) -> None:
+        """Preferences: Use Legacy OpenGL Image Rendering - the image controls and
+        display transform run on the CPU; the GPU only shows the result."""
+        if bool(on) != self.legacy:
+            self.legacy = bool(on)
+            self._dirty_tex = self._image is not None
+            self.update()
 
     def fit(self) -> None:
         self.xf.resize(self.width(), self.height())
@@ -336,7 +372,8 @@ class Viewport2D(QOpenGLWidget):
         self._prog = prog
         for name in ("plate", "lut", "lut_size", "shaper_log", "shaper_range", "texel", "exposure",
                      "gamma", "contrast", "saturation", "sharpen", "channel", "invert", "warp", "use_warp",
-                     "offset", "curve_pts", "curve_n"):
+                     "offset", "curve_pts", "curve_n", "chroma", "chroma_n", "chroma_tol", "chroma_invert",
+                     "chroma_contrast", "passthru"):
             self._uniforms[name] = GL.glGetUniformLocation(prog, name)
 
         self._vao = GL.glGenVertexArrays(1)
@@ -358,7 +395,11 @@ class Viewport2D(QOpenGLWidget):
         self._dirty_lut = True
 
     def _upload_plate(self) -> None:
-        img = np.ascontiguousarray(self._image, dtype=np.float16)
+        src = self._image
+        if self.legacy:
+            rgb = IC.display(src, self.controls, self._lut)
+            src = np.concatenate([rgb, np.ones(rgb.shape[:2] + (1,), np.float32)], axis=-1)
+        img = np.ascontiguousarray(src, dtype=np.float16)
         h, w = img.shape[:2]
         GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
         GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
@@ -499,10 +540,21 @@ class Viewport2D(QOpenGLWidget):
         else:
             GL.glUniform2fv(u["curve_pts"], len(pts), np.ascontiguousarray(pts, np.float32).ravel())
             GL.glUniform1i(u["curve_n"], len(pts))
+        picks = IC.parse_chroma(c.get("ic_chroma", ""))
+        if any(sg > 0 for sg, _c in picks):
+            arr = np.array([[*col, float(sg)] for sg, col in picks], np.float32)
+            GL.glUniform4fv(u["chroma"], len(arr), arr.ravel())
+            GL.glUniform1i(u["chroma_n"], len(arr))
+            GL.glUniform1f(u["chroma_tol"], float(c.get("ic_chroma_tol", 0.15)))
+            GL.glUniform1i(u["chroma_invert"], int(bool(c.get("ic_chroma_invert", False))))
+            GL.glUniform1f(u["chroma_contrast"], float(c.get("ic_chroma_contrast", 0.0)))
+        else:
+            GL.glUniform1i(u["chroma_n"], 0)
         GL.glActiveTexture(GL.GL_TEXTURE2)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self._warp_tex)
         GL.glUniform1i(u["warp"], 2)
         GL.glUniform1i(u["use_warp"], int(warped))
+        GL.glUniform1i(u["passthru"], int(self.legacy))
         GL.glBindVertexArray(self._vao)
         GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
         GL.glBindVertexArray(0)

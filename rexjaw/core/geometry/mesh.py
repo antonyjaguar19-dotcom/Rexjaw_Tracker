@@ -33,6 +33,7 @@ class MeshData:
     name: str = ""
     uv: np.ndarray | None = None
     parts: list[str] = field(default_factory=list)
+    colors: np.ndarray | None = None          # (N, 3) per vertex colours 0..1 (OBJ "v x y z r g b")
 
     @classmethod
     def from_polygons(cls, vertices, polygons, name: str = "") -> "MeshData":

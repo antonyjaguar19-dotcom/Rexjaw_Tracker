@@ -130,7 +130,7 @@ class MainWindow(QMainWindow):
         # plates and colour
         from rexjaw.core.decode_pool import default_process_count
 
-        n = self.prefs.decode_processes
+        n = 0 if self.prefs.auto_cpus else self.prefs.decode_processes      # Autom. Determine # CPUs
         procs = default_process_count() if n == 0 else max(0, n)
         from rexjaw.core.resources import safe_cache_mb
 
@@ -236,11 +236,14 @@ class MainWindow(QMainWindow):
         self.footage.cache_whole_range.connect(self._cache_range)
         self.footage.cache_cleared.connect(self._pause_fill)
         self.image_controls.preview.connect(self._set_view_controls)
+        self.image_controls.playback = self.playback
+        self.playback.frame_changed.connect(self._animated_controls)
         self.playback.frame_changed.connect(self._show_frame)
         self.playback_bar.proxy_changed.connect(lambda _p: self._show_frame(self.playback.frame))
         self.viewport.pixel_hover.connect(self._pixel_readout)
 
         self.reg = ActionRegistry(self, hotkeys or Hotkeys.load())
+        self.image_controls.actions = self.reg.actions
         self._build_actions()
         self._build_menus()
         self._build_toolbar()
@@ -1094,16 +1097,99 @@ class MainWindow(QMainWindow):
         self.viewport.wheel_zoom = float(self.prefs.wheel_zoom)
         self.viewport.wheel_invert = bool(self.prefs.wheel_invert)
         _TIPS.on = bool(self.prefs.tooltips)
+        self._apply_look_prefs()
         if getattr(self, "view3d", None) is not None:       # heavy model display limit
             self.view3d.changed.emit()
         self.viewport.update()
+
+    def _apply_look_prefs(self) -> None:
+        """Preferences: File Paths, Look And Feel, display units, anaglyph."""
+        from PySide6.QtGui import QColor, QPalette
+
+        from rexjaw.ui import start_dirs as SD
+        from rexjaw.ui import theme as _th
+
+        pf = self.prefs
+        SD.DIRS.update(projects=pf.path_projects, images=pf.path_images, python=pf.path_python, objs=pf.path_objs)
+        SD.TEXTEDITOR["command"] = pf.texteditor
+        collapse_changed = SD.FLAGS.get("collapse_menus") != pf.collapse_menus
+        SD.FLAGS.update(collapse_menus=pf.collapse_menus, auto_close_progress=pf.auto_close_progress,
+                        latest_scripts_only=pf.latest_scripts_only, switch_attr_tab=pf.switch_attr_tab)
+        units_changed = SD.UNITS != {"filmback": pf.filmback_units, "focal": pf.focal_units,
+                                     "focus": pf.focus_units}
+        SD.UNITS.update(filmback=pf.filmback_units, focal=pf.focal_units, focus=pf.focus_units)
+        SD.NUMBERS["anaglyph_correction"] = float(pf.anaglyph_correction)
+        app = QApplication.instance()
+        if app is not None:
+            base = getattr(self, "_base_font_pt", None)
+            if base is None:
+                base = self._base_font_pt = app.font().pointSizeF()
+            f = app.font()
+            f.setPointSizeF(float(pf.widget_size) if pf.widget_size > 0 else base)
+            app.setFont(f)
+            pal0 = getattr(self, "_base_palette", None)
+            if pal0 is None:
+                pal0 = self._base_palette = QPalette(app.palette())
+            pal = QPalette(pal0)
+            if pf.brightness:
+                for role in (QPalette.Window, QPalette.Base, QPalette.Button, QPalette.AlternateBase):
+                    c = pal.color(role)
+                    pal.setColor(role, c.lighter(100 + pf.brightness) if pf.brightness > 0
+                                 else c.darker(100 - pf.brightness))
+            app.setPalette(pal)
+        if not hasattr(self, "_look_bg"):
+            self._look_bg = (_th.VIEW_BG, _th.VIEW3D_BG)
+        if pf.display_bg and QColor(pf.display_bg).isValid():
+            _th.VIEW_BG = _th.VIEW3D_BG = pf.display_bg
+        else:
+            _th.VIEW_BG, _th.VIEW3D_BG = self._look_bg
+        for d in self.findChildren(QDockWidget):
+            self._dock_opacity(d)
+        if collapse_changed and getattr(self, "view_area", None) is not None:
+            self.view_area.menu_version = getattr(self.view_area, "menu_version", 0) + 1
+            self.view_area.refresh_headers()
+        if units_changed and getattr(self, "attrs", None) is not None:
+            self.attrs._build()
+        self.viewport.set_legacy(bool(pf.legacy_gl))            # Use Legacy OpenGL Image Rendering
+        self._apply_network()
+
+    def _apply_network(self) -> None:
+        """Preferences > Network Calculation: where solves run; this RexJaw as a calculation node."""
+        from rexjaw.core import netcalc
+
+        pf = self.prefs
+        netcalc.CLIENT.update(enabled=bool(pf.net_allow), mode=pf.net_mode, host=pf.net_host, port=int(pf.net_port))
+        want = (int(pf.net_port), tuple(tuple(r) for r in (pf.net_ranges or []))) \
+            if pf.net_allow and pf.net_mode == "node" else None
+        node = getattr(self, "_calc_node", None)
+        if node is not None and getattr(self, "_calc_node_key", None) != want:
+            node.stop()
+            self._calc_node = node = None
+        if want is not None and node is None:
+            try:
+                self._calc_node = netcalc.CalcNode(want[0], want[1])
+                self._calc_node_key = want
+            except OSError as exc:
+                log.warning("network calculation node could not listen on port %s: %s", want[0], exc)
+
+    def _dock_opacity(self, dock) -> None:
+        t = int(getattr(self.prefs, "transparency", 0))
+        dock.setWindowOpacity(1.0 - t / 100.0 if dock.isFloating() else 1.0)
+        if not dock.property("rjOpacityHooked"):
+            dock.setProperty("rjOpacityHooked", True)
+            dock.topLevelChanged.connect(lambda _f, d=dock: self._dock_opacity(d))
 
     def _decoded_mb(self) -> int:
         """Budget of decoded frames: the frame cache size, held to a playback /
         tracking window when the image buffers keep the plate."""
         from rexjaw.core.resources import safe_cache_mb
 
-        mb = safe_cache_mb(self.prefs.cache_mb)
+        if getattr(self.prefs, "auto_ram", False):                       # Autom. Determine Ram
+            from rexjaw.core.resources import total_ram_mb
+
+            mb = safe_cache_mb(max(1024, int((total_ram_mb() or 16384) * 0.4)))
+        else:
+            mb = safe_cache_mb(self.prefs.cache_mb)
         return min(mb, _DECODED_MB_WITH_BUFFERS) if self.prefs.buffer_enabled else mb
 
     def _buffer_colour(self, cam: Camera) -> tuple[str, object]:
@@ -1230,6 +1316,14 @@ class MainWindow(QMainWindow):
             self.viewport.set_image(None, 0)
             return
         self.playback.fps = cam.fps
+        self.playback.frame_step = max(1, int(getattr(cam, "frame_step", 1)))
+        base = int(getattr(cam, "frame_number_base", 0))
+        fb = self.playback_bar.frame_box
+        off = base - cam.first_frame if base else 0
+        if fb.offset != off:
+            fb.offset = off
+            fb.setValue(fb.value())
+            fb.lineEdit().setText(fb.textFromValue(fb.value()))
         # Reset the playback range only when the camera or its footage range
         # changes, so an In/Out set by the artist survives other edits.
         rng = (cam.id, cam.first_frame, cam.last_frame)
@@ -1274,9 +1368,17 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- frames
 
+    def _proxy_for(self, cam) -> int:
+        """Display proxy: the playback bar's, or the camera's Proxy Footage
+        (Attribute Editor) when that is coarser."""
+        f = self.playback_bar.proxy_factor
+        own = {"1:2": 2, "1:4": 4, "1:8": 8}.get(getattr(cam, "proxy", "off"), 1) if cam is not None else 1
+        hook = getattr(self, "proxy_hook", None)          # Overview > Cache Resolution
+        return max(int(f), own, int(hook()) if hook is not None else 1)
+
     def _key(self, frame: int):
         cam = self.active_camera()
-        return None if cam is None else self.plates.key(cam, frame, self.playback_bar.proxy_factor)
+        return None if cam is None else self.plates.key(cam, frame, self._proxy_for(cam))
 
     def _frame_is_ready(self, frame: int) -> bool:
         k = self._key(frame)
@@ -1287,13 +1389,16 @@ class MainWindow(QMainWindow):
         if cam is None or not cam.footage:
             self.viewport.set_image(None, frame)
             return
-        proxy = self.playback_bar.proxy_factor
+        proxy = self._proxy_for(cam)
         k = self.plates.key(cam, frame, proxy)
         if k is None:
             self.viewport.message = f"Footage not found: {cam.footage}"
             self.viewport.set_image(None, frame)
             return
         img = self.plates.cache.get(k)
+        hook = getattr(self, "anaglyph_hook", None)
+        if img is not None and hook is not None:
+            img = hook(cam, frame, proxy, img)            # Overview > Anaglyph Stereoscopic Rendering
         if img is not None:
             self.viewport.set_image(img, frame, proxy)
         elif self.plates.is_missing(cam, frame, proxy):
@@ -1344,7 +1449,7 @@ class MainWindow(QMainWindow):
         cam = self.active_camera()
         if cam is None or not cam.footage or self._fill_paused or not self.isVisible():
             return
-        proxy = self.playback_bar.proxy_factor
+        proxy = self._proxy_for(cam)
         if self.plates.buffering():
             # the whole range into the image buffers (decoded once, kept compressed),
             # decoded frames only around the playhead
@@ -1371,7 +1476,7 @@ class MainWindow(QMainWindow):
         if pi is None:
             return
         self._fill_paused = False
-        proxy = self.playback_bar.proxy_factor
+        proxy = self._proxy_for(cam)
         self.plates.buffer_frames(cam, list(pi.sequence.frames), proxy)
         k = self.plates.key(cam, pi.sequence.first, proxy)
         self.buffers.open_file(k, (pi.info.height // proxy, pi.info.width // proxy))
@@ -1383,7 +1488,7 @@ class MainWindow(QMainWindow):
         pi = self.plates.plate(cam.footage) if cam is not None and cam.footage else None
         if pi is None or not self.plates.buffering():
             return
-        proxy = self.playback_bar.proxy_factor
+        proxy = self._proxy_for(cam)
         n = self.buffers.import_file(lambda f: self.plates.key(cam, f, proxy), pi.sequence.frames)
         self.statusBar().showMessage(f"Imported {n} buffered frames" + (
             "" if n else ": no buffer compression file for this camera yet (Export Buffer Compression File)"), 6000)
@@ -1424,12 +1529,12 @@ class MainWindow(QMainWindow):
     def _refresh_cache_views(self) -> None:
         cam = self.active_camera()
         if cam is not None and self.isVisible():
-            cached = self.plates.cached_frames(cam, self.playback_bar.proxy_factor)
+            cached = self.plates.cached_frames(cam, self._proxy_for(cam))
             self.playback_bar.strip.set_state(self.playback.first, self.playback.last, cached)
             pi = self.plates.plate(cam.footage)
             rng = range(self.playback.first, self.playback.last + 1)
             total = sum(1 for f in rng if pi.sequence.has(f)) if pi is not None else 0
-            proxy = self.playback_bar.proxy_factor
+            proxy = self._proxy_for(cam)
             fits = self.plates.buffer_capacity(cam, proxy) if self.plates.buffering() \
                 else self.plates.capacity(cam, proxy)
             self.footage.set_cache_state(sum(1 for f in cached if f in rng), total, fits,
@@ -1449,8 +1554,19 @@ class MainWindow(QMainWindow):
         shown as it is; the tracking boxes (zoom views, tracker) still use them."""
         mt = getattr(self, "manual_tracking", None)
         boxes_only = bool(getattr(getattr(mt, "o", None), "ictrl_boxes", False))
-        on = self.reg["view.image_controls"].isChecked() and not boxes_only
+        cam = self.active_camera()
+        own = getattr(cam, "ic_enabled", "on") != "off"          # the camera's Image Controls menu
+        on = self.reg["view.image_controls"].isChecked() and not boxes_only and own
         self.viewport.set_controls(values if on else {})
+
+    def _animated_controls(self, _f=None) -> None:
+        """Image controls keyed over time (Image Controls Animation Tool)
+        follow the frame."""
+        from rexjaw.core import image_controls as IC
+
+        cam = self.active_camera()
+        if cam is not None and IC.animated(cam):
+            self._set_view_controls(self.image_controls.values())
 
     def _toggle_image_controls(self) -> None:
         self._set_view_controls(self.image_controls.values())
@@ -1490,6 +1606,14 @@ class MainWindow(QMainWindow):
             self.playback.stop()
             self.session.new()
             self.session.project.units = self.prefs.units
+            clip = self.prefs.default_clip                       # Preferences: Default Clipping Planes
+            if clip:
+                for a in ("clip_near_lineup", "clip_near_3d"):
+                    if hasattr(self.session.project, a) and clip[0] > 0:
+                        setattr(self.session.project, a, float(clip[0]))
+                for a in ("clip_far_lineup", "clip_far_3d"):
+                    if hasattr(self.session.project, a) and clip[1] > 0:
+                        setattr(self.session.project, a, float(clip[1]))
             self.session.undo_stack.set_clean()
             log.info("New project")
 
@@ -1497,7 +1621,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             return
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", "", _FILTER)
+            from rexjaw.ui.start_dirs import start
+
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", start("projects"), _FILTER)
             if not path:
                 return
         self.playback.stop()
@@ -1516,7 +1642,10 @@ class MainWindow(QMainWindow):
         return self._save_to(self.session.path)
 
     def file_save_as(self) -> bool:
-        start = str(self.session.path or f"{self.session.project.name}{EXTENSION}")
+        from rexjaw.ui.start_dirs import DIRS
+
+        start = str(self.session.path or (Path(DIRS["projects"]) / f"{self.session.project.name}{EXTENSION}"
+                                          if DIRS["projects"] else f"{self.session.project.name}{EXTENSION}"))
         path, _ = QFileDialog.getSaveFileName(self, "Save project", start, _FILTER)
         return bool(path) and self._save_to(Path(path))
 
@@ -1569,6 +1698,11 @@ class MainWindow(QMainWindow):
                 node = s.add_camera(lens_id=lens.id, kind=group_kind or "sequence", fps=float(pf.default_fps),
                                     first_frame=int(pf.default_first_frame),
                                     last_frame=int(pf.default_first_frame) + 99, filmback=pf.filmback())
+                edits = [(node.id, a, v) for a, v in (("gamma_8bit", float(pf.default_gamma)),
+                                                       ("softclip", float(pf.default_softclip)))
+                         if hasattr(node, a) and getattr(node, a) != v]
+                if edits:                                         # Preferences: Default Gamma / Softclip
+                    s.set_attrs(edits, "Camera defaults")
                 self.set_active_camera(node.id)
             elif kind == "group":
                 cam_id = s.project.cameras[0].id if group_kind == "camera" and s.project.cameras else ""
@@ -1579,6 +1713,10 @@ class MainWindow(QMainWindow):
                     QMessageBox.information(self, "No point group", "Create or select a point group first.")
                     return
                 node = s.add_point(group.id)
+                if self.prefs.compensate_luminance:              # Preferences: Compensate Luminance Default
+                    from rexjaw.core.track import data as _D
+
+                    s.batch("Point defaults", _D.set_point_settings_cmds(s.project, [node.id], luma=True))
         except ValueError as exc:
             log.warning("%s", exc)
             return
@@ -1772,8 +1910,12 @@ class MainWindow(QMainWindow):
         self.playback.stop()
         self.cache_timer.stop()
         self.fill_timer.stop()
-        self.layouts.save_current(_LAST)
+        if getattr(self.prefs, "auto_save_layout", True):    # Preferences: Autom. Save Window Layout
+            self.layouts.save_current(_LAST)
         self.autosave.end()
         self.plates.shutdown()
+        if getattr(self, "_calc_node", None) is not None:
+            self._calc_node.stop()
+            self._calc_node = None
         self.log_panel.detach()
         event.accept()

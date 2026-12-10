@@ -105,15 +105,42 @@ def solve(project, options: SolveOptions | None = None, progress=None, cancel=No
         opts = copy.copy(opts)
         opts.solve_focal = True
         notes.append("animated focal (zoom) implies solving the focal length; focal solved per frame")
+    opts, more = _from_attributes(project, opts)
+    notes += more
     t0 = time.perf_counter()
     out = run(project, opts, progress, cancel)
     report, cmds = _results(project, out)
     report.messages[:0] = notes
     cmds += _postfilter(project, opts, report, cmds)
+    from rexjaw.core.solve.after_calc import after_calc
+
+    extra, warn = after_calc(project, cmds)
+    cmds += extra
+    report.warnings += warn
     report.seconds = time.perf_counter() - t0
     if progress is not None:
         progress(1.0, report.summary())
     return SolveResult(report, cmds)
+
+
+def _from_attributes(project, opts):
+    """Calc options the Attribute Editor sets: a camera whose Focal Length is
+    Animated solves a zoom curve; the project's End Finetuning limits the
+    final bundle's iterations."""
+    notes = []
+    sel = set(opts.cameras or [])
+    cams = [c for c in project.cameras if getattr(c, "enabled", True) and (not sel or c.id in sel)]
+    if any(getattr(c, "focal_mode", "fixed") == "animated" for c in cams) and not opts.animated_focal:
+        opts = copy.copy(opts)
+        opts.solve_focal = opts.animated_focal = True
+        notes.append("a camera's focal length is set to Animated (zoom): focal solved per frame")
+    lo = int(getattr(project, "min_end_finetune", 0))
+    hi = int(getattr(project, "zoom_end_finetune" if opts.animated_focal else "max_end_finetune", 50))
+    it = int(np.clip(opts.max_iterations, max(1, lo), max(1, lo, hi)))
+    if it != opts.max_iterations:
+        opts = copy.copy(opts)
+        opts.max_iterations = it
+    return opts, notes
 
 
 def _postfilter(project, opts, report, cmds) -> list[Command]:
@@ -487,7 +514,7 @@ def _row_world_pose(p, st, ci, r):
     R, C = row_pose(p, st, m.row0 + k)
     io = st.G[m.g_io] if m.g_io >= 0 else m.io
     conv = st.G[m.g_conv] if m.g_conv >= 0 else m.conv
-    return R @ axis_matrix(1, np.radians(conv)), C + R[:, 0] * io
+    return R @ axis_matrix(1, np.radians(conv)), C + R[:, 0] * io + R[:, 1] * c.vshift - R[:, 2] * c.dshift
 
 
 def _point_errors(b, out, pt, X_at):

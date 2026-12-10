@@ -18,6 +18,10 @@ CAM_COL = (0.55, 0.78, 1.0, 1.0)
 GROUP_COL = (0.85, 0.55, 1.0, 1.0)
 
 
+POINT_3D_RGB = {"white": "#ffffff", "red": "#ff4040", "green": "#40e040", "blue": "#4080ff",
+                "yellow": "#ffe040"}
+
+
 @dataclass
 class Lines:
     seg: np.ndarray            # (2N, 3) segment end points
@@ -36,6 +40,7 @@ class MeshItem:
     display: str
     selected: bool = False
     key: tuple = ()            # same key = same world geometry: the GPU keeps it (gl_renderer)
+    style: dict = field(default_factory=dict)   # Attribute Editor rendering: alpha, show_*, culling, ...
 
 
 @dataclass
@@ -162,6 +167,29 @@ def display_data(ctx, mesh, scale: int = 1):
     return heavy.proxy(md, b * scale) if b > 0 else md
 
 
+def inherit_positions(project, verts_world: np.ndarray, frame: float) -> np.ndarray:
+    """3D Model: Inherit Positions From Regular Points - a vertex lying on a
+    point's survey position (within 0.1 % of the model's size) is drawn at the
+    point's solved position, so a model built on surveyed points follows a new
+    solve."""
+    pts = [p for g in project.groups if g.kind == "camera" for p in g.points
+           if p.solved and getattr(p, "survey", "free") != "free"]
+    if not pts or not len(verts_world):
+        return verts_world
+    surv = np.array([p.survey_pos for p in pts], np.float64)
+    size = float(np.linalg.norm(verts_world.max(0) - verts_world.min(0))) or 1.0
+    from scipy.spatial import cKDTree
+
+    d, k = cKDTree(surv).query(verts_world, distance_upper_bound=1e-3 * size)
+    hit = np.isfinite(d)
+    if not hit.any():
+        return verts_world
+    out = np.array(verts_world, np.float64, copy=True)
+    solved = np.array([xform.point_world(project, p, frame) for p in pts])
+    out[hit] = solved[k[hit]]
+    return out
+
+
 def scene_extent(ctx) -> float:
     _pts, xyz = xform.solved_points_world(ctx.project, ctx.frame)
     if len(xyz) < 2:
@@ -202,6 +230,8 @@ def build_scene(ctx, vcam=None) -> DrawList:
             plane = "xz"
         step = grid_spacing(ext if vcam is None or vcam.kind not in ("top", "front", "side")
                             else vcam.ortho_half * 2)
+        if getattr(proj, "grid_size", 0.0) > 0:           # Grid Size (project): 10 cells across
+            step = float(proj.grid_size) / 10.0
         minor, _ = grid_lines(step, 10, plane)
         dl.lines.append(Lines(minor, (0.32, 0.34, 0.37, 1.0)))
     if s.show_axes:
@@ -224,6 +254,8 @@ def build_scene(ctx, vcam=None) -> DrawList:
                     col[i] = SELECT
                 elif p.survey == "lineup":
                     col[i] = hex_rgba(LINEUP_COLOR)        # lineup points (from a model)
+                elif getattr(p, "color3d", "same") != "same":
+                    col[i] = hex_rgba(POINT_3D_RGB[p.color3d])
                 elif p.passive:
                     col[i, 3] = 0.45
             dl.pts, dl.pt_rgba, dl.pt_ids = pv(xyz), col, [p.id for p in pts]
@@ -283,6 +315,22 @@ def build_scene(ctx, vcam=None) -> DrawList:
             M = xform.pivot_world(proj, g, frame)
             dl.labels.append((pv(M[:3, 3])[0], g.name, GROUP_COL))
 
+    if vo is not None and getattr(vo, "mocap", "none") != "none" and active is not None:
+        # Show Mocap Point Trajectories
+        from rexjaw.core.geometry import mocap as MC
+
+        a, b = trail_range(ctx, active)
+        frames = np.arange(a, b + 1)
+        for g in proj.groups:
+            if g.kind != "mocap":
+                continue
+            for p in g.points:
+                if not MC.animated(p) or (vo.mocap == "selected" and p.id not in sel_pts):
+                    continue
+                seg, ticks, cur = path_lines(pv(MC.trajectory(proj, p, frames)), frames, frame, tick)
+                dl.lines.append(Lines(seg, (0.95, 0.6, 0.2, 0.8)))
+                dl.lines.append(Lines(ticks, (0.95, 0.6, 0.2, 0.5)))
+
     if vo is not None and vo.pgroups != "none":
         # Show Point Groups: each object group's own axes at its pivot
         L = ext * 0.05
@@ -328,7 +376,34 @@ def build_scene(ctx, vcam=None) -> DrawList:
                 continue
             W = ctx.mesh_world(m)
             v = xform.apply(W, md.vertices)
-            dl.meshes.append(MeshItem(m.id, v, md.tris, md.edges, hex_rgba(m.color),
+            if getattr(m, "inherit_positions", False):        # vertices on surveyed points follow them
+                v = inherit_positions(proj, v, ctx.frame)
+            tris = md.tris
+            q = int(getattr(m, "quality", 100))
+            if q < 100 and len(tris) > 50:            # Rendering Quality: that % of the polygons
+                tris = tris[:: max(1, int(round(100 / max(q, 1))))]
+            style = {"alpha": float(getattr(m, "alpha", 1.0)), "points": bool(getattr(m, "show_points", False)),
+                     "lines": bool(getattr(m, "show_lines", True)),
+                     "polygons": bool(getattr(m, "show_polygons", True)),
+                     "hidden_lines": bool(getattr(m, "hidden_lines", False)),
+                     "culling": getattr(m, "culling", "off"), "proxy": getattr(m, "proxy", "off"),
+                     "vcolors": md.colors if getattr(m, "vertex_colors", False) and md.colors is not None
+                     and len(md.colors) == len(md.vertices) else None,
+                     "texture": getattr(m, "texture_mapping", "none"), "uv_map": getattr(m, "uv_map", ""),
+                     "uv": md.uv if md.uv is not None and len(md.uv) == len(md.vertices) else None}
+            if style["proxy"] == "bounding_box" or (getattr(m, "performance", False) and getattr(ctx, "moving", False)):
+                lo, hi = v.min(0), v.max(0)
+                v = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+                tris = np.zeros((0, 3), np.int64)
+                edges = np.array([[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7],
+                                  [0, 4], [1, 5], [2, 6], [3, 7]])
+                style["lines"], style["polygons"] = True, False
+            elif style["proxy"] == "points":
+                tris, edges = np.zeros((0, 3), np.int64), np.zeros((0, 2), np.int64)
+                style["points"] = True
+            else:
+                edges = md.edges
+            dl.meshes.append(MeshItem(m.id, v, tris, edges, hex_rgba(m.color),
                                       m.display, m.id in ctx.mesh_selection,
-                                      (m.id, id(md), len(md.vertices), W.tobytes())))
+                                      (m.id, id(md), len(md.vertices), W.tobytes(), q, style["proxy"]), style))
     return dl

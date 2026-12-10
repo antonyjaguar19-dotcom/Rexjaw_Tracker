@@ -133,7 +133,7 @@ class LineupWindow(ControlWindow):
         self._choice("lu.mode.", "edit_mode", [(k, t) for k, t, _kind in EDIT_MODES], self._apply_edit_mode)
         self._add("lu.objectpg_z", "Object PGroup Z Distance Tool...", self.object_z_distance, **s)
         self._add("lu.remove_calc_status", "Remove Point Calc Status", self.remove_calc_status, **s)
-        self._add("lu.rotomation", "Rotomation Editor...", **s)
+        self._add("lu.rotomation", "Rotomation Editor...", self.rotomation, **s)
         self._add("lu.toggle_survey", "Toggle 3D Model Survey Mode...", self.toggle_survey, **s)
         self._add("lu.trans_poses", "Transform 3D Camera/Object Move to Poses...", self.move_to_poses, **s)
         # View
@@ -158,7 +158,9 @@ class LineupWindow(ControlWindow):
         hz = self._add("lu.horizon", "Show Horizon Line", lambda: self._set_ctx(horizon=hz.isChecked()), checkable=True)
         hz.setChecked(bool(self.ctx is None or self.ctx.settings.horizon))
         self._toggle("lu.mblur", "Render Motion Blur", "mblur", self._models_changed)
-        self._add("lu.remove_rshutter", "Remove Rolling Shutter", checkable=True)
+        self._add("lu.remove_rshutter", "Remove Rolling Shutter",
+                  lambda: getattr(self.w, "rs_view", None) and self.w.rs_view.toggle("lu.remove_rshutter"),
+                  checkable=True)
         # Options
         self._choice("lu.rot.", "rotate", (("target", "Around Target Point"), ("nodal", "Nodal")), self._apply_nav)
         self._choice("lu.trans.", "translate", (("keep", "Keep Rotations & Focal Length"),
@@ -351,6 +353,16 @@ class LineupWindow(ControlWindow):
             self.nav.poses.clear()
             self.message(f"Removed {n} stored pose{'s' if n != 1 else ''}")
 
+    def rotomation(self) -> "RotomationEditor":
+        ed = getattr(self, "_roto", None)
+        if ed is None:
+            ed = self._roto = RotomationEditor(self)
+        else:
+            ed.fill()
+        ed.d.show()
+        ed.d.raise_()
+        return ed
+
     def remove_calc_status(self) -> None:
         pts = [p for p in self.mt.ctl.selected_points() if p.solved]
         if not pts:
@@ -457,6 +469,115 @@ class LineupWindow(ControlWindow):
         return n
 
 
+
+
+ROTO_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz")
+
+
+def roto_key_cmds(group, frame: int, values) -> list:
+    """Key a group's motion channels at a frame (Rotomation Editor: Set Key)."""
+    from rexjaw.core.commands import SetCurve
+    from rexjaw.core.scene import Curve
+
+    out = []
+    for ch, v in zip(ROTO_CHANNELS, values):
+        c = group.curves.get(ch)
+        d = dict(zip((int(f) for f in c.frames), (float(x) for x in c.values))) if c is not None else {}
+        d[int(frame)] = float(v)
+        ks = sorted(d)
+        out.append(SetCurve(group.id, ch, Curve(np.array(ks), np.array([d[k] for k in ks]))))
+    return out
+
+
+def roto_delete_cmds(group, frame: int) -> list:
+    from rexjaw.core.commands import SetCurve
+    from rexjaw.core.scene import Curve
+
+    out = []
+    for ch in ROTO_CHANNELS:
+        c = group.curves.get(ch)
+        if c is None or int(frame) not in {int(f) for f in c.frames}:
+            continue
+        keep = [i for i, f in enumerate(c.frames) if int(f) != int(frame)]
+        out.append(SetCurve(group.id, ch, Curve(np.asarray(c.frames)[keep], np.asarray(c.values)[keep])
+                            if keep else None))
+    return out
+
+
+class RotomationEditor:
+    """Rotomation Editor: an object point group's position and rotation at
+    the current frame, typed in and keyed; previous / next key."""
+
+    def __init__(self, win: "LineupWindow"):
+        from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+                                       QPushButton)
+
+        self.win = win
+        self.d = d = QDialog(win.w)
+        d.setWindowTitle("Rotomation Editor")
+        f = QFormLayout(d)
+        self.group = QComboBox()
+        f.addRow("Point Group", self.group)
+        self.boxes = []
+        for ch, text in zip(ROTO_CHANNELS, ("Position X", "Position Y", "Position Z", "Rotation X", "Rotation Y",
+                                            "Rotation Z")):
+            b = QDoubleSpinBox()
+            b.setRange(-1e7, 1e7)
+            b.setDecimals(4)
+            f.addRow(text, b)
+            self.boxes.append(b)
+        row = QHBoxLayout()
+        for text, slot in (("<< Key", lambda: self.jump(-1)), ("Set Key", self.set_key),
+                           ("Delete Key", self.delete_key), ("Key >>", lambda: self.jump(1))):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        f.addRow(row)
+        self.group.currentIndexChanged.connect(lambda _i: self.load())
+        win.w.playback.frame_changed.connect(lambda _f: self.load() if d.isVisible() else None)
+        self.fill()
+
+    def fill(self) -> None:
+        self.group.blockSignals(True)
+        self.group.clear()
+        for g in self.win.w.session.project.groups:
+            if g.kind == "object":
+                self.group.addItem(g.name, g.id)
+        self.group.blockSignals(False)
+        self.load()
+
+    def current(self):
+        gid = self.group.currentData()
+        return self.win.w.session.project.try_find(gid) if gid else None
+
+    def load(self) -> None:
+        g = self.current()
+        f = float(self.win.w.playback.frame)
+        for ch, b in zip(ROTO_CHANNELS, self.boxes):
+            b.setValue(float(g.value(ch, f, 0.0)) if g is not None else 0.0)
+
+    def set_key(self) -> None:
+        g = self.current()
+        if g is not None:
+            self.win.w.session.batch("Rotomation key", roto_key_cmds(g, int(self.win.w.playback.frame),
+                                                                     [b.value() for b in self.boxes]))
+
+    def delete_key(self) -> None:
+        g = self.current()
+        cmds = roto_delete_cmds(g, int(self.win.w.playback.frame)) if g is not None else []
+        if cmds:
+            self.win.w.session.batch("Delete rotomation key", cmds)
+            self.load()
+
+    def jump(self, d: int) -> None:
+        g = self.current()
+        if g is None:
+            return
+        keys = sorted({int(k) for ch in ROTO_CHANNELS if g.curves.get(ch) is not None for k in g.curves[ch].frames})
+        f = int(self.win.w.playback.frame)
+        nxt = [k for k in keys if (k > f if d > 0 else k < f)]
+        if nxt:
+            self.win.w.playback.seek(nxt[0] if d > 0 else nxt[-1])
 
 
 def install(window):

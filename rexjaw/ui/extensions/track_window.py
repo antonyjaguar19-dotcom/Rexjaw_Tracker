@@ -25,7 +25,7 @@ from PySide6.QtGui import QActionGroup, QColor, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
                                QInputDialog, QLineEdit, QMenu, QMessageBox)
 
-from rexjaw.core.commands import AddNode, RemoveNode, SetLocked
+from rexjaw.core.commands import AddNode, RemoveNode, SetAttr, SetLocked
 from rexjaw.core.scene import Point, Track2D, point_color
 from rexjaw.core.track import data as D
 from rexjaw.ui.control_window import NOT_YET, ControlWindow  # noqa: F401  (NOT_YET: used by tests)
@@ -223,8 +223,9 @@ class ManualTracking(ControlWindow):
         self._add("mt.reset_fov", "Reset FOV", self.reset_fov)
         s = dict(script=True)
         self._add("mt.lens_distortion", "Apply/Remove Lens Distortion", self.lens_distortion, **s)
-        self._add("mt.llc_to_regular", "Convert Long-Lat Conversion to Regular", **s)
-        self._add("mt.regular_to_llc", "Convert Regular to Long-Lat Conversion", **s)
+        self._add("mt.llc_to_regular", "Convert Long-Lat Conversion to Regular", lambda: self.llc_convert(True), **s)
+        self._add("mt.regular_to_llc", "Convert Regular to Long-Lat Conversion", lambda: self.llc_convert(False),
+                  **s)
         for k, text in (("auto_extend", "Auto Extend"), ("buffer", "Buffer Track"), ("create_key", "Create Key"),
                         ("deform", "Deform Track"), ("import_keys", "Import Keys"), ("remove_key", "Remove Key"),
                         ("restore", "Restore Track")):
@@ -232,7 +233,7 @@ class ManualTracking(ControlWindow):
         self._add("mt.point_defaults", "Define Point Defaults...", self.point_defaults, **s)
         self._add("mt.distortion_values", "Display Distortion Values...", self.distortion_values, **s)
         self._add("mt.edit_tracks", "Edit 2D Tracks Tool...", self.edit_tracks, **s)
-        self._add("mt.anim_img_ctrls", "Image Controls Animation Tool...", **s)
+        self._add("mt.anim_img_ctrls", "Image Controls Animation Tool...", self.anim_img_ctrls, **s)
         self._add("mt.insert_track", "Insert Track", self.insert_track, **s)
         self._add("mt.toggle_lock", "Toggle Lock Selected Points Only", self.toggle_lock, **s)
         self._add("mt.unlock_all", "Unlock All Points...", self.unlock_all, **s)
@@ -317,9 +318,9 @@ class ManualTracking(ControlWindow):
         self._add("mt.gauge", "Gauge Marker", self.gauge)
         self._toggle("mt.fast", "Fast", "fast", self._apply_fast)
         self._toggle("mt.full_frame", "Full Frame", "full_frame", self._full_frame_changed)
-        self._add("mt.chroma_reset", "Reset (Chroma Key)")
-        self._add("mt.pick_plus", "Pick +", checkable=True)
-        self._add("mt.pick_minus", "Pick -", checkable=True)
+        self._add("mt.chroma_reset", "Reset (Chroma Key)", self.chroma_reset)
+        self._add("mt.pick_plus", "Pick +", lambda: self.chroma_pick_mode(1), checkable=True)
+        self._add("mt.pick_minus", "Pick -", lambda: self.chroma_pick_mode(-1), checkable=True)
         tc = self.reg.actions.get("track.center_2d")
         if tc is not None:
             tc.toggled.connect(lambda on: self._set("auto_center", "2d" if on else
@@ -1046,6 +1047,125 @@ class ManualTracking(ControlWindow):
 
     # --------------------------------------------------------- Tracking menu
 
+    # ------------------------------------------------------------ chroma key
+
+    def chroma_reset(self) -> None:
+        cam = self.w.active_camera()
+        if cam is not None and cam.ic_chroma:
+            self.w.session.batch("Reset chroma key", [SetAttr(cam.id, "ic_chroma", "")])
+        for aid in ("mt.pick_plus", "mt.pick_minus"):
+            a = self.reg.actions.get(aid)
+            if a is not None:
+                a.setChecked(False)
+        self._end_pick()
+
+    def chroma_pick_mode(self, sign: int) -> None:
+        """Pick + / Pick -: clicks on the plate add a colour to the chroma key
+        (+: keep it, -: leave it out) until the button is switched off."""
+        mine = "mt.pick_plus" if sign > 0 else "mt.pick_minus"
+        other = "mt.pick_minus" if sign > 0 else "mt.pick_plus"
+        a, b = self.reg.actions.get(mine), self.reg.actions.get(other)
+        if b is not None and b.isChecked():
+            b.setChecked(False)
+        vp = self.w.viewport
+        if a is not None and a.isChecked():
+            if not isinstance(vp.tool, ChromaPick):
+                self._prev_tool = vp.tool
+            vp.set_tool(ChromaPick(self, sign))
+        else:
+            self._end_pick()
+
+    def _end_pick(self) -> None:
+        vp = self.w.viewport
+        if isinstance(vp.tool, ChromaPick):
+            vp.set_tool(getattr(self, "_prev_tool", None) or self.ctl.point_tool)
+
+    def chroma_pick(self, sign: int, x: float, y: float) -> bool:
+        """Add the display colour of plate pixel (x, y) to the key."""
+        from rexjaw.core import image_controls as IC
+
+        cam = self.w.active_camera()
+        if cam is None or not cam.footage:
+            return False
+        img = self.w.plates.frame_blocking(cam, int(self.w.playback.frame), 1)
+        if img is None:
+            return False
+        h, w = img.shape[:2]
+        xi, yi = int(np.clip(x, 0, w - 1)), int(np.clip(y, 0, h - 1))
+        patch = np.asarray(img[max(0, yi - 1):yi + 2, max(0, xi - 1):xi + 2, :3], np.float32).reshape(-1, 3)
+        rgb = patch.mean(0) * np.float32(2.0 ** cam.ic_exposure)
+        lut = self.ctl.display_lut(cam)
+        rgb = np.clip(lut.apply(rgb[None])[0] if lut is not None else np.clip(rgb, 0, 1), 0.0, 1.0)
+        v = IC.effective({**IC.at_frame(cam, self.w.playback.frame), "ic_chroma": ""})
+        rgb = np.clip(IC.color(rgb[None].astype(np.float32), v)[0], 0.0, 1.0)
+        picks = IC.parse_chroma(cam.ic_chroma) + [(sign, tuple(float(c) for c in rgb))]
+        text = IC.chroma_text(picks[-IC.MAX_CHROMA:])
+        self.w.session.batch("Chroma key pick", [SetAttr(cam.id, "ic_chroma", text)])
+        return True
+
+    # ------------------------------------------------------------ long-lat
+
+    def llc_convert(self, to_regular: bool) -> int:
+        from rexjaw.core.geometry import longlat as LL
+
+        cam = self.w.active_camera()
+        pts = self._points()
+        if cam is None or not pts:
+            self.ctl.message("Select the points to convert.")
+            return 0
+        cmds = LL.convert_tracks_cmds(self.w.session.project, cam, pts, to_regular)
+        if cmds:
+            self.w.session.batch("Convert long-lat tracks" if to_regular else "Convert tracks to long-lat", cmds)
+        return len(cmds)
+
+    # --------------------------------------------- image controls animation
+
+    def anim_img_ctrls(self) -> None:
+        """Image Controls Animation Tool: key the camera's image controls at
+        this frame (they then follow their keys), or remove the keys."""
+        from PySide6.QtWidgets import QInputDialog
+
+        cam = self.w.active_camera()
+        if cam is None:
+            return
+        items = ["Key image controls at this frame", "Remove key at this frame", "Remove all keys"]
+        what, ok = QInputDialog.getItem(self.w, "Image Controls Animation Tool", "Image controls:", items, 0, False)
+        if ok:
+            self.key_image_controls(items.index(what))
+
+    def key_image_controls(self, mode: int = 0, frame: int | None = None) -> int:
+        from rexjaw.core import image_controls as IC
+        from rexjaw.core.commands import SetCurve
+        from rexjaw.core.scene import Curve
+
+        cam = self.w.active_camera()
+        if cam is None:
+            return 0
+        f = int(self.w.playback.frame if frame is None else frame)
+        cmds = []
+        for k in IC.ANIMATABLE:
+            c = cam.curves.get(k)
+            fr = list(c.frames) if c is not None else []
+            vals = list(c.values) if c is not None else []
+            if mode == 2:
+                if fr:
+                    cmds.append(SetCurve(cam.id, k, None))
+                continue
+            if mode == 1:
+                if f in fr:
+                    i = fr.index(f)
+                    del fr[i], vals[i]
+                    cmds.append(SetCurve(cam.id, k, Curve(np.array(fr), np.array(vals), "linear") if fr else None))
+                continue
+            v = float(c.evaluate(float(f))) if c is not None and len(c) else float(getattr(cam, k))
+            d = dict(zip(fr, vals))
+            d[f] = v
+            ks = sorted(d)
+            cmds.append(SetCurve(cam.id, k, Curve(np.array(ks), np.array([d[q] for q in ks]), "linear")))
+        if cmds:
+            self.w.session.batch("Image controls animation", cmds)
+        return len(cmds)
+
     def _plate_source(self, cam):
         from rexjaw.core.track.engine import PlateSource
 
@@ -1070,7 +1190,7 @@ class ManualTracking(ControlWindow):
             return None
         s = copy.copy(D.settings_for(self.project, p.id))
         s.predict = "none"
-        tr = PointTracker(p.id, s, ImageRecipe.for_camera(cam, s.image, s.channel), size[0], size[1], 1, {}, None)
+        tr = PointTracker(p.id, s, ImageRecipe.for_settings(cam, s), size[0], size[1], 1, {}, None)
         tr.start(ref_frame, v0, *ref)
         tr.c = np.array([guess[0] - 0.5, guess[1] - 0.5])
         tr.hist = [tr.c.copy()]
@@ -1429,6 +1549,27 @@ EDGE_ROWS = (("bottom-left", (("track.end_here", "End Point"), ("track.delete_ke
                               ("mt.gauge", "Gauge Marker"))),
              ("bottom-center", (("track.one_back", "◀"), ("mt.track", "Track"), ("track.one_forward", "▶"),
                                 None, ("mt.fast", "Fast"))))
+
+
+class ChromaPick:
+    """Viewport tool while Pick + / Pick - is on: a click picks a colour."""
+
+    def __init__(self, mt: "ManualTracking", sign: int):
+        self.mt, self.sign = mt, sign
+
+    def press(self, e, ix, iy) -> bool:
+        from PySide6.QtCore import Qt as _Qt
+
+        if e.button() != _Qt.LeftButton:
+            return False
+        self.mt.chroma_pick(self.sign, ix, iy)
+        return True
+
+    def move(self, e, ix, iy) -> bool:
+        return False
+
+    def release(self, e, ix, iy) -> bool:
+        return True
 
 
 def install(window):

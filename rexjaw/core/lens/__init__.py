@@ -99,6 +99,22 @@ def focal_at(camera, lens, frame: float) -> float:
     return float(lens.value("focal_mm", frame))
 
 
+def focus_at(camera, lens, frame: float) -> float:
+    """Focus distance in metres at a frame, as the camera's Focus Distance mode
+    says: fixed (the lens value), animated (the camera's "focus_m" curve, else the
+    lens curve) or from the lens (its curve, else its value)."""
+    if lens is None:
+        return 10.0
+    mode = getattr(camera, "focus_mode", "from_lens") if camera is not None else "from_lens"
+    if mode == "fixed":
+        return float(lens.focus_m)
+    if mode == "animated":
+        c = camera.curves.get("focus_m")
+        if c is not None and len(c):
+            return float(c.evaluate(frame))
+    return float(lens.value("focus_m", frame))
+
+
 def lens_context(camera, lens, frame: float, width_px: int, height_px: int) -> LensContext:
     """Context for a camera/lens pair at a frame (animated values evaluated)."""
     if lens is None:
@@ -107,7 +123,7 @@ def lens_context(camera, lens, frame: float, width_px: int, height_px: int) -> L
     return LensContext(
         width_px, height_px, tuple(camera.filmback), camera.pixel_aspect,
         focal_mm=focal_at(camera, lens, frame),
-        focus_m=lens.value("focus_m", frame),
+        focus_m=focus_at(camera, lens, frame),
         center_offset_mm=tuple(lens.center_offset),
         squeeze=lens.squeeze,
     )
@@ -125,11 +141,13 @@ def lens_params(lens, frame: float, camera=None) -> dict[str, float]:
     model = MODELS.get(lens.model) or get_model(lens.model)
     p = model.defaults()
     p.update(lens.distortion)
-    if lens.dynamic:
+    mode = getattr(lens, "dynamic_mode", "focal_focus")
+    if lens.dynamic and mode != "off":                # Dynamic Lens Distortion: off ignores the tables
         from rexjaw.core.lens.dynamic import evaluate_table
 
-        focal = focal_at(camera, lens, frame)
-        focus = float(lens.value("focus_m", frame))
+        # what the distortion follows; the other input stays at the lens's static value
+        focal = focal_at(camera, lens, frame) if mode in ("focal", "focal_focus") else float(lens.focal_mm)
+        focus = focus_at(camera, lens, frame) if mode in ("focus", "focal_focus") else float(lens.focus_m)
         for name, table in lens.dynamic.items():
             try:
                 p[name] = evaluate_table(table, focal, focus)

@@ -10,6 +10,10 @@ own on/off switch.
   shows them as offsets from 0 like 3DE), red / green / blue and brightness
   offsets (0 neutral), gamma (1 neutral).
 * Blur/Sharpen: one amount, positive sharpens, negative blurs (3x3 kernel).
+* Chroma Key (Manual Tracking's Pick + / Pick - / Reset): colours picked on
+  the plate, stored as text ``"+r,g,b;-r,g,b;..."`` (display values 0..1).
+  The image turns into a key: white where the colour is near a "+" pick (and
+  nearer to it than to any "-" pick), black elsewhere. ``""`` is off.
 
 ``effective`` turns a camera's stored values into the values to draw with:
 a section switched off gives neutral values. The order the controls are
@@ -29,7 +33,52 @@ NEUTRAL = {
     "ic_red": 0.0, "ic_green": 0.0, "ic_blue": 0.0, "ic_brightness": 0.0,
     "ic_sharpen": 0.0, "ic_curve": "", "ic_channel": "rgb", "ic_invert": False,
     "ic_color_on": True, "ic_curves_on": False, "ic_blur_on": True,
+    "ic_chroma": "", "ic_chroma_tol": 0.15, "ic_chroma_on": True, "ic_chroma_invert": False,
+    "ic_chroma_contrast": 0.0,
 }
+MAX_CHROMA = 8
+
+
+def parse_chroma(text: str) -> list[tuple[int, tuple[float, float, float]]]:
+    """[(+1 | -1, (r, g, b)), ...] of a chroma key text."""
+    out = []
+    for part in str(text or "").split(";"):
+        part = part.strip()
+        if len(part) < 2 or part[0] not in "+-":
+            continue
+        try:
+            r, g, b = (float(v) for v in part[1:].split(","))
+        except ValueError:
+            continue
+        out.append((1 if part[0] == "+" else -1, (r, g, b)))
+    return out[:MAX_CHROMA]
+
+
+def chroma_text(picks) -> str:
+    return ";".join(f"{'+' if s > 0 else '-'}{r:.4f},{g:.4f},{b:.4f}" for s, (r, g, b) in picks[:MAX_CHROMA])
+
+
+def chroma_key(rgb: np.ndarray, text: str, tol: float = 0.15, invert: bool = False,
+               contrast: float = 0.0) -> np.ndarray:
+    """The key of display values (..., 3) as grey (..., 3): 1 near a + pick
+    (0 with invert); contrast 0..1 hardens the key's edge."""
+    picks = parse_chroma(text)
+    if not any(s > 0 for s, _c in picks):
+        return rgb
+    dp = np.full(rgb.shape[:-1], 1e9, np.float32)
+    dm = np.full(rgb.shape[:-1], 1e9, np.float32)
+    for s, c in picks:
+        d = np.linalg.norm(rgb - np.asarray(c, np.float32), axis=-1)
+        if s > 0:
+            dp = np.minimum(dp, d)
+        else:
+            dm = np.minimum(dm, d)
+    k = np.clip(1.0 - dp / max(1e-4, float(tol)), 0.0, 1.0)
+    k[dm < dp] = 0.0
+    k = np.clip((k - 0.5) * (1.0 + 9.0 * float(contrast)) + 0.5, 0.0, 1.0)
+    if invert:
+        k = 1.0 - k
+    return np.repeat(k[..., None], 3, -1).astype(np.float32)
 
 COLOR_KEYS = ("ic_gamma", "ic_contrast", "ic_saturation", "ic_red", "ic_green", "ic_blue", "ic_brightness")
 
@@ -80,6 +129,8 @@ def effective(values: dict) -> dict:
         v["ic_sharpen"] = 0.0
     if not v["ic_curves_on"]:
         v["ic_curve"] = ""
+    if not v["ic_chroma_on"]:
+        v["ic_chroma"] = ""
     return v
 
 
@@ -108,4 +159,57 @@ def color(rgb: np.ndarray, v: dict) -> np.ndarray:
     if v["ic_curve"]:
         c = parse_curve(v["ic_curve"])
         rgb = np.interp(np.clip(rgb, 0.0, 1.0), c[:, 0], c[:, 1]).astype(np.float32)
+    if v.get("ic_chroma"):
+        rgb = chroma_key(np.clip(rgb, 0.0, 1.0), v["ic_chroma"], float(v.get("ic_chroma_tol", 0.15)),
+                         bool(v.get("ic_chroma_invert", False)), float(v.get("ic_chroma_contrast", 0.0)))
     return rgb
+
+
+def display(img: np.ndarray, v: dict, lut=None) -> np.ndarray:
+    """The whole view pipeline on the CPU (Preferences: Use Legacy OpenGL Image
+    Rendering): plate (h, w, 3|4) scene values to display values (h, w, 3), in
+    the order the view's shader uses."""
+    v = {**NEUTRAL, **v}
+    img = np.asarray(img, np.float32)
+    rgb = img[..., :3]
+    ch = v.get("ic_channel", "rgb")
+    if ch == "alpha":
+        a = img[..., 3] if img.shape[-1] > 3 else np.ones(img.shape[:2], np.float32)
+        out = np.repeat(a[..., None], 3, axis=-1)
+    else:
+        rgb = blur_sharpen(rgb, float(v["ic_sharpen"]))
+        rgb = rgb * np.float32(2.0 ** float(v["ic_exposure"]))
+        rgb = lut.apply(rgb) if lut is not None else np.clip(rgb, 0.0, 1.0)
+        out = color(rgb, {**v, "ic_chroma": ""})
+        idx = {"red": 0, "green": 1, "blue": 2}.get(ch)
+        if idx is not None:
+            out = np.repeat(out[..., idx:idx + 1], 3, axis=-1)
+        elif ch == "luma":
+            y = out @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+            out = np.repeat(y[..., None], 3, axis=-1)
+        if v.get("ic_chroma"):
+            out = chroma_key(np.clip(out, 0.0, 1.0), v["ic_chroma"], float(v.get("ic_chroma_tol", 0.15)),
+                             bool(v.get("ic_chroma_invert", False)), float(v.get("ic_chroma_contrast", 0.0)))
+    if v.get("ic_invert"):
+        out = 1.0 - out
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+ANIMATABLE = ("ic_exposure", "ic_gamma", "ic_contrast", "ic_saturation", "ic_red", "ic_green", "ic_blue",
+              "ic_brightness", "ic_sharpen")
+
+
+def at_frame(cam, frame: float | None) -> dict:
+    """A camera's stored image controls, animated ones (Image Controls
+    Animation Tool: ic_* curves on the camera) at `frame`."""
+    v = {k: getattr(cam, k) for k in NEUTRAL if hasattr(cam, k)}
+    if frame is not None:
+        for k in ANIMATABLE:
+            c = cam.curves.get(k)
+            if c is not None and len(c):
+                v[k] = float(c.evaluate(float(frame)))
+    return v
+
+
+def animated(cam) -> bool:
+    return any(len(cam.curves.get(k, ())) for k in ANIMATABLE)
