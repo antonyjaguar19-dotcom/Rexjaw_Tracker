@@ -1,56 +1,144 @@
 # RexJaw Tracker
 
-Matchmove workstation: 2D tracking, lens and camera solving, object and pivot
-solves, lineup and export. Python (PySide6) application with a C++17 maths core.
+**A matchmove workstation for VFX: 2D tracking, lens distortion, camera and object
+solving, lineup and export to every major 3D package.**
 
-Status: **Phase 1** (footage, colour, 2D viewport, playback). See the build plan doc for all phases.
+RexJaw is written from scratch in Python (PySide6) with a C++17 maths core. Its
+windows, menus and workflow follow the conventions matchmove artists already know
+from 3DEqualizer, so an artist can sit down and work without relearning where things
+are. See [How RexJaw relates to 3DEqualizer](#how-rexjaw-relates-to-3dequalizer) for
+what that means and what it does not.
 
-## Checks beyond the test suite
+![Lineup environment](docs/images/lineup.jpg)
 
-```bat
-.venv\Scripts\python.exe tools\check_viewport_gl.py   :: GPU colour matches the CPU path
-.venv\Scripts\python.exe tools\bench_phase1.py        :: 300-frame 4K EXR real-time playback gate
-```
+> **Status: beta.** Windows only for now. Expect rough edges; see
+> [docs/BETA_NOTES.md](docs/BETA_NOTES.md).
 
-## Setup (Windows)
+---
+
+## Features
+
+**Tracking**
+- Manual tracking: pattern, marker and corner modes; forward, backward and
+  both-direction tracking; one-frame steps, keyframes, splined gaps
+- Autotracking with spline masks; track deformation, buffering and key editing
+- Point Browser, Object Browser and Deviation Browser; point sets and groups
+
+**Lens**
+- Lens models written from the published equations: classic 3DE-style radial,
+  radial with decentering, anamorphic (degree 4 and 6, with rotation and squeeze),
+  fisheye
+- Dynamic distortion keyed by focus distance or focal length, solved per frame
+- Distortion grid calibration, ST-map export, lens library
+
+**Solving**
+- Camera, object and mocap point groups in one bundle adjustment
+- Fixed, animated (zoom) and solved focal length; rolling shutter; survey,
+  distance, line and plane constraints
+- Parameter Adjustment (brute force and adaptive), LSF finetuning,
+  outlier search, pivot editing, network calculation
+
+**Scene and lineup**
+- Lineup environment with poses, plate grid, horizon, wipe and difference compare
+- 3D Orientation with OBJ / LIDAR / Alembic models, geo lines, materials and textures
+- Curve Editor and Timeline Editor for every channel
+
+**Export**
+- Maya, Nuke, Blender, Houdini, Flame, FBX, USD, Alembic, After Effects tracks,
+  3DE-compatible track and lens files
+- A public Python API (`rexjaw.api.Session`) and a Python console
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Basic](docs/images/basic.jpg) **Basic** - tracking with the browsers | ![Orientation](docs/images/orientation.jpg) **3D Orientation** |
+| ![Edit Distortion](docs/images/edit_distortion.jpg) **Edit Distortion** | ![Motion Curves](docs/images/motion_curves.jpg) **Motion Curves** |
+
+## Accuracy
+
+Six shots were rendered in Blender with known cameras and lenses, then solved end
+to end from the same 2D tracks in RexJaw and in a licensed copy of 3DEqualizer4 R8.
+Median errors against the true camera:
+
+| Shot | RexJaw camera | RexJaw focal | 3DE camera | 3DE focal |
+|---|---|---|---|---|
+| Easy dolly | 0.21 cm | 0.003 mm | 0.71 cm | 0.021 mm |
+| Motion blur | 0.06 cm | 0.001 mm | 1.03 cm | 0.004 mm |
+| Rolling shutter | 0.26 cm | 0.003 mm | 1.02 cm | 0.016 mm |
+| Animated distortion | 0.17 cm | 0.002 mm | 0.25 cm | 0.007 mm |
+
+The 3DE runs were driven from scripts, so some 3DE tools (its own Parameter
+Adjustment window, Calculate Zoom Curve) were replaced by script stand-ins; 3DE run
+by hand may do better. Method, all six shots and the caveats are in
+[docs/QC_3DE_VS_REXJAW.md](docs/QC_3DE_VS_REXJAW.md).
+
+## Getting started (Windows)
 
 ```bat
 py -3.11 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe tools\build_core.py
+run_rexjaw.bat
 ```
 
 Building the core needs Visual Studio Build Tools with the C++ workload.
 
-## Run
-
-```bat
-run_rexjaw.bat
-```
-
-## Test
+Run the tests:
 
 ```bat
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-## Layout
+## Project files
+
+`shot.rjt` is JSON and holds the scene. `shot.rjt.npz` sits beside it and holds the
+track arrays. Keep the two together.
+
+## Repository layout
 
 | Path | Contents |
 | --- | --- |
 | `cpp/` | C++ maths core (`rexjaw._core`), bound with pybind11 |
-| `rexjaw/core/` | Scene model, undo commands, project files, config, autosave. No Qt |
+| `rexjaw/core/` | Scene model, solver, lens models, undo, project files. No Qt |
 | `rexjaw/api/` | Public Python API (`Session`). The UI uses only this |
 | `rexjaw/ui/` | Qt windows and panels |
-| `tests/` | pytest suite, including each phase's gate test |
-| `tools/` | Build scripts |
+| `tests/` | pytest suite |
+| `tools/` | Build, QA and comparison scripts |
+| `docs/` | Design notes, QA reports, API reference ([docs/api](docs/api)) |
 
-## Project files
+---
 
-`shot.rjt` is JSON and holds the scene. `shot.rjt.npz` sits beside it and holds
-track arrays. Keep the two together.
+## How RexJaw relates to 3DEqualizer
 
-## Lens distortion
+RexJaw is **not a crack, patch, clone of the binary or redistribution of
+3DEqualizer.** A crack modifies a program or removes its licence protection so it
+runs without paying for it. RexJaw does nothing of the kind: it is a separate
+program, written from scratch, that runs on a machine with no 3DEqualizer installed
+and never touches 3DEqualizer's files or licensing.
 
-Lens models are written from the published equations. No LDPK source code is
-included, pending written permission from Science-D-Visions.
+What RexJaw does and does not contain:
+
+| | |
+|---|---|
+| **Code** | All of RexJaw's code is original. It contains no 3DEqualizer code, libraries, binaries, licence checks or keys. |
+| **Reverse engineering** | None. 3DEqualizer's program files were never decompiled, disassembled or patched. |
+| **Assets** | No 3DEqualizer icons, images, fonts, help text, manuals or bundled scripts are included. RexJaw has its own name and logo. |
+| **Lens maths** | Lens models are written from published mathematical descriptions. No source code from Science-D-Visions' Lens Distortion Plugin Kit (LDPK) is included; see [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md). |
+| **Interoperability** | RexJaw reads and writes common exchange formats (tracks, lens files, OBJ, FBX, USD, Alembic...). The optional script `rexjaw/core/tde/tde4_export_scene.py` runs inside a user's own licensed 3DEqualizer and uses only its documented Python API to export a scene. |
+| **Familiar layout** | Menu names, panel names and the order of the workflow follow 3DEqualizer, so that artists trained on it feel at home. This is the same practice as other tools that offer familiar keymaps and layouts. The menus, panels and drawing are RexJaw's own implementation. |
+| **Comparisons** | Accuracy comparisons were made with a licensed copy of 3DEqualizer4, as any user may compare two tools. |
+
+**Trademarks.** 3DEqualizer is a trademark of Science-D-Visions. RexJaw is an
+independent project and is not affiliated with, endorsed by or sponsored by
+Science-D-Visions. The name 3DEqualizer is used here only to describe compatibility
+and familiarity.
+
+*This section describes how the project was built. It is not legal advice; anyone
+planning a commercial release should have it reviewed by a lawyer in their own
+jurisdiction.*
+
+## Licence
+
+No licence has been chosen yet. Until one is added, all rights are reserved by the
+author.
