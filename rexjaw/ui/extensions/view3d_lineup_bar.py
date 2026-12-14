@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLineEdit, QWidget
 from rexjaw.core.geometry import lineup_adjust as LA
 from rexjaw.core.geometry import xform
 from rexjaw.ui.view3d.context import get_context
+from rexjaw.ui import theme
 
 log = logging.getLogger("rexjaw.view3d")
 
@@ -71,7 +72,7 @@ class DragField(QWidget):
         enabled = self.value is not None
         # 3DE: a large label and value, centred on the slider's triangle marker
         f = QFont(self.font())
-        f.setItalic(True)
+        f.setItalic(not theme.modern())
         f.setPixelSize(max(10, self.height() - 5))
         p.setFont(f)
         fm = p.fontMetrics()
@@ -175,7 +176,8 @@ class LineupBar(QWidget):
         self.raise_()
 
     def sync_visible(self, *_a) -> None:
-        on = getattr(self.w, "environment", "") == "Lineup" and bool(getattr(self.ctx.settings, "lineup_bar", True))
+        # 3DE's lineup view always has these sliders (no option hides them)
+        on = getattr(self.w, "environment", "") == "Lineup"
         self.setVisible(on)
         if on:
             self.place()
@@ -210,7 +212,7 @@ class LineupBar(QWidget):
 
     def whole_shot(self) -> bool:
         nav = getattr(self.w, "lineup_nav", None)
-        return bool(getattr(nav, "whole_shot", True))
+        return bool(getattr(nav, "whole_shot", False))
 
     def focal_mode(self) -> str:
         win = getattr(self.w, "lineup_window", None)

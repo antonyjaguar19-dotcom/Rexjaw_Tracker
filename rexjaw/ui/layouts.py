@@ -54,7 +54,13 @@ class LayoutManager:
     def restore(self, name: str) -> bool:
         """Restore a saved state; False when there is none or it is from the old UI."""
         state = self.saved.get(name)
-        return bool(state) and self.window.restoreState(QByteArray(base64.b64decode(state)), STATE_VERSION)
+        ok = bool(state) and self.window.restoreState(QByteArray(base64.b64decode(state)), STATE_VERSION)
+        bar = getattr(self.window, "top_tool_bar", None)
+        if ok and bar is not None:          # the look, not the saved layout, decides the top bar
+            from rexjaw.ui import theme
+
+            bar.setVisible(theme.modern())
+        return ok
 
     def save_current(self, name: str) -> None:
         raw = bytes(self.window.saveState(STATE_VERSION).data())

@@ -15,7 +15,7 @@ import json
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QMenu, QMenuBar, QProxyStyle, QStyle, QStyleFactory
 
@@ -97,11 +97,16 @@ def shortcut_text(action) -> str:
     return f"({tail})" if tail else ""
 
 
+def painted() -> bool:
+    """Menus are drawn by hand in 3DE Classic and in RexJaw's own look."""
+    return theme.studio() or theme.modern()
+
+
 class MenuPainter(QObject):
-    """Paints QMenu and QMenuBar while the Studio look is on."""
+    """Paints QMenu and QMenuBar while the 3DE Classic or RexJaw look is on."""
 
     def eventFilter(self, obj, ev):  # noqa: N802 (Qt name)
-        if ev.type() != QEvent.Paint or not theme.studio():
+        if ev.type() != QEvent.Paint or not painted():
             return False
         if isinstance(obj, QMenu):
             self.paint_menu(obj)
@@ -115,6 +120,9 @@ class MenuPainter(QObject):
 
     @staticmethod
     def paint_bar(bar: QMenuBar) -> None:
+        if theme.modern():
+            MenuPainter.paint_bar_modern(bar)
+            return
         p = QPainter(bar)
         p.fillRect(bar.rect(), QColor(theme.HEAD))
         p.setFont(bar.font())
@@ -134,7 +142,106 @@ class MenuPainter(QObject):
     # ----------------------------------------------------------------- menus
 
     @staticmethod
+    def paint_bar_modern(bar: QMenuBar) -> None:
+        p = QPainter(bar)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.fillRect(bar.rect(), QColor(theme.HEAD))
+        p.setFont(bar.font())
+        active = bar.activeAction()
+        pane = bar.objectName() == "paneMenu"
+        for a in bar.actions():
+            if not a.isVisible() or a.isSeparator():
+                continue
+            r = bar.actionGeometry(a)
+            if r.isEmpty() or not bar.rect().intersects(r):
+                continue
+            hot = a is active and a.isEnabled()
+            if hot:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.HOVER))
+                p.drawRoundedRect(r.adjusted(1, 3, -1, -3), 4, 4)
+            col = (theme.INK_OFF if not a.isEnabled() else theme.ORANGE if is_orange(a)
+                   else theme.TEXT if hot else theme.INK_SOFT if pane else theme.INK)
+            p.setPen(QColor(col))
+            p.drawText(r, Qt.AlignCenter | Qt.TextHideMnemonic, a.text().split("\t", 1)[0])
+        p.end()
+
+    @staticmethod
+    def paint_menu_modern(menu: QMenu) -> None:
+        p = QPainter(menu)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = menu.rect()
+        p.fillRect(rect, QColor(theme.PANEL))
+        p.setPen(QColor(theme.EDGE_HI))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(rect.adjusted(0, 0, -1, -1))
+        acts = [a for a in menu.actions() if a.isVisible()]
+        gutter = 20 if any(a.isCheckable() or not a.icon().isNull() for a in acts) else 0
+        font = menu.font()
+        small = menu.font()
+        small.setPointSizeF(font.pointSizeF() * 0.9)
+        active = menu.activeAction()
+        for a in acts:
+            r = menu.actionGeometry(a)
+            if r.isEmpty():
+                continue
+            if a.isSeparator():
+                y = r.center().y()
+                p.setPen(QColor(theme.EDGE_HI))
+                p.drawLine(r.left() + 6, y, r.right() - 6, y)
+                continue
+            on = a.isEnabled()
+            if a is active and on:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.SELECT))
+                p.drawRoundedRect(r.adjusted(3, 0, -3, 0), 4, 4)
+            ink = QColor(theme.INK_OFF if not on else theme.ORANGE if is_orange(a)
+                         else theme.TEXT if a is active else theme.INK)
+            if a.isCheckable():
+                box = QRectF(r.left() + 9, r.center().y() - 6.5, 13, 13)
+                checked = a.isChecked()
+                p.setPen(QPen(QColor(theme.ACCENT_UI if checked else "#4a525d"), 1))
+                p.setBrush(QColor(theme.ACCENT_UI if checked and on else theme.FIELD))
+                if a.actionGroup() is not None and a.actionGroup().isExclusive():
+                    p.drawEllipse(box)
+                    if checked:
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(QColor(theme.ON_INK))
+                        p.drawEllipse(box.adjusted(4, 4, -4, -4))
+                else:
+                    p.drawRoundedRect(box, 3, 3)
+                    if checked:
+                        p.setPen(QPen(QColor(theme.ON_INK), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                        p.drawPolyline(QPolygonF([QPointF(box.left() + 3, box.center().y() + 0.2),
+                                                  QPointF(box.left() + 5.5, box.bottom() - 3.5),
+                                                  QPointF(box.right() - 2.8, box.top() + 3.2)]))
+            elif not a.icon().isNull():
+                a.icon().paint(p, QRect(r.left() + 8, r.center().y() - 7, 14, 14))
+            text_r = r.adjusted(12 + gutter, 0, -12, 0)
+            p.setFont(font)
+            p.setPen(ink)
+            p.drawText(text_r, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextHideMnemonic,
+                       a.text().split("\t", 1)[0])
+            if a.menu() is not None:
+                cy, x = r.center().y() + 0.5, r.right() - 14.5
+                p.setPen(QPen(ink, 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                p.drawPolyline(QPolygonF([QPointF(x, cy - 4), QPointF(x + 4, cy), QPointF(x, cy + 4)]))
+                continue
+            sc = shortcut_text(a)
+            if sc:
+                if sc.startswith("(") and sc.endswith(")"):
+                    sc = sc[1:-1]
+                p.setFont(small)
+                p.setPen(QColor(theme.INK_OFF if not on else theme.MUTED))
+                p.drawText(text_r, Qt.AlignVCenter | Qt.AlignRight, sc)
+        p.end()
+
+    @staticmethod
     def paint_menu(menu: QMenu) -> None:
+        if theme.modern():
+            MenuPainter.paint_menu_modern(menu)
+            return
         p = QPainter(menu)
         p.setRenderHint(QPainter.Antialiasing, False)
         rect = menu.rect()
@@ -238,7 +345,7 @@ class Style(QProxyStyle):
 
     def sizeFromContents(self, ct, opt, sz, w=None):  # noqa: N802
         r = super().sizeFromContents(ct, opt, sz, w)
-        if theme.studio() and ct == QStyle.CT_MenuItem and isinstance(w, QMenu):
+        if painted() and ct == QStyle.CT_MenuItem and isinstance(w, QMenu):
             for a in w.actions():
                 if not a.isSeparator() and a.text() == opt.text:
                     sc = shortcut_text(a)
@@ -247,7 +354,7 @@ class Style(QProxyStyle):
                         fm = QFontMetrics(w.font())
                         small = w.font()
                         small.setPointSizeF(small.pointSizeF() * 0.8)
-                        need = 48 + fm.horizontalAdvance(left) + QFontMetrics(small).horizontalAdvance(sc)
+                        need = (64 if theme.modern() else 48) + fm.horizontalAdvance(left) + QFontMetrics(small).horizontalAdvance(sc)
                         if need > r.width():
                             r.setWidth(need)
                     break

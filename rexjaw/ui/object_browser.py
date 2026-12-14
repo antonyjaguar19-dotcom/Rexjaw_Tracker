@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from rexjaw.api import Session
 from rexjaw.core.scene import LINEUP_COLOR, Node, point_color
+from rexjaw.ui import theme
 
 ID_ROLE = Qt.UserRole + 1
 HEADER_ROLE = Qt.UserRole + 2    # header rows: (kind, point group id or "")
@@ -123,7 +124,7 @@ class ObjectBrowser(QWidget):
         for it in self._iter_items():
             if it.data(0, ID_ROLE) in current:
                 for c in (0, 1):
-                    it.setForeground(c, QBrush(QColor("#ffcc00")))
+                    it.setForeground(c, QBrush(QColor(theme.CURRENT)))
         home = self._home_group(p)
         if home is None and (p.meshes or p.constraints):
             # no point group yet (3DE always has one): the old scene-wide rows hold them

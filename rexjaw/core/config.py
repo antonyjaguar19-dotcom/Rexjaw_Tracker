@@ -47,8 +47,8 @@ class Prefs:
     ocio_config: str = ""      # empty = $OCIO, else the built-in studio config
     ocio_display: str = ""
     ocio_view: str = ""
-    ui_theme: str = "studio"   # look: studio (3DE) | grey | dark (rexjaw.ui.theme.VARIANTS)
-    ui_look_version: int = 2   # 2 = the 3DE look; older prefs files switch to it once
+    ui_theme: str = "rexjaw"   # look: rexjaw | studio (3DE Classic) | grey | dark (rexjaw.ui.theme.VARIANTS)
+    ui_look_version: int = 3   # 3 = RexJaw's own look; older prefs files switch to it once
     # 3DE-style image buffers (rexjaw.core.imagebuffer): decode a plate once,
     # 8 bit display values, compressed in memory and in a buffer compression file
     buffer_enabled: bool = True
@@ -114,10 +114,10 @@ class Prefs:
                 setattr(p, f.name, data[f.name])
         if p.units not in UNITS:
             p.units = "cm"
-        if data and int(data.get("ui_look_version", 1)) < 2:
-            # RexJaw now looks like 3DEqualizer: switch existing setups to that look once
-            # (the old looks stay in Options > Preferences)
-            p.ui_theme, p.ui_look_version = "studio", 2
+        if data and int(data.get("ui_look_version", 1)) < 3:
+            # RexJaw has its own look now: switch existing setups to it once (3DE Classic
+            # and the older looks stay in Options > Preferences > Look)
+            p.ui_theme, p.ui_look_version = "rexjaw", 3
         p.cache_mb = max(256, int(p.cache_mb))
         p.buffer_percent = max(1, min(90, int(p.buffer_percent)))
         p.buffer_quality = max(50, min(100, int(p.buffer_quality)))

@@ -463,7 +463,16 @@ class AttributeEditor(QWidget):
             self.tabs.setTabData(self.tabs.addTab(label), kind)
         self.tabs.tabBarClicked.connect(self._tab_clicked)
         lay.addWidget(self.tabs)
+        self.apply_look()
         session.subscribe(self.refresh)
+
+    def apply_look(self) -> None:
+        """3DE Classic keeps the tabs along the bottom; the RexJaw look puts them on top."""
+        lay = self.layout()
+        top = theme.modern()
+        lay.removeWidget(self.tabs)
+        lay.insertWidget(0 if top else lay.count(), self.tabs)
+        self.tabs.setShape(QTabBar.RoundedNorth if top else QTabBar.RoundedSouth)
 
     # ----------------------------------------------------------------- binding
 
@@ -1219,7 +1228,7 @@ class AttributeEditor(QWidget):
             return self._choice_field(spec, self.choice_providers[k])
         if k in ("vec2", "vec3"):
             return self._vec_field(spec, 2 if k == "vec2" else 3)
-        if k == "color" and theme.studio():
+        if k == "color" and theme.tool_ui():
             return self._color_menu(spec)
         if k == "color":
             w = QPushButton()

@@ -18,7 +18,7 @@ def main() -> None:
     from rexjaw.ui.environments import BY_NAME
     from rexjaw.ui.main_window import MainWindow
 
-    theme.apply(app, "studio")
+    theme.apply(app, os.environ.get("REXJAW_LOOK", "studio"))
     w = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     w.setGeometry(40, 40, 1920, 1080)
     w.show()

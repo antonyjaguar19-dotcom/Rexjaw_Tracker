@@ -33,6 +33,9 @@ class HeadButton(QToolButton):
         return QSize(19, HEIGHT - 2)
 
     def paintEvent(self, _e) -> None:
+        if theme.modern():
+            self._paint_modern()
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         s = 13.0
@@ -58,6 +61,39 @@ class HeadButton(QToolButton):
         p.setPen(Qt.NoPen)
         p.setBrush(mark)
         p.drawPolygon(QPolygonF([QPointF(c.x() + x, c.y() + y) for x, y in tri[self.kind]]))
+
+
+    def _paint_modern(self) -> None:
+        """RexJaw look: a thin glyph, a rounded hover cell (red for close)."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = 17.0
+        r = QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s)
+        hot = self.underMouse() or self.isDown()
+        if hot:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#c4453a" if self.kind == "close" else theme.HOVER))
+            p.drawRoundedRect(r, 4, 4)
+        ink = QColor(theme.TEXT if hot else theme.MUTED)
+        p.setPen(QPen(ink, 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        c = r.center()
+        if self.kind == "close":
+            d = 3.2
+            p.drawLine(QPointF(c.x() - d, c.y() - d), QPointF(c.x() + d, c.y() + d))
+            p.drawLine(QPointF(c.x() + d, c.y() - d), QPointF(c.x() - d, c.y() + d))
+            return
+        chev = {"up": ((-3.5, 1.8), (0, -1.8), (3.5, 1.8)), "down": ((-3.5, -1.8), (0, 1.8), (3.5, -1.8)),
+                "left": ((1.8, -3.5), (-1.8, 0), (1.8, 3.5)), "right": ((-1.8, -3.5), (1.8, 0), (-1.8, 3.5))}
+        p.drawPolyline(QPolygonF([QPointF(c.x() + x, c.y() + y) for x, y in chev[self.kind]]))
+
+    def enterEvent(self, e) -> None:
+        super().enterEvent(e)
+        self.update()
+
+    def leaveEvent(self, e) -> None:
+        super().leaveEvent(e)
+        self.update()
 
 
 class TitleLabel(QLabel):

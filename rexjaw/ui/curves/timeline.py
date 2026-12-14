@@ -45,6 +45,13 @@ VALID = QColor(92, 104, 112)
 INVALID = QColor(74, 122, 178)
 KEYED = QColor(240, 207, 74)
 SOLVE = QColor(150, 168, 150)
+# the RexJaw look: dark rows, tracked frames in muted teal
+_MODERN = dict(UNTRACKED=QColor(44, 49, 57), VALID=QColor(48, 126, 118), INVALID=QColor(74, 104, 160),
+               SOLVE=QColor(98, 150, 120), SHOT=QColor(26, 29, 34))
+
+
+def _col(name: str) -> QColor:
+    return _MODERN[name] if theme.modern() else globals()[name]
 
 
 class TimelineCanvas(QWidget):
@@ -103,7 +110,7 @@ class TimelineCanvas(QWidget):
         # shot range shading
         if cam is not None:
             a, b = self.sx(cam.first_frame - 0.5), self.sx(cam.last_frame + 0.5)
-            p.fillRect(QRectF(a, RULER_H, b - a, self.height()), QColor(43, 44, 43))
+            p.fillRect(QRectF(a, RULER_H, b - a, self.height()), _MODERN["SHOT"] if theme.modern() else QColor(43, 44, 43))
         # ruler
         p.fillRect(QRectF(0, 0, w, RULER_H), QColor(theme.PANEL))
         pin, pout = tl.window.playback.first, tl.window.playback.last
@@ -150,7 +157,7 @@ class TimelineCanvas(QWidget):
             a, b = sorted((d["f0"], d["f1"]))
             xa, xb = self.sx(a - 0.5), self.sx(b + 0.5)
             p.fillRect(QRectF(xa, d["y"], xb - xa, ROW_H - 2),
-                       QColor(VALID if d["valid"] else INVALID).lighter(130))
+                       QColor(_col("VALID") if d["valid"] else _col("INVALID")).lighter(130))
         if self._band is not None:
             x0, y0, x1, y1 = self._band
             r = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
@@ -169,7 +176,7 @@ class TimelineCanvas(QWidget):
         if self._drag and self._drag["kind"] == "solve":
             a, b = self._drag["range"]
         xa, xb = self.sx(a - 0.5), self.sx(b + 0.5)
-        col = QColor(SOLVE)
+        col = QColor(_col("SOLVE"))
         if not has_solve_range(tl.window.session.project) and not self._drag:
             col.setAlpha(90)
         p.fillRect(QRectF(xa, y + 2, xb - xa, ROW_H - 4), col)
@@ -197,7 +204,7 @@ class TimelineCanvas(QWidget):
         cam = tl.camera()
         if cam is not None:
             xa, xb = max(LABEL_W, float(self.sx(cam.first_frame - 0.5))), float(self.sx(cam.last_frame + 0.5))
-            p.fillRect(QRectF(xa, y + 2, max(0.0, xb - xa), ROW_H - 4), UNTRACKED)
+            p.fillRect(QRectF(xa, y + 2, max(0.0, xb - xa), ROW_H - 4), _col("UNTRACKED"))
         if trk is None or not len(trk.frames):
             return
         f = trk.frames
@@ -209,7 +216,7 @@ class TimelineCanvas(QWidget):
             brk = np.nonzero((np.diff(f) != 1) | (np.diff(state) != 0))[0] + 1
             for run in np.split(np.arange(len(f)), brk):
                 xa, xb = self.sx(f[run[0]] - 0.5), self.sx(f[run[-1]] + 0.5)
-                col = VALID if valid[run[0]] else INVALID
+                col = _col("VALID") if valid[run[0]] else _col("INVALID")
                 if valid[run[0]] or tl.show_red_markings:
                     p.fillRect(QRectF(xa, y + 2, max(1.0, xb - xa), ROW_H - 4), col)
             p.setPen(QPen(KEYED, 2))

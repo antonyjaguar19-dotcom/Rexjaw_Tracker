@@ -11,6 +11,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QHBoxLayout,
     QDockWidget,
     QFileDialog,
     QInputDialog,
@@ -69,6 +70,23 @@ class _ToolTips(QObject):
 
 
 _TIPS = _ToolTips()
+
+
+class _TabInTextFields(QObject):
+    """Tab is Hide Panes (3DE); in a text field or spin box it keeps moving
+    the focus to the next field."""
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if ev.type() == QEvent.ShortcutOverride and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab) \
+                and not ev.modifiers() & ~Qt.ShiftModifier:
+            from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+
+            if isinstance(obj, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+                ev.accept()          # the field takes the key; no shortcut fires
+        return False
+
+
+_TAB_FIELDS = _TabInTextFields()
 
 
 def _keep_backups(path: Path, keep: int) -> None:
@@ -314,6 +332,7 @@ class MainWindow(QMainWindow):
         self.status_path.hide()
         self.playback.frame_changed.connect(lambda _f: self._refresh_status())
 
+        self.apply_look()
         self.layouts = LayoutManager(self, self._arrange_builtin)
         self._arrange_builtin("Tracking")
         if not self.layouts.restore(_LAST):
@@ -341,6 +360,7 @@ class MainWindow(QMainWindow):
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self._autosave_tick)
         QApplication.instance().installEventFilter(_TIPS)
+        QApplication.instance().installEventFilter(_TAB_FIELDS)
         self._apply_prefs()
         self.cache_timer = QTimer(self)
         self.cache_timer.timeout.connect(self._refresh_cache_views)
@@ -370,15 +390,45 @@ class MainWindow(QMainWindow):
         self.hide_panes.setText("Hide Panes")
         self.hide_panes.setCheckable(True)
         self.hide_panes.setFocusPolicy(Qt.NoFocus)
-        self.hide_panes.setToolTip("Hide every panel and show only the views (again to bring them back)")
+        self.hide_panes.setToolTip("Hide every panel and show only the views (again to bring them back). Tab")
         self.hide_panes.toggled.connect(self._hide_panes)
-        self.main_menu.setCornerWidget(self.hide_panes, Qt.TopRightCorner)
         box = QWidget()
         lay = QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(self.main_menu)
         lay.addWidget(self.playback_bar)
+        self._bottom_box = box
+        # The RexJaw look: brand, main menus, workspace tabs and Hide Panes along the top
+        top = QWidget()
+        top.setObjectName("topBar")
+        top.setAttribute(Qt.WA_StyledBackground, True)
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(6, 0, 4, 0)
+        tl.setSpacing(0)
+        mark = QLabel()
+        mark.setObjectName("brandMark")
+        mark.setFixedSize(10, 10)
+        mark.setToolTip("RexJaw Tracker")
+        tl.addWidget(mark, 0, Qt.AlignVCenter)
+        tl.addSpacing(4)
+        self._top_menu_at = tl.count()
+        tl.addStretch(1)
+        tl.addWidget(self.env_bar, 0, Qt.AlignVCenter)       # shown in the RexJaw look only
+        tl.addSpacing(10)
+        self.top_bar = top
+        # A fixed top tool bar, like the bottom one. (Hosting it as the window's
+        # menu widget corrupted the heap when many windows were made and deleted.)
+        tbar = QToolBar("Main Menu and Workspaces")
+        tbar.setObjectName("topToolBar")
+        tbar.setMovable(False)
+        tbar.setFloatable(False)
+        tbar.setContentsMargins(0, 0, 0, 0)
+        tbar.layout().setContentsMargins(0, 0, 0, 0)
+        tbar.layout().setSpacing(0)
+        tbar.toggleViewAction().setVisible(False)
+        tbar.addWidget(top)
+        self.addToolBar(Qt.TopToolBarArea, tbar)
+        self.top_tool_bar = tbar
         bar = QToolBar("Main Menu and Frame Deck")
         bar.setObjectName("bottomBar")
         bar.setMovable(False)
@@ -392,7 +442,53 @@ class MainWindow(QMainWindow):
         self.bottom_bar = bar
         self.playback_bar.key_jump = self._key_jump
         self.playback_bar.full_range = self._full_range
+        self.playback_bar.strip.full_range = self._full_range
+        self.playback_bar.calc_range_hook = self._calc_range_from_playback
         self._hidden_by_panes: list[QDockWidget] = []
+        self._look_placed = ""
+
+    def apply_look(self) -> None:
+        """Place the main menus for the current look: along the top with the
+        workspace tabs (RexJaw), or along the bottom over the frame deck (3DE
+        Classic). Called by rexjaw.ui.theme.apply when the look changes."""
+        from rexjaw.ui import theme as _th
+
+        look = _th.variant
+        if look == self._look_placed:
+            return
+        modern = _th.modern()
+        box_lay = self._bottom_box.layout()
+        top_lay = self.top_bar.layout()
+        if modern:
+            box_lay.removeWidget(self.main_menu)
+            self.main_menu.setCornerWidget(None, Qt.TopRightCorner)
+            top_lay.insertWidget(self._top_menu_at, self.main_menu, 0, Qt.AlignVCenter)
+            top_lay.addWidget(self.hide_panes, 0, Qt.AlignVCenter)
+            self.main_menu.setMinimumWidth(0)
+            self.env_bar.show()
+            self.top_bar.show()
+            self.top_tool_bar.show()
+        else:
+            top_lay.removeWidget(self.main_menu)
+            top_lay.removeWidget(self.hide_panes)
+            self.env_bar.hide()        # 3DE has no environment tabs: Environments menu and F1 .. F6
+            self.top_bar.hide()
+            self.top_tool_bar.hide()
+            self.main_menu.setMinimumWidth(300)
+            box_lay.insertWidget(0, self.main_menu)
+            self.main_menu.setCornerWidget(self.hide_panes, Qt.TopRightCorner)
+            self.hide_panes.show()
+        self.env_bar.apply_look()
+        self.playback_bar.apply_look()
+        if getattr(self, "attrs", None) is not None:
+            self.attrs.apply_look()
+        if getattr(self, "browser", None) is not None and hasattr(self.browser, "search"):
+            self.browser.search.setVisible(not _th.studio())     # 3DE has no filter there
+        self.main_menu.show()
+        self._look_placed = look
+        if getattr(self, "environment", None) and getattr(self, "control_bar", None) is not None \
+                and getattr(self, "edges", None) is not None:
+            self._show_environment(self.environment)        # the view's button columns follow the look
 
     def menuBar(self) -> QMenuBar:  # noqa: N802  (Qt name)
         """The main menus, which sit at the bottom (3DE) instead of along the top."""
@@ -534,6 +630,21 @@ class MainWindow(QMainWindow):
             self._lineup_calc = m
         return self._lineup_calc
 
+    def _calc_range_from_playback(self, first: int, last: int) -> None:
+        """Time deck > Use Playback Range for Calculation: the active camera's
+        Frame Range Calculation (Attribute Editor, Camera) set to the playback
+        range and switched on, so the solve uses only those frames."""
+        from rexjaw.core.commands import SetAttr
+
+        cam = self.active_camera()
+        if cam is None:
+            self.statusBar().showMessage("Use Playback Range for Calculation: no camera.", 4000)
+            return
+        self.session.batch("Camera frame range calculation",
+                           [SetAttr(cam.id, "calc_range", (float(first), float(last))),
+                            SetAttr(cam.id, "calc_range_on", True)])
+        self.statusBar().showMessage(f"{cam.name}: Frame Range Calculation {first} - {last} (on)", 5000)
+
     def _calc_range_frame(self, which: str) -> None:
         """Special Frames: set or jump to an end of the calc (solve) range."""
         from rexjaw.core.curves.ranges import has_solve_range, set_solve_range_cmd, solve_range
@@ -608,6 +719,8 @@ class MainWindow(QMainWindow):
         a("view.fullscreen", "Full Screen", self.toggle_fullscreen,
           "The view under the mouse fills the screen: panels hidden, window full screen (Ctrl+F again to go back)")
         self.reg["view.fullscreen"].setCheckable(True)
+        a("view.hide_panes", "Hide Panes", self.hide_panes.toggle,
+          "Hide every panel and show only the views; again to bring them back (3DE: Tab)", default="Tab", scope="")
         a("view.one_to_one", "Actual Pixels (100%)", self.viewport.one_to_one)
         a("view.safe_areas", "Safe-Area Guides", self._toggle_safe_areas)
         self.reg["view.safe_areas"].setCheckable(True)
@@ -929,6 +1042,10 @@ class MainWindow(QMainWindow):
         self._layout_item = self.layout_combo
 
     def showEvent(self, e) -> None:
+        from rexjaw.ui import theme as _th
+
+        if self._look_placed != _th.variant:      # the look changed while this window was hidden
+            self.apply_look()
         super().showEvent(e)
         # Dock layout can grow the window before its first show; keep it on screen.
         screen = self.screen()
@@ -1398,9 +1515,24 @@ class MainWindow(QMainWindow):
         self.set_active_camera(cam.id)
         return cam.id
 
+    def open_dock(self, d: QDockWidget) -> None:
+        """Show a panel. One the environment's layout does not place (it is in no
+        dock area) opens as its own window over the middle of RexJaw; shown in
+        place it would sit, unmanaged, on top of the panels in the top-left corner."""
+        if not d.isFloating() and self.dockWidgetArea(d) == Qt.NoDockWidgetArea:
+            d.setFloating(True)
+            hint = d.sizeHint()
+            w = min(max(hint.width(), 420), int(self.width() * 0.6))
+            h = min(max(hint.height(), 360), int(self.height() * 0.7))
+            c = self.geometry().center()
+            d.setGeometry(c.x() - w // 2, c.y() - h // 2, w, h)
+        d.show()
+        d.raise_()
+        if d.isFloating():
+            d.activateWindow()
+
     def import_footage(self) -> None:
-        self.dock_footage.show()
-        self.dock_footage.raise_()
+        self.open_dock(self.dock_footage)
         self.footage.browse()
 
     def _browse_footage(self, camera_id: str) -> None:
@@ -1926,8 +2058,7 @@ class MainWindow(QMainWindow):
             return
         for d in self.docks:
             if d.objectName() == target:
-                d.show()
-                d.raise_()
+                self.open_dock(d)
                 if d.widget() is not None:
                     d.widget().setFocus()
                 return

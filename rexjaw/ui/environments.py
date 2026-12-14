@@ -215,9 +215,14 @@ class EnvTab(QToolButton):
         self.setToolTip(f"{env.tip} ({env.key})")
         self.hover = False
 
+    def label(self) -> str:
+        return MODERN_TAB_LABELS.get(self.env.name, self.env.label) if theme.modern() else self.env.label
+
     def sizeHint(self) -> QSize:
         fm = QFontMetrics(theme.ui_font(9, True))
         key = QFontMetrics(theme.ui_font(8)).horizontalAdvance(self.key) + 6 if self._key() else 0
+        if theme.modern():
+            return QSize(fm.horizontalAdvance(self.label()) + key + 16, 30)
         return QSize(fm.horizontalAdvance(self.env.label) + key + 26, 26)
 
     def minimumSizeHint(self) -> QSize:
@@ -243,6 +248,9 @@ class EnvTab(QToolButton):
         self.update()
 
     def paintEvent(self, _e) -> None:
+        if theme.modern():
+            self._paint_modern()
+            return
         p = QPainter(self)
         on, r = self.isChecked(), self.rect()
         p.fillRect(r, QColor(theme.BASE if on else theme.BUTTON if self.hover else theme.RECESS))
@@ -259,6 +267,42 @@ class EnvTab(QToolButton):
         p.setPen(QColor(theme.TEXT if on else theme.INK))
         p.drawText(QRect(x, 0, r.width() - x, r.height()), Qt.AlignVCenter | Qt.AlignLeft,
                    self.shown_text(p.fontMetrics(), r.width() - x - 4))
+
+
+    def _paint_modern(self) -> None:
+        """A workspace tab of the top bar: the name, its key dimmed, a teal rule when picked."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        on, r = self.isChecked(), self.rect()
+        if self.hover and not on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.HOVER))
+            p.drawRoundedRect(r.adjusted(1, 4, -1, -4), 4, 4)
+        if on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.SELECT))
+            p.drawRoundedRect(r.adjusted(1, 4, -1, -4), 4, 4)
+            p.fillRect(QRect(r.left() + 8, r.bottom() - 1, r.width() - 16, 2), QColor(theme.ACCENT_UI))
+        label = self.label()
+        p.setFont(theme.ui_font(9, on))
+        fm = p.fontMetrics()
+        key = self._key()
+        kf = theme.ui_font(7.5)
+        kw = QFontMetrics(kf).horizontalAdvance(key) + 5 if key else 0
+        tw = fm.horizontalAdvance(label)
+        x = max(4, (r.width() - tw - kw) // 2)
+        p.setPen(QColor(theme.TEXT if on or self.hover else theme.INK_SOFT))
+        p.drawText(QRect(x, 0, tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
+        if key:
+            p.setFont(kf)
+            p.setPen(QColor(theme.ACCENT_UI if on else theme.INK_OFF))
+            p.drawText(QRect(x + tw + 5, 1, kw, r.height()), Qt.AlignVCenter | Qt.AlignLeft, key)
+
+
+# RexJaw look: the workspace tabs of the top bar, in the order of the work
+MODERN_TABS = ("Tracking", "Autotracking", "Lens", "Solving", "Orientation", "Lineup", "Overview")
+MODERN_TAB_LABELS = {"Tracking": "Track", "Autotracking": "Autotrack", "Lens": "Lens", "Solving": "Solve",
+                     "Orientation": "Orient", "Lineup": "Lineup", "Overview": "Overview"}
 
 
 class EnvironmentBar(QFrame):
@@ -290,6 +334,24 @@ class EnvironmentBar(QFrame):
             b.setVisible(e.tab)
         lay.addStretch(1)
         self.right = lay          # the main window adds the camera list here
+
+    def apply_look(self) -> None:
+        """RexJaw look: the work's workspaces as tabs, in work order; else 3DE's tab row."""
+        lay = self.layout()
+        modern = theme.modern()
+        order = list(MODERN_TABS) + [e.name for e in ENVIRONMENTS if e.name not in MODERN_TABS] if modern \
+            else [e.name for e in ENVIRONMENTS]
+        for b in self.buttons.values():
+            lay.removeWidget(b)
+        for i, name in enumerate(order):
+            b = self.buttons[name]
+            lay.insertWidget(i, b)
+            b.setVisible(name in MODERN_TABS if modern else b.env.tab)
+            b.updateGeometry()
+        lay.setContentsMargins(0, 0, 0, 0) if modern else lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(2 if modern else 0)
+        self.setFixedHeight(30 if modern else 26)
+        self.setMinimumWidth(0 if modern else 300)
 
     def update_tips(self, reg) -> None:
         """Show the shortcuts as they are now (they can be redefined)."""
@@ -581,7 +643,7 @@ class EdgeColumns(QObject):
         self.cols = []
         self.target = target
         for anchor, specs in env.edge_rows:
-            if not theme.studio():
+            if not theme.tool_ui():
                 continue
             row = QFrame(self.area)
             row.setObjectName("edgeColumn")
@@ -605,7 +667,7 @@ class EdgeColumns(QObject):
             row.show()
             self.cols.append(row)
         for specs, side in ((env.edge_left, "left"), (env.edge_right, "right")):
-            if not specs or not theme.studio():
+            if not specs or not theme.tool_ui():
                 continue
             col = QFrame(self.area)
             col.setObjectName("edgeColumn")

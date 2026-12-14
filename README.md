@@ -3,11 +3,13 @@
 **A matchmove workstation for VFX: 2D tracking, lens distortion, camera and object
 solving, lineup and export to every major 3D package.**
 
-RexJaw is written from scratch in Python (PySide6) with a C++17 maths core. Its
-windows, menus and workflow follow the conventions matchmove artists already know
-from 3DEqualizer, so an artist can sit down and work without relearning where things
-are. See [How RexJaw relates to 3DEqualizer](#how-rexjaw-relates-to-3dequalizer) for
-what that means and what it does not.
+RexJaw is written from scratch in Python (PySide6) with a C++17 maths core. It has
+its own look: graphite panels, a teal accent, the main menus and workspace tabs
+along the top and a slim transport bar along the bottom. Its menus and workflow
+follow the conventions matchmove artists already know from 3DEqualizer, and a
+**3DE Classic** look is kept as a template for artists who want that layout. See
+[How RexJaw relates to 3DEqualizer](#how-rexjaw-relates-to-3dequalizer) for what
+that means and what it does not.
 
 ![Lineup environment](docs/images/lineup.jpg)
 
@@ -52,8 +54,21 @@ what that means and what it does not.
 
 | | |
 |---|---|
-| ![Basic](docs/images/basic.jpg) **Basic** - tracking with the browsers | ![Orientation](docs/images/orientation.jpg) **3D Orientation** |
-| ![Edit Distortion](docs/images/edit_distortion.jpg) **Edit Distortion** | ![Motion Curves](docs/images/motion_curves.jpg) **Motion Curves** |
+| ![Track](docs/images/basic.jpg) **Track** - tracking with the browsers | ![Orient](docs/images/orientation.jpg) **Orient** - 3D orientation |
+| ![Lens](docs/images/edit_distortion.jpg) **Lens** - edit distortion | ![Motion Curves](docs/images/motion_curves.jpg) **Motion Curves** |
+
+## Looks
+
+| Look | What it is |
+|---|---|
+| **RexJaw** (default) | Graphite panels, Inter lettering (Segoe UI where Inter is not installed), rounded flat controls, teal for whatever is on, selected or current. Main menus and the workspace tabs (Track, Autotrack, Lens, Solve, Orient, Lineup, Overview) along the top; transport, frame field and time deck in one slim bar along the bottom. |
+| **3DE Classic** (template) | The 3DEqualizer-style layout: mid greys, italic lettering, orange script entries, main menus and the large frame deck along the bottom. |
+| **Grey card**, **Dark room** | The older plain looks. |
+
+Switch in **Options > Preferences > Look**; the window changes at once, nothing is
+restarted. Every menu, button, panel and shortcut is the same in every look.
+
+![3DE Classic look](docs/images/classic.jpg)
 
 ## Accuracy
 
@@ -126,7 +141,7 @@ What RexJaw does and does not contain:
 | **Assets** | No 3DEqualizer icons, images, fonts, help text, manuals or bundled scripts are included. RexJaw has its own name and logo. |
 | **Lens maths** | Lens models are written from published mathematical descriptions. No source code from Science-D-Visions' Lens Distortion Plugin Kit (LDPK) is included; see [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md). |
 | **Interoperability** | RexJaw reads and writes common exchange formats (tracks, lens files, OBJ, FBX, USD, Alembic...). The optional script `rexjaw/core/tde/tde4_export_scene.py` runs inside a user's own licensed 3DEqualizer and uses only its documented Python API to export a scene. |
-| **Familiar layout** | Menu names, panel names and the order of the workflow follow 3DEqualizer, so that artists trained on it feel at home. This is the same practice as other tools that offer familiar keymaps and layouts. The menus, panels and drawing are RexJaw's own implementation. |
+| **Familiar layout** | Menu names, panel names and the order of the workflow follow 3DEqualizer, so that artists trained on it feel at home; the optional 3DE Classic look also follows its layout. This is the same practice as other tools that offer familiar keymaps and layouts. The default look, the menus, panels and drawing are RexJaw's own implementation. |
 | **Comparisons** | Accuracy comparisons were made with a licensed copy of 3DEqualizer4, as any user may compare two tools. |
 
 **Trademarks.** 3DEqualizer is a trademark of Science-D-Visions. RexJaw is an

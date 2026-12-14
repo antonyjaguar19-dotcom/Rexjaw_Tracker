@@ -285,7 +285,7 @@ class Panels(ControlWindow):
             except (RuntimeError, TypeError):
                 pass
             g.mode.currentIndexChanged.connect(g._mode_changed)
-        if theme.studio():
+        if theme.tool_ui():
             g.set_tool_rows(False)
 
     # ----------------------------------------------------------- functions

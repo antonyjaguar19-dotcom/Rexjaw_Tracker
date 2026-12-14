@@ -57,6 +57,18 @@ def test_shortcut(win, aid, key):
 
 
 def test_menu_bar_is_3de_bottom_bar(win):
+    from rexjaw.ui import theme
+
+    app = QApplication.instance()
+    before = theme.variant
+    theme.apply(app, "studio")          # the 3DE Classic look keeps 3DE's bottom bar
+    try:
+        _check_3de_bottom_bar(win)
+    finally:
+        theme.apply(app, before)
+
+
+def _check_3de_bottom_bar(win):
     menus = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert menus == ["RexJaw", "Windows", "Environments", "Options", "Playback", "Special Frames", "Calc",
                      "Python", "Config", "Adjustment", "Maya Bridge"]

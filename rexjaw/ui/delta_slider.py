@@ -175,7 +175,7 @@ class DeltaSlider(QWidget):
         mx = self._marker_x()
         cy = h / 2.0
         f = p.font()
-        f.setItalic(True)
+        f.setItalic(not theme.modern())
         p.setFont(f)
         txt = self.text() + (f" {self.label}" if self.label else "")
         tw = p.fontMetrics().horizontalAdvance(txt)

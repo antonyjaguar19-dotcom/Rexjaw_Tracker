@@ -5,6 +5,11 @@ frame. Frames with enough points for a moving camera are grey; yellow has fewer
 than 12, red fewer than 6. After a solve the light line is the average deviation
 per frame. The bar below belongs to the selected points: light not tracked, dark
 tracked, blue ended, yellow a key. The thin line at the bottom marks cached frames.
+
+As in 3DE the deck spans the whole shot and two flags on the ruler mark the
+playback range: drag the left or right flag to set it (playback, caching and
+tracking runs stay inside it); frames outside it are dimmed. Right-click for
+"Use Playback Range for Calculation" (the camera's Frame Range Calculation).
 """
 from __future__ import annotations
 
@@ -70,16 +75,27 @@ def tick_step(frames: int, width: float, label_px: float = 46.0) -> int:
         p *= 10
 
 
+FLAG_W = 7          # half width of a range flag's grab area, widget pixels
+
+
 class TimeDeck(QWidget):
     seek = Signal(int)
     drag_state = Signal(bool)
+    range_drag = Signal(int, int)       # a flag moved: the new playback range
+    range_done = Signal(int, int)       # a flag let go
+    calc_range = Signal(int, int)       # Use Playback Range for Calculation
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(64)
         self.setMinimumWidth(160)
         self.setCursor(Qt.PointingHandCursor)
-        self.first, self.last, self.frame = 1, 100, 1
+        self.setMouseTracking(True)          # the cursor shows when a range flag is under it
+        self.first, self.last, self.frame = 1, 100, 1     # the span drawn (the whole shot)
+        self.r0, self.r1 = 1, 100                         # the playback range (the flags)
+        self.full_range = None                            # () -> (first, last) of the shot
+        self._flag = None                                 # "left" / "right" while dragging a flag
+        self._hover_flag = None                           # the flag under the mouse (its frame is shown)
         self.cached: set[int] = set()
         self.counts: dict[int, int] = {}
         self.errors: dict[int, float] = {}
@@ -131,10 +147,18 @@ class TimeDeck(QWidget):
         super().update(*a)
 
     def set_state(self, first: int, last: int, cached: set[int]) -> None:
-        span = (first, max(first, last))
         self.cached = cached
-        if span != (self.first, self.last):
+        rng = (int(first), int(max(first, last)))
+        span = rng
+        if self.full_range is not None:
+            try:
+                a, b = self.full_range()
+                span = (min(int(a), rng[0]), max(int(b), rng[1]))
+            except Exception:
+                pass
+        if span != (self.first, self.last) or rng != (self.r0, self.r1):
             self.first, self.last = span
+            self.r0, self.r1 = rng
             self.update()
         else:
             QWidget.update(self)             # only the cache bar changed
@@ -157,6 +181,11 @@ class TimeDeck(QWidget):
 
     # -------------------------------------------------------------- paint
 
+    def invalidate_look(self) -> None:
+        """The look changed: draw the cached background again."""
+        self._bg = None
+        self.update()
+
     def paintEvent(self, _e) -> None:
         dpr = self.devicePixelRatioF()
         size = self.size() * dpr
@@ -174,6 +203,7 @@ class TimeDeck(QWidget):
         for f in self.cached:
             if self.first <= f <= self.last:
                 p.fillRect(QRectF(self.x_of(f), self.height() - CACHE, max(1.0, w + 0.5), CACHE), QColor(theme.MUTED))
+        self._flags(p)
         self._playhead(p, w)
         self._readout(p)
         p.end()
@@ -194,6 +224,7 @@ class TimeDeck(QWidget):
             h = (bottom - top) * c / tallest
             p.fillRect(QRectF(self.x_of(f), bottom - h, max(1.0, w - (1 if w > 4 else 0)), h), col)
         self._errors(p, top, bottom, w)
+        self._outside_range(p)
         self._rootframes(p, w)
         self._track_bar(p, w)
         self._poses(p, w)
@@ -223,11 +254,13 @@ class TimeDeck(QWidget):
         if not self.states:
             return
         y = self.height() - CACHE - BAR - 1
-        p.fillRect(QRectF(PAD, y, self.width() - 2 * PAD, BAR), QColor("#b0b1ab"))
+        modern = theme.modern()
+        p.fillRect(QRectF(PAD, y, self.width() - 2 * PAD, BAR), QColor("#2c3139" if modern else "#b0b1ab"))
         for f, s in self.states.items():
             if self.first <= f <= self.last:
                 p.fillRect(QRectF(self.x_of(f), y, w + 0.5, BAR),
-                           QColor("#4a7ab2" if s == "ended" else "#5c6870"))
+                           QColor(("#4a68a0" if modern else "#4a7ab2") if s == "ended"
+                                  else ("#307e76" if modern else "#5c6870")))
         for f, s in self.states.items():
             if s == "key" and self.first <= f <= self.last:
                 p.fillRect(QRectF(self.x_of(f) + w / 2 - 1.5, y, 3, BAR), QColor(theme.KEY))
@@ -249,6 +282,59 @@ class TimeDeck(QWidget):
         for f in self.pose_frames:
             if self.first <= f <= self.last:
                 p.fillRect(QRectF(self.x_of(f) + w / 2 - 1.5, y, 3.0, BAR), QColor("#d94038"))
+
+    def _outside_range(self, p: QPainter) -> None:
+        """Frames outside the playback range dimmed, as 3DE greys them."""
+        shade = QColor(0, 0, 0, 120)
+        if self.r0 > self.first:
+            p.fillRect(QRectF(PAD, RULER, self.x_of(self.r0) - PAD, self.height() - RULER), shade)
+        if self.r1 < self.last:
+            x = self.x_of(self.r1 + 1)
+            p.fillRect(QRectF(x, RULER, self.width() - PAD - x, self.height() - RULER), shade)
+
+    def flag_x(self, which: str) -> float:
+        return self.x_of(self.r0) if which == "left" else self.x_of(self.r1 + 1)
+
+    def _flags(self, p: QPainter) -> None:
+        """3DE's playback range flags: a post at each end of the range with a
+        small pennant on the ruler pointing into the range."""
+        col = QColor(theme.ACCENT_UI if theme.modern() else theme.KEY)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        for which in ("left", "right"):
+            x = self.flag_x(which)
+            p.setPen(QPen(col, 1.5))
+            p.drawLine(QPointF(x, 1), QPointF(x, self.height()))
+            d = 1 if which == "left" else -1
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawPolygon(QPolygonF([QPointF(x, 1), QPointF(x + d * 8, 5), QPointF(x, 10)]))
+        p.setBrush(Qt.NoBrush)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        shown = self._flag or self._hover_flag
+        if shown is not None:
+            self._flag_label(p, shown)
+
+    def _flag_label(self, p: QPainter, which: str) -> None:
+        """The frame a range flag stands on, in a box beside it (into the
+        range), while it is dragged or under the mouse."""
+        frame = self.r0 if which == "left" else self.r1
+        x = self.flag_x(which)
+        p.setFont(theme.ui_font(9, True))
+        text = str(frame)
+        tw = p.fontMetrics().horizontalAdvance(text) + 8
+        bx = x + 9 if which == "left" else x - 9 - tw
+        bx = min(max(0.0, bx), self.width() - tw)
+        box = QRectF(bx, RULER + 2, tw, 16)
+        p.fillRect(box, QColor(theme.ACCENT_UI if theme.modern() else theme.KEY))
+        p.setPen(QColor("#0e0f0e"))
+        p.drawText(box, Qt.AlignCenter, text)
+
+    def flag_at(self, x: float) -> str | None:
+        """The range flag under widget x (the nearer one), or None."""
+        dl, dr = abs(x - self.flag_x("left")), abs(x - self.flag_x("right"))
+        if min(dl, dr) > FLAG_W:
+            return None
+        return "left" if dl <= dr else "right"
 
     def _playhead(self, p: QPainter, w: float) -> None:
         if not self.first <= self.frame <= self.last:
@@ -283,17 +369,65 @@ class TimeDeck(QWidget):
 
     # -------------------------------------------------------------- mouse
 
+    def _flag_range(self, x: float) -> tuple[int, int]:
+        """The playback range with the dragged flag at widget x."""
+        if self._flag == "left":
+            f = self.first + int(round((x - PAD) / max(1e-6, self._col())))
+            return min(max(f, self.first), self.r1), self.r1
+        f = self.first + int(round((x - PAD) / max(1e-6, self._col()))) - 1
+        return self.r0, max(min(f, self.last), self.r0)
+
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.LeftButton:
+            x = e.position().x()
+            self._flag = self.flag_at(x)
+            if self._flag is not None:       # drag a range flag
+                return
             self._dragging = True
             self.drag_state.emit(True)
-            self.seek.emit(self.frame_at(e.position().x()))
+            self.seek.emit(self.frame_at(x))
 
     def mouseMoveEvent(self, e) -> None:
+        x = e.position().x()
+        if self._flag is not None and e.buttons() & Qt.LeftButton:
+            r = self._flag_range(x)
+            if r != (self.r0, self.r1):
+                self.range_drag.emit(*r)
+            return
         if e.buttons() & Qt.LeftButton:
-            self.seek.emit(self.frame_at(e.position().x()))
+            self.seek.emit(self.frame_at(x))
+            return
+        hover = self.flag_at(x)
+        if hover != self._hover_flag:
+            self._hover_flag = hover
+            self.update()
+        self.setCursor(Qt.SizeHorCursor if hover else Qt.PointingHandCursor)
+
+    def leaveEvent(self, e) -> None:
+        if self._hover_flag is not None:
+            self._hover_flag = None
+            self.update()
+        super().leaveEvent(e)
 
     def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and self._flag is not None:
+            self._flag = None
+            self._hover_flag = self.flag_at(e.position().x())
+            self.range_done.emit(self.r0, self.r1)
+            self.update()
+            return
         if e.button() == Qt.LeftButton and self._dragging:
             self._dragging = False
             self.drag_state.emit(False)
+
+    def contextMenuEvent(self, e) -> None:
+        from PySide6.QtWidgets import QMenu
+
+        m = QMenu(self)
+        use = m.addAction(f"Use Playback Range for Calculation ({self.r0} - {self.r1})")
+        whole = m.addAction("Reset Playback Range (Whole Shot)")
+        act = m.exec(e.globalPos())
+        if act is use:
+            self.calc_range.emit(self.r0, self.r1)
+        elif act is whole:
+            self.range_done.emit(self.first, self.last)
