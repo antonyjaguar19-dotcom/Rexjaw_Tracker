@@ -36,6 +36,23 @@ def splined_at(t, frame: int):
     return tuple(float(v) for v in (1 - u) * t.xy[i - 1] + u * t.xy[i])
 
 
+def held_at(t, frame: int):
+    """Where the selected point's boxes wait on a frame its curve has no valid
+    position for (past the frame a run lost it, or in a gap): its last valid
+    position before the frame, else its first one after. The artist grabs it
+    there to enlarge the search area and track on, or to put it down on the
+    feature again, as in 3DE. None when the curve has no valid position."""
+    if t is None or not len(t.frames):
+        return None
+    ok = np.nonzero(np.asarray(t.valid, bool))[0]
+    if not len(ok):
+        return None
+    f = np.asarray(t.frames)[ok]
+    i = int(np.searchsorted(f, frame, side="right")) - 1
+    j = ok[i] if i >= 0 else ok[0]
+    return float(t.xy[j, 0]), float(t.xy[j, 1])
+
+
 class TrackOverlay(_Geo):
     def __init__(self, ctl):
         super().__init__(ctl)
@@ -73,6 +90,8 @@ class TrackOverlay(_Geo):
         group = ctl.target_group() if o is not None and o.show_points == "current" else None
         rows = []   # (point, xy, valid, keyed)
         splined: set[str] = set()
+        held: set[str] = set()      # the selected point, waiting where its curve stopped
+        cur = ctl.current_point() if len(selected) == 1 else None
         for pt in proj.points():
             if D.is_hidden(proj, pt.id):
                 continue
@@ -90,13 +109,21 @@ class TrackOverlay(_Geo):
             if t is None or len(t.frames) == 0:
                 continue
             i = int(np.searchsorted(t.frames, frame))
-            if i < len(t.frames) and t.frames[i] == frame:
+            here = i < len(t.frames) and t.frames[i] == frame
+            if here and (t.valid[i] or cur is None or pt.id != cur.id):
                 rows.append((pt, tuple(t.xy[i]), bool(t.valid[i]), bool(t.keyed[i])))
             else:
-                xy = splined_at(t, frame)
+                off = D.is_switched_off(proj, pt.id, cam_id, t, frame)     # after its endframe
+                xy = None if here or off else splined_at(t, frame)
                 if xy is not None:              # 3DE: between / after hand keys the point is splined
                     splined.add(pt.id)
                     rows.append((pt, xy, True, False))
+                elif cur is not None and pt.id == cur.id:
+                    # an invalid frame keeps where the run expected the point
+                    xy = tuple(float(v) for v in t.xy[i]) if here else held_at(t, frame)
+                    if xy is not None:
+                        held.add(pt.id)
+                        rows.append((pt, xy, True, False))
         if not rows:
             return
         size = (cam.width, cam.height) if cam.width and cam.height else None
@@ -128,7 +155,7 @@ class TrackOverlay(_Geo):
             if pt.id in obsolete:              # Set Curve > Obsolete: waiting to be tracked again
                 col = col.darker(160)
             pen = QPen(col, (2.0 if sel else 1.2) * (0.6 if valid and wgt < 0.5 else 1.0))
-            if not valid or pt.id in obsolete:
+            if not valid or pt.id in obsolete or pt.id in held:
                 pen.setStyle(Qt.DashLine)
             p.setPen(pen)
             r = 5.0 if sel else 4.0
@@ -144,11 +171,11 @@ class TrackOverlay(_Geo):
                 p.setPen(col if sel else col.darker(115))
                 p.drawText(QPointF(wx + r + 4, wy - r - 2), label)
             if sel and mt is not None:
-                self._status(p, pt, cam_id, frame, wx, wy, col, pt.id in splined)
+                self._status(p, pt, cam_id, frame, wx, wy, col, pt.id in splined, pt.id in held)
 
     # ---------------------------------------------------------- pieces
 
-    def _status(self, p, pt, cam_id, frame, wx, wy, col, splined) -> None:
+    def _status(self, p, pt, cam_id, frame, wx, wy, col, splined, held=False) -> None:
         """3DE: under the selected point, in its colour and in italics, its name
         in quotes and, on the next line, what the frame is for the point."""
         t = pt.tracks.get(cam_id)
@@ -162,6 +189,13 @@ class TrackOverlay(_Geo):
                     state = "(Startframe)" if i == 0 else "(Keyframe)"
                 else:
                     state = "(Tracked)"
+        ends = D.endframes(self.ctl.project, pt.id, cam_id)
+        if frame in ends:
+            state = "(Endframe)"
+        elif t is not None and D.is_switched_off(self.ctl.project, pt.id, cam_id, t, frame):
+            state = "(Switched Off)"
+        if held and not state:
+            state = "(Not Tracked)"
         f = QFont(self.font)
         f.setItalic(True)
         p.save()

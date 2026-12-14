@@ -183,10 +183,66 @@ class PlateOverlay:
                     bad[check] = ~(np.linalg.norm(back - ideal[check], axis=1) < 0.5)
                 bad |= near & np.any((vc < -0.5 * size) | (vc > 1.5 * size), axis=1)
                 bad |= far
+            if fallback == "both":
+                fb = vc.copy()
+                fb[bad] = ideal[bad]
+                vc[bad] = np.nan
+                vc[~front] = np.nan
+                fb[~front] = np.nan
+                return self._to_w(xf, vc), self._to_w(xf, fb), front
             vc[bad] = ideal[bad] if fallback else np.nan
         vc[~front] = np.nan
+        if fallback == "both":
+            w = self._to_w(xf, vc)
+            return w, w, front
+        return self._to_w(xf, vc), front
+
+    @staticmethod
+    def _to_w(xf, vc):
         wx, wy = xf.image_to_widget(vc[:, 0], vc[:, 1])
-        return np.stack([np.asarray(wx, np.float64), np.asarray(wy, np.float64)], 1), front
+        return np.stack([np.asarray(wx, np.float64), np.asarray(wy, np.float64)], 1)
+
+    @staticmethod
+    def _depth(view, V) -> np.ndarray:
+        """Camera depth of world points (no lens projection needed)."""
+        w2c = view.world2cam
+        return -(V @ w2c[2, :3] + w2c[2, 3])
+
+    def _mesh_verts(self, m, md) -> np.ndarray:
+        """World positions of a model's (display) vertices, kept while the model,
+        its data and its placement stay the same (a scan does not move per frame)."""
+        M = self.ctx.mesh_world(m)
+        key = (m.id, id(md), len(md.vertices), M.tobytes())
+        cache = self.__dict__.setdefault("_vcache", {})
+        hit = cache.get(m.id)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        V = xform.apply(M, md.vertices)
+        cache[m.id] = (key, V)
+        return V
+
+    def _mesh_proj(self, view, xf, m, md):
+        """(world vertices, widget xy (NaN where the lens model fails), widget xy
+        with the pinhole fallback, in front, depth) of a model, once per paint."""
+        cache = self.__dict__.setdefault("_pcache", {})
+        # the same projection while nothing it depends on changed (a hover or a
+        # playhead redraw): project edits bump the session revision, the camera
+        # and the view transform are compared directly
+        x0, y0 = xf.image_to_widget(0.0, 0.0)
+        x1, y1 = xf.image_to_widget(1000.0, 1000.0)
+        key = (id(md), len(md.vertices), getattr(self.ctx.session, "revision", None), view.frame,
+               view.world2cam.tobytes(), float(view.fx), float(view.fy), float(view.cx), float(view.cy),
+               view.width, view.height, xf.ww, xf.wh, float(x0), float(y0), float(x1), float(y1),
+               self.vp.warp is not None, self.ctx.mesh_world(m).tobytes(),
+               getattr(view.lens, "model", None), repr(getattr(view.lens, "distortion", None)))
+        hit = cache.get(m.id)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        V = self._mesh_verts(m, md)
+        wv, wfb, front = self.world_to_widget(view, V, xf, fallback="both")
+        out = (V, wv, wfb, front, self._depth(view, V))
+        cache[m.id] = (key, out)
+        return out
 
     # ------------------------------------------------------------ drawing
 
@@ -238,7 +294,8 @@ class PlateOverlay:
             self._draw_horizon(p, xf, view)
         if s.ref_lines and lineup_env:
             self._draw_ref_lines(p, xf, view)
-        if s.frame_lines and lineup_env:
+        lu = getattr(self.w, "lineup_window", None)
+        if lineup_env and (s.frame_lines or (lu is not None and lu.o.show_fov)):
             self._draw_frame(p, xf, view, cam)
         if self.rs_hook is not None and self.rs_hook():
             self._draw_rs(p, xf, cam, frame)
@@ -254,12 +311,13 @@ class PlateOverlay:
     BEND_PX = 24.0
     BEND_PIECES = 8
 
-    def wire_segments(self, view, xf, m) -> np.ndarray:
+    def wire_segments(self, view, xf, m, depth: bool = False) -> np.ndarray:
         """(S, 2, 2) widget segments of a mesh's wireframe over the plate.
 
         Every vertex is projected once and shared by its edges (a dense scan has
         hundreds of thousands); only long edges are cut into pieces to follow the
-        lens. Segments that are off the view or behind the camera are dropped."""
+        lens. Segments that are off the view or behind the camera are dropped.
+        With ``depth`` each end also carries its camera depth: (S, 2, 3)."""
         md = display_data(self.ctx, m)              # a lidar scan: its lighter copy
         edges = np.asarray(md.edges)
         if not len(edges) and not len(md.tris) and len(md.vertices):
@@ -269,9 +327,11 @@ class PlateOverlay:
             a = wv[ok]
             return np.stack([a, a + np.array([1.2, 0.0])], 1)
         if not len(edges):
-            return np.zeros((0, 2, 2))
-        V = xform.apply(self.ctx.mesh_world(m), md.vertices)
-        wv, _front = self.world_to_widget(view, V, xf)
+            return np.zeros((0, 2, 3 if depth else 2))
+        V, wv, _wfb, _front, dep = self._mesh_proj(view, xf, m, md)
+        if depth:
+            # the camera depth rides along as a third coordinate
+            wv = np.c_[wv, dep]
         e0, e1 = edges[:, 0], edges[:, 1]
         fin = np.isfinite(wv).all(1)
         a, b = wv[e0], wv[e1]                                         # (E, 2) each
@@ -286,14 +346,17 @@ class PlateOverlay:
             seg = np.stack([a[short], b[short]], 1)
             if long_.any():
                 pieces = plate_proj.edge_samples(V, edges[long_], self.BEND_PIECES)
-                pw = self.world_to_widget(view, pieces, xf)[0].reshape(-1, 2, 2)
+                pw = self.world_to_widget(view, pieces, xf)[0]
+                if depth:
+                    pw = np.c_[pw, self._depth(view, pieces.reshape(-1, 3))]
+                pw = pw.reshape(-1, 2, wv.shape[1])
                 seg = np.concatenate([seg, pw[np.all(np.isfinite(pw), (1, 2))]])
             return seg
         return np.stack([a[ok], b[ok]], 1)
 
     HEAVY_EDGES = 20000
 
-    def wire_indexed(self, view, xf, m):
+    def wire_indexed(self, view, xf, m, depth: bool = False):
         """(widget vertices (V, 2), usable (V,), edges (E, 2)) of a heavy scan, for
         drawing by index on the GPU; None for a light model or a point cloud
         (wire_segments draws those). A scan's edges are all short on screen, so
@@ -302,9 +365,11 @@ class PlateOverlay:
         edges = np.asarray(md.edges)
         if len(edges) < self.HEAVY_EDGES:
             return None
-        V = xform.apply(self.ctx.mesh_world(m), md.vertices)
-        wv, _front = self.world_to_widget(view, V, xf)
+        _V, wv, _wfb, _front, dep = self._mesh_proj(view, xf, m, md)
         ok = np.isfinite(wv).all(1)
+        if depth:
+            wv = np.c_[wv, dep]
+            ok &= np.isfinite(dep)
         return np.where(ok[:, None], wv, 0.0), ok, edges
 
     def meshes(self) -> list:
@@ -342,6 +407,9 @@ class PlateOverlay:
     def _draw_wire(self, p, xf, view, alpha=1.0, shaded_alpha=None) -> None:
         s = self.ctx.settings
         layers = []
+        occluders = []      # (widget xy, depth, triangles) of the models whose faces hide lines
+        gpu = []            # (model, display data, rgba, width, hidden lines) drawn wholly on the GPU
+        gpu_ok = self._gl_usable() and self._gpu_wire_ok(view)
         for m in self.meshes():
             if m.display == "hidden":
                 continue
@@ -349,9 +417,20 @@ class PlateOverlay:
             shaded_here = shaded_alpha is not None and _polygons_shown(m)
             if not getattr(m, "show_lines", True) and not sel and (s.overlay_mode != "wireframe" or shaded_here):
                 continue
-            seg = self.wire_indexed(view, xf, m) if self._gl_usable() else None
+            if gpu_ok:
+                md = display_data(self.ctx, m)
+                if len(md.edges):
+                    a = shaded_alpha if shaded_here else alpha
+                    rgba = (1.0, 0.64, 0.24, 1.0) if sel else hex_rgba(m.color)[:3] + (
+                        a * max(0.0, min(1.0, float(s.wire_opacity))),)
+                    wd = max(0.5, float(s.wire_width))
+                    gpu.append((m, md, rgba, wd * 1.5 if sel else wd,
+                                bool(getattr(m, "hidden_lines", False)) and len(md.tris) > 0))
+                    continue
+            hide = self._gl_usable() and self._holdout(view, xf, m, occluders)
+            seg = self.wire_indexed(view, xf, m, hide) if self._gl_usable() else None
             if seg is None:
-                seg = self.wire_segments(view, xf, m)
+                seg = self.wire_segments(view, xf, m, hide)
                 if not len(seg):
                     continue
             a = shaded_alpha if shaded_here else alpha
@@ -359,9 +438,19 @@ class PlateOverlay:
                 a * max(0.0, min(1.0, float(s.wire_opacity))),)
             wd = max(0.5, float(s.wire_width))
             layers.append((seg, rgba, wd * 1.5 if sel else wd))
+        if gpu and not self._wire_gpu(p, xf, view, gpu):
+            # the GPU path failed: draw those models the long way
+            for m, _md, rgba, wd, hide in gpu:
+                h = hide and self._holdout(view, xf, m, occluders)
+                seg = self.wire_indexed(view, xf, m, h)
+                if seg is None:
+                    seg = self.wire_segments(view, xf, m, h)
+                    if not len(seg):
+                        continue
+                layers.append((seg, rgba, wd))
         if not layers:
             return
-        if self._wire_gl(p, xf, layers):
+        if self._wire_gl(p, xf, layers, occluders):
             return
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         for seg, rgba, wd in layers:
@@ -369,6 +458,7 @@ class PlateOverlay:
                 wv, ok, edges = seg
                 e = edges[ok[edges[:, 0]] & ok[edges[:, 1]]]
                 seg = np.stack([wv[e[:, 0]], wv[e[:, 1]]], 1)
+            seg = np.asarray(seg)[..., :2]
             p.setPen(QPen(QColor.fromRgbF(*rgba), wd))
             p.drawLines(_qlines(seg, (xf.ww, xf.wh)))
 
@@ -418,9 +508,252 @@ class PlateOverlay:
     def _gl_usable(self) -> bool:
         return not self.gl_failed and bool(getattr(self.vp, "_gl_ok", False))
 
-    def _wire_gl(self, p, xf, layers) -> bool:
+    def _holdout(self, view, xf, m, occluders) -> bool:
+        """3DE's Hidden Lines (3D Model attribute): the model's faces hide its
+        lines behind them on the plate too, so only the near side's edges and
+        vertices show. Adds the model's faces to ``occluders``; False when the
+        model has it off or has no faces."""
+        if not getattr(m, "hidden_lines", False):
+            return False
+        md = display_data(self.ctx, m)
+        if not len(md.tris):
+            return False
+        _V, _wv, w, front, d = self._mesh_proj(view, xf, m, md)
+        tris = np.asarray(md.tris)
+        fin = front & np.isfinite(w[:, 0]) & np.isfinite(w[:, 1])
+        if fin.all():               # the usual case: every face usable, no per-face test
+            occluders.append((w, d, tris))
+            return True
+        if not fin.any():
+            return True
+        # the faces with every corner usable; the same set from frame to frame
+        # until a vertex crosses behind the camera or off the lens model
+        cache = self.__dict__.setdefault("_keep_cache", {})
+        key = (id(md), hash(np.packbits(fin).tobytes()))
+        hit = cache.get(m.id)
+        if hit is not None and hit[0] == key:
+            kept = hit[1]
+        else:
+            kept = tris[fin[tris].all(1)]
+            cache[m.id] = (key, kept)
+        if len(kept):
+            occluders.append((np.where(fin[:, None], w, 0.0), np.where(fin, d, np.nan), kept))
+        return True
+
+    def _gpu_wire_ok(self, view) -> bool:
+        """Wireframes are placed on the GPU (pinhole, or through the lens grid on
+        the plate as shot) unless that failed once on this machine."""
+        return not getattr(self, "_gpu_wire_broken", False)
+
+    def _pinhole(self, view) -> bool:
+        """The plate shows ideal pixels: the undistorted plate, or a camera with
+        no lens model and no mirroring. Otherwise the lens grid places vertices."""
+        return self.vp.warp is not None or (not view.distorting and not view.mirrored)
+
+    LENS_GRID = (241, 136)      # nodes across, down over three plates each way
+    GRID_TOL = 0.1              # plate pixels a grid cell may be off before the CPU takes over
+
+    def _lens_grid(self, view):
+        """Where the lens model puts each ideal plate pixel, on a grid over
+        [-W, 2W] x [-H, 2H] (the reach world_to_widget gives the lens model):
+        (key, (ny, nx, 4) float32 plate x, y, usable, 0, domain). A node the
+        model cannot place (no round trip, far off the plate) keeps its ideal
+        pixel and is marked unusable, as world_to_widget does per vertex.
+        Rebuilt only when the lens maps pixels differently."""
+        W, H = float(view.width), float(view.height)
+        probe = np.array([[x, y] for x in (0.0, 0.25 * W, 0.5 * W, W, -0.7 * W, 1.7 * W)
+                          for y in (0.0, 0.3 * H, 0.5 * H, H, -0.7 * H, 1.7 * H)])
+        with np.errstate(all="ignore"):
+            pv = np.round(np.nan_to_num(view.distort(probe), nan=-1e9), 5)
+        key = (W, H, view.mirrored, pv.tobytes())
+        hit = getattr(self, "_lens_grid_cache", None)
+        if hit is not None and hit[0] == key:
+            return hit
+        nx, ny = self.LENS_GRID
+        dom = (-W, -H, 2.0 * W, 2.0 * H)
+        gx, gy = np.meshgrid(np.linspace(dom[0], dom[2], nx), np.linspace(dom[1], dom[3], ny))
+        ideal = np.stack([gx.ravel(), gy.ravel()], 1)
+        size = np.array([W, H])
+        with np.errstate(all="ignore"):
+            vc = view.distort(ideal)
+            good = np.all(np.isfinite(vc), 1)
+            off = good & ~np.all((ideal >= 0) & (ideal <= size), axis=1)
+            if off.any() and view.distorting:
+                back = view.undistort(vc[off])
+                good[off] = np.linalg.norm(back - ideal[off], axis=1) < 0.5
+            good &= np.all((vc >= -0.5 * size) & (vc <= 1.5 * size), axis=1)
+        pos = np.where(good[:, None], vc, ideal).reshape(ny, nx, 2)
+        good = good.reshape(ny, nx)
+        # where the lens bends too sharply for a straight line between nodes
+        # (near its fold), the grid is not trusted: such cells are left to the
+        # exact projection on the CPU (only the vertices that fall in them)
+        cg = good[:-1, :-1] & good[1:, :-1] & good[:-1, 1:] & good[1:, 1:]
+        mid = 0.25 * (pos[:-1, :-1] + pos[1:, :-1] + pos[:-1, 1:] + pos[1:, 1:])
+        cxy = 0.5 * (np.stack([gx[:-1, :-1] + gx[:-1, 1:], gy[:-1, :-1] + gy[1:, :-1]], -1))
+        steep = np.zeros_like(cg)
+        if cg.any():
+            with np.errstate(all="ignore"):
+                exact = view.distort(cxy[cg])
+                steep[cg] = ~(np.linalg.norm(exact - mid[cg], axis=1) < self.GRID_TOL)
+        node_steep = np.zeros((ny, nx), bool)
+        for dy in (0, 1):
+            for dx in (0, 1):
+                node_steep[dy:ny - 1 + dy, dx:nx - 1 + dx] |= steep
+        # cells the exact projection takes over: any corner in a steep cell
+        cell_cpu = (node_steep[:-1, :-1] | node_steep[1:, :-1] | node_steep[:-1, 1:] | node_steep[1:, 1:])
+        # and the cells at the edge of the lens model's reach (some corners
+        # usable, some not): the exact projection decides vertex by vertex there
+        cany = good[:-1, :-1] | good[1:, :-1] | good[:-1, 1:] | good[1:, 1:]
+        cell_cpu |= cany & ~cg
+        out = np.zeros((ny, nx, 4), np.float32)
+        out[..., :2] = pos
+        out[..., 2] = good & ~node_steep
+        hit = (key, out, dom, cell_cpu if cell_cpu.any() else None)
+        self._lens_grid_cache = hit
+        return hit
+
+    def _cpu_steep_lines(self, view, xf, m, md, dom, cell_cpu):
+        """The edges of a model with an end where the lens grid is not trusted,
+        projected exactly: (2n, 3) NDC x, y, depth for the line program, or None."""
+        ny, nx = cell_cpu.shape[0] + 1, cell_cpu.shape[1] + 1
+        V = self._mesh_verts(m, md)
+        ideal, front = view.project_ideal(V)
+        t = (ideal - (dom[0], dom[1])) / (dom[2] - dom[0], dom[3] - dom[1])
+        with np.errstate(invalid="ignore"):
+            inside = front & np.all((t >= 0) & (t <= 1), axis=1)
+        ci = np.zeros(len(V), int)
+        cj = np.zeros(len(V), int)
+        ci[inside] = np.clip((t[inside, 0] * (nx - 1)).astype(int), 0, nx - 2)
+        cj[inside] = np.clip((t[inside, 1] * (ny - 1)).astype(int), 0, ny - 2)
+        pick = inside & cell_cpu[cj, ci]
+        if not pick.any():
+            return None
+        E = np.asarray(md.edges)
+        E = E[pick[E].any(1)]
+        if not len(E):
+            return None
+        need = np.unique(E)
+        w, _front = self.world_to_widget(view, V[need], xf)
+        ww, wh = float(xf.ww), float(xf.wh)
+        pts = np.full((len(V), 3), np.nan)
+        pts[need, 0] = 2.0 * w[:, 0] / ww - 1.0
+        pts[need, 1] = 1.0 - 2.0 * w[:, 1] / wh
+        pts[need, 2] = self._depth(view, V[need])
+        seg = pts[E]                                           # (n, 2, 3)
+        seg = seg[np.isfinite(seg).all((1, 2))]
+        return seg.reshape(-1, 3) if len(seg) else None
+
+    def _plate_projection(self, xf, view, near: float, far: float) -> np.ndarray:
+        """4x4 from camera space to clip space that lands every point on the
+        widget pixel the plate shows it at (pinhole camera, the plate's zoom and
+        pan), with depth between `near` and `far`."""
+        ww, wh = float(xf.ww), float(xf.wh)
+        sx, sy = float(xf.sx), float(xf.sy)
+        A = 2.0 * sx * float(view.fx) / ww
+        B = 2.0 * sx * (float(view.cx) - float(xf.cx)) / ww
+        C = 2.0 * sy * float(view.fy) / wh
+        D = -2.0 * sy * (float(view.cy) - float(xf.cy)) / wh
+        n, f = near, far
+        return np.array([[A, 0, -B, 0], [0, C, -D, 0],
+                         [0, 0, -(f + n) / (f - n), -2 * f * n / (f - n)], [0, 0, -1, 0]], np.float64)
+
+    def _wire_gpu(self, p, xf, view, items) -> bool:
+        """Draw wireframes whose geometry lives on the GPU (uploaded once per
+        model): no per-vertex work on the CPU per frame. Hidden Lines: the
+        model's faces fill the depth buffer first, then its lines are tested."""
+        try:
+            from OpenGL import GL
+        except ImportError:
+            return False
+        p.beginNativePainting()
+        r = None
+        try:
+            r = self._renderer()
+            r.begin()
+            dpr = self.vp.devicePixelRatioF()
+            ww, wh = float(xf.ww), float(xf.wh)
+            GL.glViewport(0, 0, int(ww * dpr), int(wh * dpr))
+            clip = p.clipBoundingRect() if p.hasClipping() else None
+            if clip is not None and not clip.isEmpty():
+                GL.glEnable(GL.GL_SCISSOR_TEST)
+                GL.glScissor(int(clip.x() * dpr), int((wh - clip.bottom()) * dpr),
+                             int(clip.width() * dpr), int(clip.height() * dpr))
+            # one depth range for every model: from their bounding boxes
+            w2c = np.asarray(view.world2cam, np.float64)
+            mats, dmax = [], 1e-6
+            for m, md, _rgba, _wd, _hide in items:
+                M = w2c @ self.ctx.mesh_world(m)
+                mats.append(M)
+                lo, hi = np.min(md.vertices, 0), np.max(md.vertices, 0)
+                corners = np.array([[x, y, z, 1.0] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                                    for z in (lo[2], hi[2])])
+                dmax = max(dmax, float(np.max(-(corners @ M[2]))))
+            far = dmax * 1.5 + 1e-3
+            near = max(far * 1e-5, 1e-4)
+            GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+
+            def tris(md):
+                return lambda: np.asarray(md.vertices, np.float32)[np.asarray(md.tris).reshape(-1)]
+
+            def edges(md):
+                return lambda: np.asarray(md.vertices, np.float32)[np.asarray(md.edges).reshape(-1)]
+
+            if self._pinhole(view):
+                P = self._plate_projection(xf, view, near, far)
+                for (m, md, _rgba, _wd, hide), M in zip(items, mats):
+                    if hide:
+                        GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+                        r.triangles_static((m.id, id(md), len(md.tris)), P @ M, M, tris(md), (0, 0, 0, 0))
+                        GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+                for (m, md, rgba, wd, hide), M in zip(items, mats):
+                    r.lines_static((m.id, id(md), len(md.edges)), P @ M, edges(md), rgba, wd * dpr, depth=hide)
+                return True
+            # the plate as shot: through the lens grid
+            gkey, grid, dom, cell_cpu = self._lens_grid(view)
+            r.set_warp(gkey, grid)
+            sx, sy = float(xf.sx), float(xf.sy)
+            wu = {"intr": (view.fx, view.fy, view.cx, view.cy), "dom": dom, "near": near, "far": far,
+                  "to_ndc": (2 * sx / ww, -2 * sy / wh, -2 * sx * float(xf.cx) / ww, 2 * sy * float(xf.cy) / wh)}
+            for (m, md, _rgba, _wd, hide), M in zip(items, mats):
+                if hide:
+                    r.warp_depth_static((m.id, id(md), len(md.tris)), M, tris(md), wu)
+            for (m, md, rgba, wd, hide), M in zip(items, mats):
+                r.warp_lines_static((m.id, id(md), len(md.edges)), M, edges(md), rgba, wu, wd * dpr, depth=hide)
+                if cell_cpu is not None:
+                    pts = self._cpu_steep_lines(view, xf, m, md, dom, cell_cpu)
+                    if pts is not None:
+                        d = pts[:, 2]
+                        pts[:, 2] = (far + near) / (far - near) - 2.0 * far * near / ((far - near) * d)
+                        r.lines(np.eye(4), pts.astype(np.float32), rgba, wd * dpr, depth=hide)
+            return True
+        except Exception:
+            log.exception("Plate overlay GPU wireframe failed; projecting on the CPU")
+            self._gpu_wire_broken = True
+            return False
+        finally:
+            try:
+                GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+                GL.glDisable(GL.GL_SCISSOR_TEST)
+                if r is not None:
+                    r.end()
+                from rexjaw.ui.viewport import restore_qt_gl_state
+
+                restore_qt_gl_state()
+            except Exception:
+                pass
+            p.endNativePainting()
+
+    @staticmethod
+    def _eye(xy, d, ww, wh):
+        """Widget pixels and camera depth to the eye space _draw_gl uses
+        (its projection puts them back on the same pixels, with depth)."""
+        F = ww / 2.0
+        return np.stack([(xy[..., 0] - ww / 2) * d / F, -(xy[..., 1] - wh / 2) * d / F, -d], -1)
+
+    def _wire_gl(self, p, xf, layers, occluders=()) -> bool:
         """All wire segments in one GL draw per mesh (QPainter needs a Python
-        object per line: seconds per frame for a lidar scan)."""
+        object per line: seconds per frame for a lidar scan). Segments with a
+        depth (S, 2, 3) are hidden behind the faces in ``occluders``."""
         if self.gl_failed or not getattr(self.vp, "_gl_ok", False):
             return False
         try:
@@ -443,15 +776,43 @@ class PlateOverlay:
                              int(clip.width() * dpr), int(clip.height() * dpr))
             # widget pixels -> clip space
             mvp = np.array([[2.0 / ww, 0, 0, -1.0], [0, -2.0 / wh, 0, 1.0], [0, 0, 1, 0], [0, 0, 0, 1]], np.float64)
+            mvp3 = None
+            if occluders:
+                # Hidden Lines: the faces go into the depth buffer only, then the
+                # lines with a depth are tested against them
+                ds = [d for _w, d, _t in occluders]
+                for seg, _rgba, _wd in layers:
+                    v = seg[0] if isinstance(seg, tuple) else seg
+                    if v.shape[-1] == 3:
+                        ds.append(v[..., 2].reshape(-1))
+                d = np.concatenate(ds)
+                d = d[np.isfinite(d) & (d > 0)]
+                if len(d):
+                    near = max(float(d.min()) * 0.5, 1e-4)
+                    far = float(d.max()) * 2.0 + 1.0
+                    mvp3 = np.array([[1, 0, 0, 0], [0, ww / wh, 0, 0],
+                                     [0, 0, -(far + near) / (far - near), -2 * far * near / (far - near)],
+                                     [0, 0, -1, 0]], np.float64)
+                    GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+                    for w, dd, tris in occluders:
+                        r.depth_only(mvp3, np.eye(4), self._eye(w, np.nan_to_num(dd, nan=1.0), ww, wh), tris)
             for seg, rgba, wd in layers:
                 if isinstance(seg, tuple):               # (widget vertices, usable, edges)
                     wv, ok_v, edges = seg
+                    if wv.shape[1] == 3 and mvp3 is not None:
+                        r.lines_indexed(mvp3, self._eye(wv[:, :2], np.where(ok_v, wv[:, 2], 1.0), ww, wh),
+                                        edges, rgba, wd * dpr, valid=ok_v, depth=True)
+                        continue
                     pts = np.zeros((len(wv), 3), np.float32)
-                    pts[:, :2] = wv
+                    pts[:, :2] = wv[:, :2]
                     r.lines_indexed(mvp, pts, edges, rgba, wd * dpr, valid=ok_v, depth=False)
                     continue
+                if seg.shape[-1] == 3 and mvp3 is not None:
+                    flat = seg.reshape(-1, 3)
+                    r.lines(mvp3, self._eye(flat[:, :2], flat[:, 2], ww, wh), rgba, wd * dpr, depth=True)
+                    continue
                 pts = np.zeros((len(seg) * 2, 3), np.float32)
-                pts[:, :2] = seg.reshape(-1, 2)
+                pts[:, :2] = seg[..., :2].reshape(-1, 2)
                 r.lines(mvp, pts, rgba, wd * dpr, depth=False)
         except Exception:
             log.exception("Plate overlay GL wireframe failed; using QPainter")
@@ -619,8 +980,9 @@ class PlateOverlay:
             p.drawLine(QPointF(x, 0), QPointF(x, xf.wh))
         for y in (y0, y1):
             p.drawLine(QPointF(0, y), QPointF(xf.ww, y))
-        focal = xform.focal_mm(cam, xform.lens_of(self.ctx.project, cam), float(view.frame))
-        text = f"{view.width} x {view.height}, [{cam.name.upper()}], {focal:.2f} mm"
+        from rexjaw.ui.extensions.track_window import fov_label
+
+        text = fov_label(self.ctx.project, cam, view.frame, view.width, view.height)
         p.setPen(QColor(self.ctx.settings.frame_color))
         fm = p.fontMetrics()
         p.drawText(QPointF(x1 - fm.horizontalAdvance(text) - 4, y0 - 5), text)

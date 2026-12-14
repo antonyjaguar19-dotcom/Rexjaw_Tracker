@@ -120,6 +120,7 @@ class View3DContext(QObject):
         self.preview_xform: np.ndarray | None = None   # scene manipulator drag preview (4x4 similarity)
         self.mesh_preview: dict = {}                    # mesh id -> (translate, rotate, scale) while dragging
         self.lineup_pick: dict | None = None            # pending lineup spot picked in 3D
+        self.interacting = False                        # a lineup drag is on: heavy scans draw lighter
         self._mesh_cache: dict = {}
         self.last_3d_pane = None
         self.tool3d = None          # active 3D tool (scene manipulator, lineup picking)

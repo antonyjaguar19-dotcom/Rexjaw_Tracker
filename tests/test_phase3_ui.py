@@ -175,11 +175,13 @@ def test_point_tool_handles_and_manual_keys(app, plate):
     assert not p.tracks[ctl.camera_id].valid[4]
     win.reg["track.toggle_key"].trigger()
     assert p.tracks[ctl.camera_id].keyed[4] and p.tracks[ctl.camera_id].valid[4]
-    win.reg["track.end_here"].trigger()
-    assert not p.tracks[ctl.camera_id].valid[5:].any()
+    win.reg["track.end_here"].trigger()        # 3DE endframe: off up to the next key (a startframe)
+    t = p.tracks[ctl.camera_id]
+    assert not t.valid[5] and t.valid[6] and t.keyed[6]
+    assert D.endframes(s.project, p.id, ctl.camera_id) == [FIRST + 4]
     win.reg["track.delete_frame"].trigger()
     assert FIRST + 4 not in p.tracks[ctl.camera_id].frames
-    # a plain click on empty plate adds nothing; Ctrl+click adds a second point; [ and ] step through them
+    # a plain click on the plate adds no point (it puts the selected one there); Ctrl+click adds one; [ and ] step through them
     _click(tool, vp, x + 100, y + 50)
     assert len(list(s.project.points())) == 1
     _click(tool, vp, x + 100, y + 50, Qt.ControlModifier)

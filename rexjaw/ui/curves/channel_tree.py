@@ -156,7 +156,30 @@ class ChannelTree(QWidget):
             out.append(ch)
         return out
 
+    def _signature(self):
+        """What the tree shows: the same after an edit that changed none of it
+        (a key moved, a point tracked) means no rebuild."""
+        from rexjaw.ui.attribute_editor import channel_display_factor
+
+        p = self.session.project
+        out = [self.show_raw, self.show_filtered]
+        for node in self._nodes():
+            chs = self._rotpos(node, node_channels(p, node))
+            if not chs:
+                continue
+            row = [node.id, node.name, getattr(node, "color", None)]
+            for ch in chs:
+                ref = ChannelRef(node.id, ch)
+                row.append((ch, channel_name(p, ch), channel_display_factor(ch)[1], read(p, ref) is not None,
+                            None if ref.readonly else is_locked(p, ref)))
+            out.append(tuple(row))
+        return tuple(out)
+
     def rebuild(self) -> None:
+        sig = self._signature()
+        if self.tree.topLevelItemCount() and sig == getattr(self, "_sig", None):
+            return
+        self._sig = sig
         keep = set(self.selected_refs(expand_nodes=False)) | {("n", i) for i in self._selected_node_ids()}
         expanded = {it.data(0, NODE_ROLE) for it in self._iter() if it.isExpanded() and it.data(0, NODE_ROLE)}
         first = not self.tree.topLevelItemCount()

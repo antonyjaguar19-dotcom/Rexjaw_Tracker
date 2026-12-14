@@ -802,7 +802,7 @@ class Mesh(Node):
     show_points: bool = False
     show_lines: bool = True
     show_polygons: bool = True
-    hidden_lines: bool = False
+    hidden_lines: bool = True      # faces hide the lines behind them (plate and 3D views)
     culling: str = "off"
     snap_to_point: bool = False    # the model's origin follows a point
     snap_point_id: str = ""

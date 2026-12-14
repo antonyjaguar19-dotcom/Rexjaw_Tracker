@@ -604,8 +604,9 @@ class Viewport2D(QOpenGLWidget):
     # ------------------------------------------------------------------ input
 
     def wheelEvent(self, e) -> None:
-        # 3DE: wheel away from the user zooms out, towards the user zooms in.
-        steps = -e.angleDelta().y() / 120.0
+        # Wheel away from the user zooms in, towards the user zooms out (the
+        # artists asked for this; it was the other way round, as in 3DE).
+        steps = e.angleDelta().y() / 120.0
         if steps:
             pos = e.position()
             if getattr(self, "wheel_invert", False):      # Preferences: Invert Mousewheel, Zooming Only

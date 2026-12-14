@@ -231,12 +231,22 @@ class GraphEditor(QWidget):
     # ------------------------------------------------------------------ state
 
     def refresh(self) -> None:
-        """After any project change: rebuild the tree, re-read curves, keep the preview fresh."""
+        """After any project change: rebuild the tree, re-read curves, keep the preview fresh.
+        A hidden editor only notes it and catches up when it is shown."""
+        if not self.isVisible():
+            self._stale = True
+            return
+        self._stale = False
         self.tree.rebuild()
         self.view.reload()
         self._update_deviation()
         if self._preview_on:
             self._refresh_preview()
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        if getattr(self, "_stale", False):
+            self.refresh()
 
     def set_frame(self, f: int) -> None:
         self.view.set_frame(f)

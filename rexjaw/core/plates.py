@@ -14,6 +14,7 @@ Two tiers:
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
@@ -27,6 +28,7 @@ from rexjaw.core.imagebuffer import ImageBuffers, bake, source_stat
 from rexjaw.core.scene import Camera
 
 PROXY_LEVELS = (1, 2, 4)
+READY_TTL = 2.0     # seconds a frame found buffered is not checked again (buffer_frames)
 
 
 @dataclass(frozen=True)
@@ -238,15 +240,29 @@ class PlateManager:
             n = max(2, self.cache.workers)
             self._fill = ThreadPoolExecutor(max_workers=n, thread_name_prefix="rexjaw-buffer")
         color = self._color(cam)
+        layer = image_io.footage_layer(cam, pi.info)      # the same for every frame
+        seq = pi.sequence
+        # frames found buffered a moment ago are not looked at again for a short
+        # while: this runs on every frame change, over the whole range
+        now = time.monotonic()
+        seen = self.__dict__.setdefault("_ready_seen", {})
+        stamp = (seq.pattern, layer, int(proxy), color, self._gen)
+        if seen.get("stamp") != stamp or now - seen.get("t", 0.0) > READY_TTL:
+            seen.clear()
+            seen.update(stamp=stamp, t=now, frames=set())
+        ready = seen["frames"]
+        with self._lock:
+            filling = set(self._filling)
         todo = []
         for f in frames:
-            if not pi.sequence.has(f):
+            f = int(f)
+            if f in ready or not seq.has(f):
                 continue
-            k = FrameKey(pi.sequence.pattern, image_io.footage_layer(cam, pi.info), int(f), int(proxy), color)
-            with self._lock:
-                if k in self._filling:
-                    continue
-            if self.cache.contains(k) or self.buffers.ready(k, source_stat(pi.sequence.path(f))):
+            k = FrameKey(seq.pattern, layer, f, int(proxy), color)
+            if k in filling:
+                continue
+            if self.cache.contains(k) or self.buffers.ready(k, source_stat(seq.path(f))):
+                ready.add(f)
                 continue
             todo.append(k)
         with self._lock:

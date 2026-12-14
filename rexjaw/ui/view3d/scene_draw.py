@@ -305,8 +305,8 @@ def display_data(ctx, mesh, scale: int = 1):
     b = display_budget(ctx)
     if b > 0 and scale == 1:
         pb = getattr(getattr(ctx, "window", None), "playback", None)
-        if pb is not None and bool(getattr(pb, "playing", False)):
-            b = max(1, b // PLAYBACK_DIVISOR)
+        if (pb is not None and bool(getattr(pb, "playing", False))) or getattr(ctx, "interacting", False):
+            b = max(1, b // PLAYBACK_DIVISOR)       # playing, or a lineup drag in progress
     return heavy.proxy(md, b * scale) if b > 0 else md
 
 

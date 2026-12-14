@@ -252,9 +252,16 @@ def write_maps(window, frames, folder, base, undistort=True, redistort=True, ove
 
 def install(window):
     view = LensView(window)
+    window.lens_view = view
     reg = window.reg
-    a_undist = reg.add("view.lens_undistort", "Show Undistorted Plate",
-                       lambda: view.set_undistorted(a_undist.isChecked()), default="Shift+F7")
+    def undistort_clicked() -> None:
+        on = a_undist.isChecked()
+        view.set_undistorted(on)
+        mt = getattr(window, "manual_tracking", None)     # 3D Points follow (Without / With Distortion)
+        if mt is not None and hasattr(mt, "undistort_toggled"):
+            mt.undistort_toggled(on)
+
+    a_undist = reg.add("view.lens_undistort", "Show Undistorted Plate", undistort_clicked, default="Shift+F7")
     a_undist.setCheckable(True)
     # Undistorted plate per environment: on by default in Lineup (F5), so the 2D
     # tracks and the solved 3D points are compared in undistorted pixels, as in

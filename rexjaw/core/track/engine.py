@@ -25,6 +25,7 @@ from rexjaw.core.commands import Command
 from rexjaw.core.scene import Camera, Project
 from rexjaw.core.track.data import (
     TrackSettings,
+    endframes,
     is_locked,
     merge_curve,
     merge_frames,
@@ -152,6 +153,17 @@ class TrackRun:
             keyed = ok & t.keyed
             anchors = {int(f): (float(x), float(y)) for f, (x, y) in zip(t.frames[keyed], t.xy[keyed])}
 
+            ends = endframes(project, p.id, camera_id)
+
+            def clip(start, end, d, ends=ends):
+                """3DE: a curve ends on its endframe; a run going on from before
+                it stops there, one going back from after it stops just after it."""
+                if d > 0:
+                    after = [e for e in ends if e >= start]
+                    return min(end, after[0]) if after else end
+                before = [e for e in ends if e < start]
+                return max(end, before[-1] + 1) if before else end
+
             def make(start, end, d):
                 xy = anchors.get(start)
                 if xy is None:
@@ -168,8 +180,10 @@ class TrackRun:
                                        f"frame {frame}")
                     continue
                 start = int(cand.max() if d > 0 else cand.min())
-                end = last if d > 0 else first
+                end = clip(start, last if d > 0 else first, d)
                 if start == end:
+                    if start in ends:
+                        run.skipped.append(f"{p.name}: ends on frame {start} (End Point there again to go on)")
                     continue
                 run.jobs[direction].append(make(start, end, d))
             else:
@@ -182,10 +196,11 @@ class TrackRun:
                     i = int(np.argmin(np.abs(cand - frame)))
                     kf = [int(cand[i])]
                 run.keys[p.id] = kf
-                if kf[0] < last:
-                    run.jobs["forward"].append(make(kf[0], last, 1))
-                if kf[-1] > first:
-                    run.jobs["backward"].append(make(kf[-1], first, -1))
+                fe, be = clip(kf[0], last, 1), clip(kf[-1], first, -1)
+                if kf[0] < fe:
+                    run.jobs["forward"].append(make(kf[0], fe, 1))
+                if kf[-1] > be:
+                    run.jobs["backward"].append(make(kf[-1], be, -1))
         return run
 
     @property

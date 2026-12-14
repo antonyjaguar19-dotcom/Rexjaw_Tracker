@@ -19,8 +19,7 @@ _SHOW_LINEUP = (("plate_grid", "Ground grid (world XZ plane, height 0)"),
                 ("sky_markers", "Sky crosses and ground dots"),
                 ("plate_axes", "World axes (short X / Y / Z)"),
                 ("ref_lines", "World X / Y / Z lines (red / green / blue, through the origin)"),
-                ("frame_lines", "Frame lines"), ("lineup_hints", "Mouse hints"),
-                ("lineup_bar", "Roll / focal / distortion bar"))
+                ("frame_lines", "Frame lines"), ("lineup_hints", "Mouse hints"))
 _TRACK_FLAGS = (("show_names", "Point names"), ("show_trails", "Trails"), ("show_all_boxes", "Pattern boxes on all points"))
 
 

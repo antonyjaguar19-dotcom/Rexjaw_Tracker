@@ -42,6 +42,7 @@ class LineupOptions(MTOptions):
     tracking_boxes: bool = False
     points3d: str = "undistorted"
     show_2d: bool = True               # View > Show 2D Points At All
+    show_fov: bool = True              # View > Show FOV: 3DE's lineup view shows its FOV lines and text
     models: str = "all"                # View > Show 3D Models: none | current | all
     geo: str = "all"                   # View > Show Geo
     cameras: bool = False
@@ -264,6 +265,16 @@ class LineupWindow(ControlWindow):
         return [edit, view, options] + ([cfg] if cfg else []) + [calc]
 
     # ----------------------------------------------------------- functions
+
+    def _set(self, field, value, slot=None) -> None:
+        # Extract Vertex / Line / Polygon are toggles in 3DE: clicking the lit
+        # one again goes back to Regular (an exclusive Qt group alone would
+        # keep it on and leave only Esc to get out)
+        if field == "edit_mode" and value != "regular" and self.models is not None:
+            kind = dict((k, kd) for k, _t, kd in EDIT_MODES)[value]
+            if kind and self.models.kind == kind:
+                value = "regular"
+        super()._set(field, value, slot)
 
     def _apply_edit_mode(self) -> None:
         m = self.models

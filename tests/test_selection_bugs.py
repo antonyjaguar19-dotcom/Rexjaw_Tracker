@@ -193,10 +193,19 @@ def test_plate_manual_tracking_and_mask_selection(tmp_path, monkeypatch):
     wp = [wpt(p) for p in pts[:3]]
     empty = QPoint(12, 12)
 
-    # Click point selects, click empty deselects
+    # Click point selects. A click on empty plate with one point selected puts
+    # that point there (3DE's manual tracking, the e2e round 1 decision); it
+    # stays selected. Deselect All clears.
     QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, wp[0])
     assert win.browser.selected_ids() == [pts[0].id]
+    before = pts[0].tracks[cam.id].at(1)
     QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, empty)
+    assert win.browser.selected_ids() == [pts[0].id]
+    ex, ey = vp.xf.widget_to_image(float(empty.x()), float(empty.y()))
+    assert pts[0].tracks[cam.id].at(1) == pytest.approx((ex, ey), abs=2.5)
+    win.session.undo()
+    assert pts[0].tracks[cam.id].at(1) == pytest.approx(before)
+    win.reg["edit.deselect_all"].trigger()
     assert win.browser.selected_ids() == []
 
     # Shift+click adds & removes

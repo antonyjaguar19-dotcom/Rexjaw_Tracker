@@ -92,6 +92,59 @@ void main() {
 }
 """
 
+# Geometry over the plate as shot (lens distortion): the vertex goes through the
+# pinhole to its ideal plate pixel, then a grid of where the lens model puts
+# each ideal pixel (a float texture, bilinear between nodes) gives the plate
+# pixel it is shown at. No per-vertex work on the CPU from frame to frame.
+_WARP_VS = """
+#version 330 core
+layout(location = 0) in vec3 pos;
+layout(location = 1) in vec4 col;
+uniform mat4 mv;            // model to camera space
+uniform vec4 intr;          // fx, fy, cx, cy (ideal plate pixels)
+uniform sampler2D warp;     // per grid node: plate pixel (rg), usable (b)
+uniform vec4 dom;           // x0, y0, x1, y1 of the grid, ideal pixels
+uniform vec2 grid;          // nodes across, down
+uniform vec4 to_ndc;        // ndc.xy = plate pixel * to_ndc.xy + to_ndc.zw
+uniform vec2 nf;            // near, far
+uniform int strict;         // lines: a vertex the lens model cannot place is unusable
+out vec4 gcol;
+void main() {
+    gcol = col;
+    vec3 c = (mv * vec4(pos, 1.0)).xyz;
+    float d = -c.z;
+    if (d <= nf.x) { gcol.a = -1.0; gl_Position = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    vec2 ideal = vec2(intr.z + intr.x * c.x / d, intr.w - intr.y * c.y / d);
+    vec2 t = (ideal - dom.xy) / (dom.zw - dom.xy);
+    vec2 px = ideal;
+    if (all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, vec2(1.0)))) {
+        vec4 s = texture(warp, (t * (grid - 1.0) + 0.5) / grid);
+        px = s.xy;
+        if (strict == 1 && s.z < 0.999) gcol.a = -1.0;
+    } else if (strict == 1) {
+        gcol.a = -1.0;
+    }
+    float z = (nf.y + nf.x) / (nf.y - nf.x) - 2.0 * nf.y * nf.x / ((nf.y - nf.x) * d);
+    gl_Position = vec4(px * to_ndc.xy + to_ndc.zw, z, 1.0);
+}
+"""
+_WARP_TRI_GS = """
+#version 330 core
+layout(triangles) in;
+layout(triangle_strip, max_vertices = 3) out;
+in vec4 gcol[];
+void main() {
+    if (gcol[0].a < 0.0 || gcol[1].a < 0.0 || gcol[2].a < 0.0) return;
+    for (int i = 0; i < 3; i++) { gl_Position = gl_in[i].gl_Position; EmitVertex(); }
+    EndPrimitive();
+}
+"""
+_DEPTH_FS = """
+#version 330 core
+out vec4 color;
+void main() { color = vec4(0.0); }
+"""
+
 # Shared display transform (same shaper + 3D LUT as the 2D viewport).
 _LUT_GLSL = """
 uniform sampler3D lut;
@@ -292,6 +345,10 @@ class Renderer:
         self.mesh = _compile(_MESH_VS, _MESH_FS)
         self.img = _compile(_IMG_VS, _IMG_FS)
         self.comp = _compile(_IMG_VS, _COMP_FS)
+        self.wline = None          # lines / depth through a lens grid: made on first use
+        self.wtri = None
+        self.warp_tex = None
+        self.warp_key = None
         self.offscreen = None      # Offscreen, made on first use
         self.vao = GL.glGenVertexArrays(1)
         self.vbo = GL.glGenBuffers(1)
@@ -467,6 +524,75 @@ class Renderer:
         GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
         GL.glDepthMask(GL.GL_TRUE)
 
+    # ------------------------------------------------- through a lens grid
+
+    def set_warp(self, key, grid: np.ndarray) -> None:
+        """The lens grid (ny, nx, 4) float32: plate pixel x, y, usable, 0. Uploaded
+        when `key` changes (another lens, another frame of a dynamic lens)."""
+        if self.wline is None:
+            self.wline = _compile(_WARP_VS, _SEG_FS, _SEG_GS)
+            self.wtri = _compile(_WARP_VS, _DEPTH_FS, _WARP_TRI_GS)
+            self.warp_tex = int(GL.glGenTextures(1))
+        if key == self.warp_key:
+            return
+        g = np.ascontiguousarray(grid, np.float32)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.warp_tex)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 4)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA32F, g.shape[1], g.shape[0], 0, GL.GL_RGBA, GL.GL_FLOAT, g)
+        for q in (GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T):
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, q, GL.GL_CLAMP_TO_EDGE)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        self.warp_key = key
+        self.warp_shape = g.shape[:2]
+
+    def _warp_uniforms(self, p: int, mv, wu: dict, strict: bool) -> None:
+        GL.glUseProgram(p)
+        GL.glUniformMatrix4fv(self.u(p, "mv"), 1, GL.GL_FALSE, _mat(mv))
+        GL.glUniform4f(self.u(p, "intr"), *[float(x) for x in wu["intr"]])
+        GL.glUniform4f(self.u(p, "dom"), *[float(x) for x in wu["dom"]])
+        GL.glUniform4f(self.u(p, "to_ndc"), *[float(x) for x in wu["to_ndc"]])
+        GL.glUniform2f(self.u(p, "nf"), float(wu["near"]), float(wu["far"]))
+        ny, nx = self.warp_shape
+        GL.glUniform2f(self.u(p, "grid"), float(nx), float(ny))
+        GL.glUniform1i(self.u(p, "strict"), 1 if strict else 0)
+        GL.glActiveTexture(GL.GL_TEXTURE4)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.warp_tex)
+        GL.glUniform1i(self.u(p, "warp"), 4)
+
+    def warp_lines_static(self, key, mv, make, rgba, wu: dict, width: float = 1.0, depth: bool = True) -> None:
+        """lines_static() for the plate as shot: placed through the lens grid
+        (set_warp first). A segment with an end the lens cannot place is left out."""
+        buf, n = self._static_buffer(("lines", key), make)
+        if n == 0:
+            return
+        self._bind_static(buf, rgba)
+        self._warp_uniforms(self.wline, mv, wu, strict=True)
+        vp = GL.glGetIntegerv(GL.GL_VIEWPORT)
+        GL.glUniform2f(self.u(self.wline, "viewport"), float(vp[2]), float(vp[3]))
+        GL.glUniform1f(self.u(self.wline, "width"), float(width))
+        self._state(depth, blend=True)
+        GL.glDepthMask(GL.GL_FALSE)
+        GL.glDrawArrays(GL.GL_LINES, 0, n)
+        GL.glDepthMask(GL.GL_TRUE)
+
+    def warp_depth_static(self, key, mv, make, wu: dict) -> None:
+        """Faces into the depth buffer only, placed through the lens grid (hidden lines)."""
+        buf, n = self._static_buffer(("tris", key), make)
+        if n == 0:
+            return
+        self._bind_static(buf, (0.0, 0.0, 0.0, 1.0))
+        self._warp_uniforms(self.wtri, mv, wu, strict=False)
+        self._state(True, blend=False)
+        GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glPolygonOffset(1.0, 1.0)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, n)
+        GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+
     # ---------------------------------------------------------------- draws
 
     def lines(self, mvp, seg: np.ndarray, rgba, width: float = 1.0, depth: bool = True,
@@ -529,15 +655,25 @@ class Renderer:
         plate, 2 difference against the current plate (extra: viewport_px, plate_rect, gain)."""
         if len(tris) == 0:
             return
-        v = np.asarray(verts, np.float32)[tris.reshape(-1)]
+        tris = np.asarray(tris)
+        # a model whose vertices are shared by its triangles (a scan: about 2
+        # triangles per vertex) goes up once per vertex with an index buffer;
+        # a few triangles of a big model are sent as their own corners
+        indexed = len(verts) <= 3 * len(tris)
+        sel = None if indexed else tris.reshape(-1)
+
+        def per_corner(a):
+            return a if sel is None else a[sel]
+
+        v = per_corner(np.asarray(verts, np.float32))
         if tuv is None:
             t = np.zeros((len(v), 4), np.float32)
         else:
             q = np.asarray(tuv, np.float64)
             d = q[:, 3] if q.shape[1] > 3 else np.ones(len(q))
-            t = np.stack([q[:, 0] * d, q[:, 1] * d, d, q[:, 2]], 1).astype(np.float32)[tris.reshape(-1)]
+            t = per_corner(np.stack([q[:, 0] * d, q[:, 1] * d, d, q[:, 2]], 1).astype(np.float32))
         if vcol is not None and len(vcol) == len(verts):
-            c = np.asarray(vcol, np.float32)[:, :3][tris.reshape(-1)]
+            c = per_corner(np.asarray(vcol, np.float32)[:, :3])
             self._upload(np.c_[v, t, c, np.ones((len(c), 1), np.float32)], [(0, 3), (1, 4), (2, 4)])
         else:
             self._upload(np.c_[v, t], [(0, 3), (1, 4)])
@@ -564,7 +700,13 @@ class Renderer:
         GL.glDepthMask(GL.GL_TRUE if write_depth else GL.GL_FALSE)
         GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
         GL.glPolygonOffset(1.0, 1.0)
-        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v))
+        if indexed:
+            idx = np.ascontiguousarray(tris, np.uint32).reshape(-1)
+            GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.ebo)
+            GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, idx.nbytes, idx, GL.GL_STREAM_DRAW)
+            GL.glDrawElements(GL.GL_TRIANGLES, len(idx), GL.GL_UNSIGNED_INT, None)
+        else:
+            GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v))
         GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
         GL.glDepthMask(GL.GL_TRUE)
 

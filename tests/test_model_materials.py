@@ -156,6 +156,9 @@ class _RecordingRenderer:
     def set_lut(self, lut):
         self.lut = lut
 
+    def depth_only(self, *args, **kwargs):     # hidden-line pass of the wireframes
+        pass
+
     def lines(self, *args, **kwargs):
         pass
 

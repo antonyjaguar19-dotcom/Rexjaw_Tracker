@@ -183,13 +183,13 @@ class CurvesController(QObject):
             menu.exec(pos)
 
     def show_deviation(self) -> None:
-        self.dock_deviation.show()
+        self.window.open_dock(self.dock_deviation)
         self.dock_deviation.raise_()
         self.deviation.refresh()
         self.deviation.view.setFocus()
 
     def show_graph(self) -> None:
-        self.dock_graph.show()
+        self.window.open_dock(self.dock_graph)
         self.dock_graph.raise_()
         self.graph.view.setFocus()
 

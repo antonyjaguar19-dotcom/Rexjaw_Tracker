@@ -1048,8 +1048,7 @@ def install_panels(window, ctl) -> None:
                                      ("Tracking",))
 
     def show_zoom():
-        ctl.dock_zoom.show()
-        ctl.dock_zoom.raise_()
+        window.open_dock(ctl.dock_zoom)
 
     a = window.reg.add("track.zoom_window", "Pattern Zoom Window", show_zoom, default="Ctrl+M")
     window.track_menu.addSeparator()

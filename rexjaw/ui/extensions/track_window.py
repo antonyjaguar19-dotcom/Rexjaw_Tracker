@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt
-from PySide6.QtGui import QActionGroup, QColor, QPen
+from PySide6.QtGui import QActionGroup, QColor, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
                                QInputDialog, QLineEdit, QMenu, QMessageBox, QVBoxLayout)
 
@@ -50,7 +50,25 @@ GRID_COLORS = (("red", "Red", (225, 55, 45)), ("green", "Green", (60, 200, 80)),
 NUDGE = (("north", "North", (0, -1)), ("south", "South", (0, 1)), ("east", "East", (1, 0)), ("west", "West", (-1, 0)),
          ("north_east", "North East", (1, -1)), ("north_west", "North West", (-1, -1)),
          ("south_east", "South East", (1, 1)), ("south_west", "South West", (-1, 1)))
+# the number pad, laid out like the directions (8 up, 2 down, ...); the second
+# key is the same pad key with Num Lock off
+NUDGE_KEYS = {"north": ("Num+8", "Num+Up"), "south": ("Num+2", "Num+Down"), "east": ("Num+6", "Num+Right"),
+              "west": ("Num+4", "Num+Left"), "north_east": ("Num+9", "Num+PgUp"),
+              "north_west": ("Num+7", "Num+Home"), "south_east": ("Num+3", "Num+PgDown"),
+              "south_west": ("Num+1", "Num+End")}
 GRID_STEP_DEG = 2.0       # Rotate / Shear Grid: one press
+
+
+def fov_label(project, cam, frame, width: int, height: int) -> str:
+    """3DE's text on the FOV lines: size, [CAMERA], focal length."""
+    from rexjaw.core.geometry import xform
+
+    try:
+        focal = xform.focal_mm(cam, xform.lens_of(project, cam), float(frame))
+    except Exception:       # no lens yet
+        focal = None
+    tail = f", {focal:.2f} mm" if focal else ""
+    return f"{int(width)} x {int(height)}, [{cam.name.upper()}]{tail}"
 
 
 @dataclass
@@ -240,7 +258,8 @@ class ManualTracking(ControlWindow):
         self._add("mt.toggle_lock", "Toggle Lock Selected Points Only", self.toggle_lock, **s)
         self._add("mt.unlock_all", "Unlock All Points...", self.unlock_all, **s)
         for k, text, d in NUDGE:
-            self._add(f"mt.nudge.{k}", f"Nudge Point {text}", lambda d=d: self.nudge(*d), **s)
+            self._add(f"mt.nudge.{k}", f"Nudge Point {text}", lambda d=d: self.nudge(*d), key=NUDGE_KEYS[k][0], **s)
+            self.reg.alias(f"mt.nudge.{k}", NUDGE_KEYS[k][1])
         self._add("mt.nudge_settings", "Nudge Tool Settings...", self.nudge_settings, **s)
         self._add("mt.push_points", "Push Points Tool...", self.push_points_tool, **s)
         self._add("mt.reel_in", "Reel in Points...", self.reel_in, **s)
@@ -666,6 +685,10 @@ class ManualTracking(ControlWindow):
             xy = t.at(f) if t is not None else None
             if xy is not None:
                 cmds += D.set_key_cmds(self.project, p, cam.id, f, (xy[0] + dx * step, xy[1] + dy * step), "Nudge")
+        if not cmds:
+            self.ctl.message(f"Nudge Point: the selected point{'s have' if len(pts) > 1 else ' has'} "
+                             f"no position on frame {f}. Click on the plate to put it down first.")
+            return
         self.ctl.batch("Nudge point", cmds)
 
     # ----------------------------------------------------- 3DE edit scripts
@@ -1230,9 +1253,19 @@ class ManualTracking(ControlWindow):
 
         return PlateSource(self.w.plates, cam, self.ctl.display_lut(cam))
 
-    def align(self, p: Point, ref_frame: int, frame: int) -> tuple[float, float] | None:
+    def align(self, p: Point, ref_frame: int, frame: int, guess=None) -> tuple[float, float] | None:
         """Find the reference pattern of `ref_frame` on `frame`, starting at the
-        point's position there (or at its reference position). None: not found."""
+        point's position there (or at `guess`, or its reference position). None: not found."""
+        tr, st = self._match(p, ref_frame, frame, guess)
+        if st is None:
+            if tr is not None:
+                self.ctl.message(f"{p.name}: not found ({tr.stopped})")
+            return None
+        return float(st.x), float(st.y)
+
+    def _match(self, p: Point, ref_frame: int, frame: int, guess=None):
+        """(tracker, step) of one tracking step from `ref_frame` onto `frame`;
+        (None, None) without a reference position or footage."""
         from rexjaw.core.track.image import ImageRecipe
         from rexjaw.core.track.matcher import PointTracker
 
@@ -1240,24 +1273,20 @@ class ManualTracking(ControlWindow):
         t = p.tracks.get(cam.id) if cam is not None else None
         ref = t.at(ref_frame) if t is not None else None
         if ref is None:
-            return None
-        guess = t.at(frame) or ref
+            return None, None
+        guess = t.at(frame) or guess or ref
         src = self._plate_source(cam)
         size = src.size()
         v0, v1 = src.get(ref_frame), src.get(frame)
         if size is None or v0 is None or v1 is None:
-            return None
+            return None, None
         s = copy.copy(D.settings_for(self.project, p.id))
         s.predict = "none"
         tr = PointTracker(p.id, s, ImageRecipe.for_settings(cam, s), size[0], size[1], 1, {}, None)
         tr.start(ref_frame, v0, *ref)
         tr.c = np.array([guess[0] - 0.5, guess[1] - 0.5])
         tr.hist = [tr.c.copy()]
-        st = tr.step(frame, v1)
-        if st is None:
-            self.ctl.message(f"{p.name}: not found ({tr.stopped})")
-            return None
-        return float(st.x), float(st.y)
+        return tr, tr.step(frame, v1)
 
     def _align_to(self, ref_frame_of) -> None:
         p = self.ctl.current_point()
@@ -1336,23 +1365,67 @@ class ManualTracking(ControlWindow):
             self.w.session.batch("Curves tracked", cmds)
 
     def gauge(self) -> None:
-        """Gauge Marker: marker and corner points snap onto their feature on
-        this frame (a keyframe); pattern points show their tracking boxes."""
+        """Gauge Marker (3DE): for the one selected point, the tracking of this
+        frame is shown with white lines (pattern: the search area and pattern
+        as they deform onto this frame; marker / corner: the pattern around
+        the feature found). Marker and corner points are also centred on their
+        feature here and keyed."""
+        from rexjaw.ui.extensions.track_overlay import held_at, splined_at
+
+        pts = self.ctl.selected_points()
         p = self.ctl.current_point()
         cam = self.ctl.camera()
-        if p is None or cam is None:
+        if p is None or cam is None or len(pts) != 1:
             self.ctl.message("Gauge Marker: select one point.")
             return
         s = D.settings_for(self.project, p.id)
-        if s.mode == "pattern":
-            if not self.o.tracking_boxes:
-                self.reg.actions["mt.tracking_boxes"].trigger()
-            self.ctl.message(f"{p.name}: pattern tracking. The boxes show its pattern and search area.")
-            return
         f = self.ctl.frame
-        xy = self.align(p, f, f)
-        if xy is not None and not D.is_locked(p):
-            self.ctl.batch("Gauge marker", D.set_key_cmds(self.project, p, cam.id, f, xy, "Gauge marker"))
+        t = p.tracks.get(cam.id)
+        if t is None or not t.valid.any():
+            self.ctl.message(f"Gauge Marker: {p.name} has no position yet. Click on the plate to put it down.")
+            return
+        here = t.at(f)
+        before = t.frames[t.valid & (t.frames < f)]
+        after = t.frames[t.valid & (t.frames > f)]
+        # the frame the pattern comes from: the one before (as a forward run), else this one
+        ref = int(before.max()) if len(before) else (f if here is not None else int(after.min()))
+        if s.mode != "pattern" and here is not None:
+            ref = f                                   # centre the marker where it is now
+        guess = here or splined_at(t, f) or held_at(t, f)
+        tr, st = self._match(p, ref, f, guess)
+        if tr is None:
+            self.ctl.message("Gauge Marker: no footage on this frame.")
+            return
+        if st is None:
+            self.gauge_vis = None
+            self.ctl.message(f"Gauge Marker: {p.name} not found on frame {f} ({tr.stopped}).")
+            self.w.viewport.update()
+            return
+        self.gauge_vis = {"id": p.id, "frame": f, "xy": (float(st.x), float(st.y)), "A": np.array(tr.A),
+                          "pattern": (tr.tw, tr.th), "search": (tr.sw, tr.sh)}
+        if s.mode == "pattern":
+            self.ctl.message(f"Gauge Marker: {p.name} matched from frame {ref}, quality {st.quality:.2f} "
+                             "(white: the search area and pattern on this frame)")
+        elif D.is_locked(p):
+            self.ctl.message(f"Gauge Marker: {p.name} is locked")
+        else:
+            self.ctl.batch("Gauge marker", D.set_key_cmds(self.project, p, cam.id, f, (st.x, st.y), "Gauge marker"))
+            self.ctl.message(f"Gauge Marker: {p.name} centred on its {s.mode} (keyframe {f})")
+        self.w.viewport.update()
+
+    def _draw_gauge(self, p) -> None:
+        """Gauge Marker's white lines, while the frame and the point stay."""
+        g = getattr(self, "gauge_vis", None)
+        cur = self.ctl.current_point()
+        if g is None or g["frame"] != self.ctl.frame or cur is None or cur.id != g["id"]:
+            return
+        from rexjaw.core.track.matcher import box_corners
+
+        p.setPen(QPen(QColor(255, 255, 255), 1.3))
+        p.setBrush(Qt.NoBrush)
+        for w, h in (g["pattern"], g["search"]):
+            c = self._to_widget(box_corners(*g["xy"], w, h, 0.0, g["A"]))
+            p.drawPolygon(QPolygonF([QPointF(*v) for v in np.asarray(c, float).tolist()]))
 
     def auto_gauge(self, p: Point) -> bool:
         """Gauge Markers Automatically: a marker or corner point put down by
@@ -1482,16 +1555,23 @@ class ManualTracking(ControlWindow):
             for r in (QRectF(ox0, oy0, ox1 - ox0, iy0 - oy0), QRectF(ox0, iy1, ox1 - ox0, oy1 - iy1),
                       QRectF(ox0, iy0, ix0 - ox0, iy1 - iy0), QRectF(ix1, iy0, ox1 - ix1, iy1 - iy0)):
                 p.fillRect(r.normalized(), dark)
-        if o.show_fov:
+        if o.show_fov and getattr(self.w, "environment", "") != "Lineup":   # Lineup: the plate overlay's FOV lines
             x0, x1, y0, y1 = self.fov("fov")
             a, b = self._to_widget([(x0 * w, y0 * h), (x1 * w, y1 * h)])
+            r = QRectF(QPointF(*a), QPointF(*b)).normalized()
             p.setPen(QPen(QColor(255, 255, 255), 1.0, Qt.DotLine))
             p.setBrush(Qt.NoBrush)
-            p.drawRect(QRectF(QPointF(*a), QPointF(*b)).normalized())
+            p.drawRect(r)
+            # 3DE writes the FOV's size, the camera and the focal length on it
+            text = fov_label(self.project, cam, frame, round((x1 - x0) * w), round((y1 - y0) * h))
+            p.setPen(QColor(255, 255, 255))
+            fm = p.fontMetrics()
+            p.drawText(QPointF(r.right() - fm.horizontalAdvance(text) - 4, r.top() - 5), text)
         if o.grid or o.circle:
             self._draw_grid(p, w, h)
         if o.points3d != "none":
             self._draw_3d(p, cam, frame, o)
+        self._draw_gauge(p)
         if o.motion_vectors:
             self._draw_vectors(p, cam, frame, o)
 
@@ -1569,13 +1649,25 @@ class ManualTracking(ControlWindow):
             return
         view = X.camera_view(self.project, cam, frame)
         world = np.array([X.point_world(self.project, q, frame) for q in pts])
-        uv, front = view.project(world) if o.points3d == "distorted" else view.project_ideal(world)
+        vp = self.w.viewport
+        undistorted_plate = vp.warp is not None
+        if undistorted_plate:
+            # the plate is shown undistorted: its pixels are ideal (pinhole) ones,
+            # so the plain projection lands right; sending it through the
+            # plate -> view mapping would take the distortion off twice
+            uv, front = view.project_ideal(world)
+        else:
+            uv, front = view.project(world) if o.points3d == "distorted" else view.project_ideal(world)
         depth = -X.apply(view.world2cam, world)[:, 2]
         ok = front & np.all(np.isfinite(uv), 1)
         if not ok.any():
             return
         ref = float(np.median(depth[ok]))
-        W = self._to_widget(uv[ok])
+        if undistorted_plate:
+            xf, v = vp.xf, uv[ok]
+            W = np.stack([(v[:, 0] - xf.cx) * xf.sx + xf.ww / 2, (v[:, 1] - xf.cy) * xf.sy + xf.wh / 2], 1)
+        else:
+            W = self._to_widget(uv[ok])
         lines = []
         for (wx, wy), dz in zip(np.asarray(W, float).tolist(), depth[ok].tolist()):
             r = 4.0 if not o.perspective3d else float(np.clip(4.0 * ref / max(dz, 1e-9), 1.5, 12.0))
@@ -1583,6 +1675,19 @@ class ManualTracking(ControlWindow):
             lines.append(QLineF(wx - r, wy + r, wx + r, wy - r))
         p.setPen(QPen(QColor(80, 230, 90), 1.2))              # 3DE: green crosses
         p.drawLines(lines)
+
+    def undistort_toggled(self, on: bool) -> None:
+        """Undistort (the footage) was switched: the 3D points of the plate
+        window shown follow it, without distortion over the undistorted plate
+        and with it over the plate as shot. The artist can pick the other one
+        afterwards; it stays until Undistort is switched again. No 3D Points
+        stays off."""
+        win = self.active
+        if win is None or not hasattr(win.o, "points3d") or win.o.points3d == "none":
+            return
+        want = "undistorted" if on else "distorted"
+        if win.o.points3d != want:
+            win._set("points3d", want)
 
     def _draw_vectors(self, p, cam, frame, o=None) -> None:
         for q in self._shown_points(cam.id, o):

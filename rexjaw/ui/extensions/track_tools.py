@@ -7,6 +7,9 @@ Point tool (default tool of the 2D viewport):
   * Alt+click a point: select it; Alt+drag: select every point in the rectangle
     (Alt+Shift adds to the selection); Alt+click on empty plate clears it
   * click a point marker: select it too
+  * click (and drag) on the plate with one point selected: put the point there on this
+    frame, keyed (3DE), also on frames its curve has no position for: after a run lost it
+    the boxes wait at its last position, to be enlarged or moved before tracking on
   * drag the selected point's centre: move its position on this frame (keyed)
   * drag a corner of the inner (pattern) or outer (search) box: resize it
   * drag the knob above the pattern box: rotate both boxes
@@ -78,6 +81,8 @@ class PointTool(_Geo):
         t = p.tracks.get(cam_id)
         xy = t.at(self.ctl.frame) if t is not None else None
         if xy is None:
+            xy = self._held(p, t)
+        if xy is None:
             return {}
         s = D.settings_for(self.ctl.project, p.id)
         out = {"centre": xy}
@@ -88,6 +93,24 @@ class PointTool(_Geo):
         knob = np.array(xy) + box_matrix(s.angle) @ [0.0, -(s.pattern_h / 2 + max(4.0, s.pattern_h * 0.35))]
         out["rotate"] = tuple(knob)
         return out
+
+    def _held(self, p, t):
+        """Where the overlay shows the selected point on a frame its curve has
+        no valid position for (track_overlay.held_at), so its boxes can be
+        grabbed there; None for other points."""
+        from rexjaw.ui.extensions.track_overlay import held_at, splined_at
+
+        ctl = self.ctl
+        cur = ctl.current_point()
+        if t is None or cur is None or cur.id != p.id or len(ctl.selected_points()) != 1:
+            return None
+        xy = splined_at(t, ctl.frame)
+        if xy is not None:
+            return xy
+        i = int(np.searchsorted(t.frames, ctl.frame))
+        if i < len(t.frames) and t.frames[i] == ctl.frame:
+            return float(t.xy[i, 0]), float(t.xy[i, 1])
+        return held_at(t, ctl.frame)
 
     def _hit_handle(self, p, wx, wy) -> str | None:
         h = self.handles(p)
@@ -157,19 +180,36 @@ class PointTool(_Geo):
         if cur is not None:
             h = self._hit_handle(cur, wx, wy)
             if h is not None and not D.is_locked(cur):
-                s = D.settings_for(ctl.project, cur.id)
-                xy = cur.tracks[ctl.camera_id].at(ctl.frame)
-                self.drag = {"kind": h, "id": cur.id, "start": (px, py)}
-                self.preview = {"id": cur.id, "xy": xy, "pattern": (s.pattern_w, s.pattern_h),
-                                "search": (s.search_w, s.search_h), "angle": s.angle}
+                self._start_drag(cur, h, (px, py), self.handles(cur)["centre"])
                 return True
         hit = self._hit_point(wx, wy)
         if hit is not None:
             ctl.select([hit.id])
             return True
+        if cur is not None and len(ctl.selected_points()) == 1 and self._click_places():
+            # 3DE: a click on the plate puts the selected point there on this
+            # frame (a keyframe); dragging on moves it, release commits
+            if D.is_locked(cur):
+                ctl.message(f"{cur.name} is locked")
+                return True
+            self._start_drag(cur, "centre", (px, py), (px, py))
+            return True
         self.band = (wx, wy, wx, wy)
         self._band_add = False
         return True
+
+    def _start_drag(self, p, kind, start, xy) -> None:
+        s = D.settings_for(self.ctl.project, p.id)
+        self.drag = {"kind": kind, "id": p.id, "start": start}
+        self.preview = {"id": p.id, "xy": tuple(xy), "pattern": (s.pattern_w, s.pattern_h),
+                        "search": (s.search_w, s.search_h), "angle": s.angle}
+
+    def _click_places(self) -> bool:
+        """Plain clicks put the selected point down in 3DE's Manual Tracking
+        window; the other plate windows (Lineup, Autotracking, ...) keep theirs."""
+        from rexjaw.ui.extensions.track_window import TRACKING_ENVS
+
+        return getattr(self.ctl.window, "environment", "") in TRACKING_ENVS
 
     # Alt+left selects (the viewport calls these; other tools leave Alt+left to pan)
     def alt_press(self, e) -> bool:

@@ -411,9 +411,16 @@ class TrackController(QObject):
             if t is not None and bool(t.keyed[t.frames == self.frame].any()):
                 pts.append(p)
         if not pts:
-            self.message(f"Remove Keyframe: no keyframe at frame {self.frame}.")
+            self.message(f"Remove Keyframe: no keyframe at frame {self.frame} on the selected points"
+                         " (key frames: Key- / Key+).")
             return
-        self.batch("Delete key", [c for p in pts for c in D.toggle_key_cmds(self.project, p, cam.id, self.frame)])
+        cmds = []
+        for p in pts:
+            if self.frame in D.endframes(self.project, p.id, cam.id):     # an endframe is a key too
+                cmds += D.toggle_endframe_cmds(self.project, p, cam.id, self.frame, unkey=True)[0]
+            else:
+                cmds += D.toggle_key_cmds(self.project, p, cam.id, self.frame)
+        self.batch("Delete key", cmds)
         self.message(f"Removed keyframe at frame {self.frame}")
 
     def toggle_valid(self, frames=None, valid=None) -> None:
@@ -424,10 +431,35 @@ class TrackController(QObject):
                                         for c in D.set_valid_cmds(self.project, p, cam.id, frames, valid)])
 
     def end_here(self) -> None:
+        """End Point (3DE): the selected points' curves end on this frame (an
+        "endframe": keyed here, switched off after it up to their next key,
+        and tracking runs stop here); on an endframe it undoes that."""
+        from rexjaw.ui.extensions.track_overlay import held_at, splined_at
+
         cam = self.camera()
-        if cam:
-            self.batch("End track", [c for p in self.editable(self.selected_points())
-                                     for c in D.end_track_cmds(self.project, p, cam.id, self.frame)])
+        if cam is None:
+            return
+        pts = self.editable(self.selected_points())
+        if not pts:
+            self.message("End Point: select the points to end on this frame.")
+            return
+        cmds, done, none = [], {"set": [], "removed": []}, []
+        for p in pts:
+            t = p.tracks.get(cam.id)
+            xy = None if t is None else (splined_at(t, self.frame) or held_at(t, self.frame))
+            c, what = D.toggle_endframe_cmds(self.project, p, cam.id, self.frame, xy)
+            cmds += c
+            (done[what] if what else none).append(p.name)
+        if cmds:
+            self.batch("Toggle endframe", cmds)
+        parts = []
+        if done["set"]:
+            parts.append(f"{', '.join(done['set'][:4])} end{'s' if len(done['set']) == 1 else ''} at frame {self.frame}")
+        if done["removed"]:
+            parts.append(f"endframe {self.frame} removed from {', '.join(done['removed'][:4])}")
+        if none:
+            parts.append(f"{', '.join(none[:4])}: no position to end on")
+        self.message("End Point: " + "; ".join(parts))
 
     def delete_frame(self) -> None:
         self.delete_range(self.frame, self.frame)

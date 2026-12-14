@@ -72,7 +72,7 @@ class LineupNav:
         self.poses: dict = {}          # node id -> stored world pose (4x4)
         self.pose_frames: dict[str, set[int]] = {}
         self.target_object = False
-        self.whole_shot = True
+        self.whole_shot = False        # 3DE: lineup changes the current frame only (Options > Whole Shot for every key)
         self.respect_locks = True      # locked channels / frames stay (Calc's rule)
         self.pivot_on = True
         self.respect_survey = True     # Shift drags keep surveyed points on their 2D tracks
@@ -191,6 +191,7 @@ class LineupNav:
         if self.target_object and d["group"] is None and kind != "survey":
             self.w.statusBar().showMessage("Move Object: no object point group; moving the camera", 4000)
         self.drag = d
+        self.ctx.interacting = True        # heavy scans draw their lighter copy while dragging
         return True
 
     def move(self, e, ix, iy) -> None:
@@ -210,6 +211,7 @@ class LineupNav:
         d, self.drag = self.drag, None
         if d is None:
             return
+        self.ctx.interacting = False
         self._undo_preview()
         cmds = list(d.get("cmds") or [])
         if d["kind"] == "survey" and cmds:
@@ -239,6 +241,7 @@ class LineupNav:
 
     def cancel(self) -> None:
         self.drag = None
+        self.ctx.interacting = False
         self._undo_preview()
         self.w.session._notify()
 
@@ -339,7 +342,22 @@ class LineupNav:
         for c in cmds:
             c.do(p)
         self._preview = list(cmds)
-        self.w.session._notify()
+        self._preview_changed()
+
+    def _preview_changed(self) -> None:
+        """While dragging, only the views follow: the plate, the 3D panes and the
+        lens / rolling-shutter warps. Browsers, editors and the rest hear about it
+        once, when the drag is released (one undo step), as in 3DE. Telling every
+        panel on each mouse move made the drag crawl with a lidar scan loaded."""
+        self.ctx.changed.emit()
+        for name in ("lens_view", "rs_view"):
+            v = getattr(self.w, name, None)
+            if v is not None:
+                try:
+                    v.update()
+                except Exception:
+                    log.exception("lineup preview: %s update failed", name)
+        self.vp.update()
 
     # ------------------------------------------------------------ survey
 

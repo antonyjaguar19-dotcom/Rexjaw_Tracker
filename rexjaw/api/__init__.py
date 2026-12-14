@@ -84,6 +84,7 @@ class Session:
         self._listeners = [f for f in self._listeners if f != fn]
 
     def _notify(self) -> None:
+        self.revision = getattr(self, "revision", 0) + 1     # caches keyed on the project state
         for fn in list(self._listeners):
             try:
                 fn()

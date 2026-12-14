@@ -21,7 +21,7 @@ _TOGGLES = (
     ("show_names", "Point names"), ("show_frustums", "Camera cones"), ("show_trails", "Motion trails"),
     ("show_meshes", "Geometry"), ("plate_grid", "Grid over the plate (Lineup)"),
     ("camera_distort", "Lens distortion in through-camera view"),
-    ("frame_lines", "Frame lines (Lineup)"), ("lineup_bar", "Roll / focal / distortion bar (Lineup)"),
+    ("frame_lines", "Frame lines (Lineup)"),
 )
 
 

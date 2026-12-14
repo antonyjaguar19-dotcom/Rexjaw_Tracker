@@ -60,9 +60,25 @@ class GeometryPanel(QWidget):
         self.form = QFormLayout(self.form_host)
         self.form.setContentsMargins(0, 4, 0, 0)
         lay.addWidget(self.form_host)
-        self.ctx.changed.connect(self.refresh)
+        self._dirty = False
+        self.ctx.changed.connect(self._changed)
         window.session.subscribe(self.refresh)
         self.refresh()
+
+    def _changed(self) -> None:
+        """View changes (hovers, selection, lineup drag previews) rebuild the panel
+        only while it is on screen; a hidden panel catches up when it is shown.
+        It used to rebuild its whole form on every one of them, shown or not."""
+        if self.isVisible():
+            self.refresh()
+        else:
+            self._dirty = True
+
+    def showEvent(self, e) -> None:
+        if self._dirty:
+            self._dirty = False
+            self.refresh()
+        super().showEvent(e)
 
     # --------------------------------------------------------------- list
 

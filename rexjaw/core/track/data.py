@@ -399,6 +399,71 @@ def end_track_cmds(project: Project, point: Point, camera_id: str, frame: int) -
     return set_valid_cmds(project, point, camera_id, frames, False, "End track")
 
 
+# ------------------------------------------------------------- endframes
+#
+# 3DE's "endframe" key status: the 2D curve of a point ends on that frame and
+# stays switched off until its next keyframe (a "startframe"). Kept per point
+# and camera in Project.extra["track"]["endframes"]; tracking runs stop there.
+
+def endframes(project: Project, point_id: str, camera_id: str) -> list[int]:
+    """Frames a point's curve is set to end on (sorted)."""
+    return sorted(int(f) for f in track_extra(project).get("endframes", {}).get(point_id, {}).get(camera_id, []))
+
+
+def _set_endframes_cmd(project: Project, point_id: str, camera_id: str, frames, label: str) -> Command:
+    cur = dict(track_extra(project).get("endframes", {}).get(point_id, {}))
+    frames = sorted({int(f) for f in frames})
+    if frames:
+        cur[camera_id] = frames
+    else:
+        cur.pop(camera_id, None)
+    return SetTrackExtra(("endframes", point_id), cur or None, label)
+
+
+def is_switched_off(project: Project, point_id: str, camera_id: str, track: Track2D, frame: int) -> bool:
+    """True on the frames after an endframe, up to the next keyframe."""
+    ends = [e for e in endframes(project, point_id, camera_id) if e < frame]
+    if not ends:
+        return False
+    e = ends[-1]
+    keys = track.frames[track.keyed & track.valid]
+    return not bool(((keys > e) & (keys <= frame)).any())
+
+
+def toggle_endframe_cmds(project: Project, point: Point, camera_id: str, frame: int,
+                         xy=None, unkey: bool = False) -> tuple[list[Command], str]:
+    """End Point / Toggle Endframe: make `frame` the point's endframe (a key at
+    its position there, the frames after it switched off up to the next key),
+    or, when it already is one, undo that. xy: the position to key when the
+    curve has none on the frame. Returns (commands, "set" | "removed" | "")."""
+    t = track_of(point, camera_id)
+    ends = endframes(project, point.id, camera_id)
+    later_keys = t.frames[t.keyed & t.valid & (t.frames > frame)]
+    stop = int(later_keys.min()) if len(later_keys) else None
+    span = (t.frames > frame) & (True if stop is None else (t.frames < stop))
+    if frame in ends:
+        cmds = [_set_endframes_cmd(project, point.id, camera_id, [e for e in ends if e != frame],
+                                   "Remove endframe")]
+        t2 = t.copy()
+        t2.valid[span] = True
+        if unkey:                                   # Remove Keyframe on an endframe: no key left
+            t2.keyed[t2.frames == frame] = False
+        cmds += track_edit_cmds(project, point, camera_id, t2, None, "Remove endframe")
+        return cmds, "removed"
+    here = t.at(frame)
+    if here is None:
+        if xy is None:
+            return [], ""
+        here = (float(xy[0]), float(xy[1]))
+    t2 = merge_frames(t, [frame], [here], True, True)
+    span2 = (t2.frames > frame) & (True if stop is None else (t2.frames < stop))
+    t2.valid[span2] = False
+    q = merge_curve(quality_curve(point, camera_id), [frame], [1.0])
+    cmds = [_set_endframes_cmd(project, point.id, camera_id, ends + [frame], "Set endframe")]
+    cmds += track_edit_cmds(project, point, camera_id, t2, q, "Set endframe")
+    return cmds, "set"
+
+
 def interpolate_keys(track: Track2D, first: int | None = None, last: int | None = None,
                      spline: bool = True) -> Track2D:
     """Fill every non-keyed frame between consecutive keys with interpolated positions

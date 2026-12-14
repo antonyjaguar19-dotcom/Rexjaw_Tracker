@@ -1328,12 +1328,9 @@ class AdjustWindow(QWidget):
         if mode == "straight":
             n = 1
         else:
-            from rexjaw.core.adjust.search import FINE_STEPS
+            from rexjaw.core.adjust.search import plan
 
-            n = int(np.prod([max(1, p.steps) for p in r]))
-            n_adapt = sum(1 for p in r if (p.method or mode) == "adaptive")
-            if n_adapt > 0:
-                n += self.rounds.value() * (FINE_STEPS ** n_adapt)
+            n = plan(AdjustSettings(r, mode=mode, rounds=self.rounds.value()))
         self.estimate.setText(f"{n} trial{'s' if n != 1 else ''}"
                               + (" + refinement" if mode != "straight" and self.polish.isChecked() else ""))
 

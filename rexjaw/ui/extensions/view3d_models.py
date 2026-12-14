@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPen, QPolygonF
 from PySide6.QtWidgets import QMessageBox
 
@@ -158,8 +158,9 @@ class Models:
             tracked = on == "vertex" and any(
                 extract.is_tracked(p) for p in (self.ctx.project.try_find(i) for i in self.ctx.selected_point_ids())
                 if p is not None)
-            self.message(f"{LABELS[on]}: click the vertex to put the selected track on it. Esc to finish."
-                         if tracked else f"{LABELS[on]}: click the {on} on a model. Esc to finish.")
+            done = "One pick, then it switches off (as in 3DE); click again or Esc to stop without one."
+            self.message(f"{LABELS[on]}: click the vertex to put the selected track on it. {done}"
+                         if tracked else f"{LABELS[on]}: click the {on} on a model. {done}")
         else:
             if vp.tool is self.plate_tool:
                 vp.set_tool(self._prev_tool)
@@ -200,7 +201,16 @@ class Models:
         self.message(f"{new} point(s) extracted from {mesh.name}"
                      + (f", {len(ids) - new} already there" if len(ids) > new else "")
                      + ". Lineup (F5): drag a point onto the plate; the camera follows.")
+        if ids:
+            self._done()
         return ids
+
+    def _done(self) -> None:
+        """3DE's extract modes are temporary: after a pick the tool switches off
+        (after the click that made it has been handled)."""
+        kind = self.kind
+        if kind:
+            QTimer.singleShot(0, lambda: self.set_kind(kind) if self.kind == kind else None)
 
     def assign(self, point, mesh, vertex: int) -> list[str]:
         """Extract Vertex with a 3D track selected: the track goes onto the vertex."""
@@ -210,14 +220,38 @@ class Models:
         ctx.session.batch(f"Put {point.name} on a vertex", cmds)
         ctx.select_points([point.id])
         self.message(f"{point.name} is on vertex {vertex} of {mesh.name} (exact survey). "
-                     "Select the next track and click its vertex, Esc to finish.")
+                     "Select the next track and turn Extract Vertex on again for its vertex.")
+        self._done()
         return [point.id]
 
     # ------------------------------------------------------------- picking
 
-    def pick_screen(self, to_screen, center, at, radius=PICK_PX, meshes=None):
+    def _plate_vertices(self, m, md, W, to_screen, key):
+        """(vertex indices, world positions, KD-tree of their plate pixels) of a
+        model, kept while the camera, frame and project stay as they are: a
+        lidar scan is projected once, not on every mouse move."""
+        from scipy.spatial import cKDTree
+
+        cache = self.__dict__.setdefault("_plate_px", {})
+        full = (key, m.id, np.asarray(W, np.float64).tobytes(), id(md))
+        hit = cache.get(m.id)
+        if hit is not None and hit[0] == full:
+            return hit[1]
+        V = xform.apply(W, md.vertices)
+        px, ok = to_screen(V)
+        px = np.asarray(px, np.float64)
+        good = np.asarray(ok, bool) & np.isfinite(px).all(1)
+        idx = np.nonzero(good)[0]
+        out = (idx, V, cKDTree(px[idx]) if len(idx) else None, px)
+        cache.clear() if len(cache) > 8 else None
+        cache[m.id] = (full, out)
+        return out
+
+    def pick_screen(self, to_screen, center, at, radius=PICK_PX, meshes=None, plate_key=None):
         """(mesh, vertex indices) under a screen spot. `to_screen`: world points to
-        (pixels, in-front mask). `center`: the eye, to leave out hidden vertices."""
+        (pixels, in-front mask). `center`: the eye, to leave out hidden vertices.
+        `plate_key`: the camera state when `to_screen` is the plate's (vertex
+        projections are then kept between mouse moves)."""
         best = None
         ms = meshes or [m for m in self.ctx.project.meshes if m.display != "hidden"]
         for m in ms:
@@ -225,7 +259,14 @@ class Models:
             if not len(md.vertices):
                 continue
             W = self.ctx.mesh_world(m)
-            if self.kind == "vertex":
+            if self.kind == "vertex" and plate_key is not None and heavy.is_heavy(md):
+                idx, V, tree, px = self._plate_vertices(m, md, W, to_screen, plate_key)
+                near = [] if tree is None else tree.query_ball_point(np.asarray(at, np.float64), radius)
+                k = idx[np.asarray(near, np.int64)] if len(near) else np.zeros(0, np.int64)
+                d = np.linalg.norm(px[k] - at, axis=1)
+                order = np.argsort(d)[:6]
+                cand = [(float(d[j]), [int(k[j])], V[k[j]]) for j in order]
+            elif self.kind == "vertex":
                 # a lidar scan: only the vertices of the chunks under the mouse (heavy.py)
                 idx, Vc, px = heavy.screen_candidates(md, W, to_screen, at, radius)
                 d = np.linalg.norm(px - at, axis=1)
@@ -279,7 +320,11 @@ class Models:
         if self.kind == "face":
             o, d = view.ray(xy[None])
             return self.pick_face(o[0], d[0])
-        return self.pick_screen(view.project, view.center, xy, PICK_PX / max(self.w.viewport.xf.zoom, 1e-6))
+        cam = self.ctx.camera()
+        key = (getattr(cam, "id", None), self.ctx.frame, getattr(self.ctx.session, "revision", 0),
+               view.width, view.height)
+        return self.pick_screen(view.project, view.center, xy, PICK_PX / max(self.w.viewport.xf.zoom, 1e-6),
+                                plate_key=key)
 
     def pick_3d(self, pane, sx, sy):
         o, d = pane.vc.ray(sx, sy)

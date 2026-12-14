@@ -477,12 +477,27 @@ def _align(b: Build, st: State, CH0, g: Grower) -> State:
     p = b.problem
     st = st.copy()
     tri = g.tri & (p.point_obj < 0)
+    # Exact survey points are held, so the free start never triangulated them:
+    # triangulate them here, in the start's own frame, only to place it.
+    held = [i for i, pt in enumerate(b.point_nodes)
+            if p.point_obj[i] < 0 and pt.survey == "exact" and not tri[i] and not p.fPX[i]]
+    start_pos = {}
+    if held:
+        keep_px, keep_f = g.st.PX[held].copy(), p.fPX[held].copy()
+        p.fPX[held] = True
+        try:
+            g.triangulate(held)
+            start_pos = {i: g.st.PX[i].copy() for i in held if g.tri[i]}
+        finally:
+            g.tri[held] = False
+            g.st.PX[held] = keep_px
+            p.fPX[held] = keep_f
     sv, tg, w = [], [], []
     for i, pt in enumerate(b.point_nodes):
         if p.point_obj[i] >= 0 or pt.survey not in ("exact", "approximate"):
             continue
-        if tri[i]:
-            sv.append(st.PX[i])
+        if tri[i] or i in start_pos:
+            sv.append(start_pos[i] if i in start_pos else st.PX[i])
             tg.append(pt.survey_pos)
             w.append(1e3 if pt.survey == "exact" else max(pt.survey_weight, 1e-6))
     regs = np.nonzero(g.reg & ~b.held_row)[0]
@@ -498,23 +513,54 @@ def _align(b: Build, st: State, CH0, g: Grower) -> State:
     S = None
     if len(sv) >= 3:
         S = geo.umeyama(np.array(sv), np.array(tg), True, np.array(w))
+    elif len(sv) == 2:
+        # Two survey points fix position and scale (3DE solves with fewer than
+        # three): map the solved pair onto the surveyed pair with the smallest
+        # rotation; the roll about their axis is left to the bundle and to locks.
+        S = _two_point_similarity(np.array(sv), np.array(tg))
     elif locked:
         S = _fit_locks(p, st, CH0, locked)
+    if S is None and len(sv) == 1:
+        S = (1.0, np.eye(3), np.asarray(tg[0], float) - np.asarray(sv[0], float))
     if S is not None:
         _apply_similarity(p, st, g, *S)
-    if len(sv) < 3:
+    if len(sv) < 2:
         for con in b.point_terms:
             if con[0] == "distance":
                 i, j = con[1]
                 d = np.linalg.norm(st.PX[i] - st.PX[j])
                 if d > 0 and tri[i] and tri[j]:
                     s = con[2].value / d
-                    # scale about the reference camera
-                    C0 = row_pose(p, st, g.ref[0])[1] if g.ref[0] is not None else np.zeros(3)
+                    # scale about the survey point, else the reference camera
+                    C0 = (np.asarray(tg[0], float) if sv else
+                          row_pose(p, st, g.ref[0])[1] if g.ref[0] is not None else np.zeros(3))
                     _apply_similarity(p, st, g, s, np.eye(3), C0 * (1 - s))
                     p.scale *= s
                 break
     return st
+
+
+def _two_point_similarity(src: np.ndarray, dst: np.ndarray):
+    """(s, R, t) taking src[0], src[1] onto dst[0], dst[1]: scale from the
+    lengths, the smallest rotation between the two directions."""
+    a, b = src[1] - src[0], dst[1] - dst[0]
+    la, lb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    if la < 1e-12 or lb < 1e-12:
+        return None
+    a, b = a / la, b / lb
+    v, c = np.cross(a, b), float(np.dot(a, b))
+    if np.linalg.norm(v) < 1e-12:
+        if c > 0:
+            R = np.eye(3)
+        else:   # opposite: half turn about any axis normal to a
+            n = np.cross(a, [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0])
+            n /= np.linalg.norm(n)
+            R = 2.0 * np.outer(n, n) - np.eye(3)
+    else:
+        K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+        R = np.eye(3) + K + K @ K * (1.0 / (1.0 + c))
+    s = lb / la
+    return s, R, dst[0] - s * R @ src[0]
 
 
 def _apply_similarity(p: Problem, st: State, g: Grower, s, R, t):

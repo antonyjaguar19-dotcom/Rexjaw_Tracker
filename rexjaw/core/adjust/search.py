@@ -11,7 +11,14 @@ Modes
              min and max.
 ``adaptive`` the same grid first (keep it coarse), then ``rounds`` grids of
              FINE_STEPS values per parameter centred on the best value, each
-             spanning +- one step of the previous grid.
+             spanning +- one step of the previous grid. Adaptive parameters
+             never make the run too big to start (3DE: "efficiently searched
+             for a minimum using a low number of samples"): when their grid
+             would pass JOINT_GRID_MAX solves (5 of them at 20 steps are 3.2
+             million), it is thinned to at least 3 values each, only to find
+             the right basin, and a Nelder-Mead search over the adaptive
+             parameters takes over from its best trial instead of the fine
+             grids.
 ``straight`` one solve from the start values with the solver itself solving
              the ticked parameters (focal, distortion, lens centre, rolling
              shutter; a filmback cannot be solved and stays at its start).
@@ -45,6 +52,46 @@ MODES = ("brute", "adaptive", "straight")
 FINE_STEPS = 5          # adaptive: values per parameter in each fine round
 MODE_LABELS = {"brute": "Brute force (grid)", "adaptive": "Adaptive (coarse, then fine)",
                "straight": "Straight solve from start values"}
+JOINT_GRID_MAX = 600    # adaptive: solves a round may take before its parameters get fewer values
+
+
+def adaptive_steps(settings: "AdjustSettings") -> tuple[dict[str, int], int]:
+    """(values per adaptive parameter in the first grid, values per adaptive
+    parameter in the fine rounds), so a round stays near JOINT_GRID_MAX solves."""
+    act = settings.active()
+    adapt = [p for p in act if (p.method or settings.mode) == "adaptive" and p.maximum > p.minimum]
+    if not adapt:
+        return {}, FINE_STEPS
+    n_brute = int(np.prod([max(1, int(p.steps)) for p in act
+                           if (p.method or settings.mode) != "adaptive" and p.maximum > p.minimum])) or 1
+    share = max(1.0, JOINT_GRID_MAX / n_brute)
+    kmax = max(3, int(math.floor(share ** (1.0 / len(adapt)) + 1e-9)))
+    first = {p.key: max(1, min(int(p.steps), kmax)) for p in adapt}
+    fine = max(3, min(FINE_STEPS, int(math.floor(JOINT_GRID_MAX ** (1.0 / len(adapt)) + 1e-9))))
+    return first, fine
+
+
+SIMPLEX_EVALS = 60     # Nelder-Mead budget per adaptive parameter
+
+
+def thinned(settings: "AdjustSettings") -> bool:
+    """True when the adaptive parameters got fewer grid values than their Steps."""
+    first, _fine = adaptive_steps(settings)
+    return any(first[p.key] < int(p.steps) for p in settings.active() if p.key in first)
+
+
+def plan(settings: "AdjustSettings") -> int:
+    """Trials of a brute / adaptive run before the polish (at most, for the search)."""
+    act = settings.active()
+    if not act:
+        return 0
+    first, fine = adaptive_steps(settings)
+    k = [first.get(p.key, max(1, int(p.steps)) if p.maximum > p.minimum else 1) for p in act]
+    n = int(np.prod(k))
+    n_adapt = sum(1 for p in act if (p.method or settings.mode) == "adaptive")
+    if n_adapt and thinned(settings):
+        return n + SIMPLEX_EVALS * len(first)
+    return n + (fine ** max(1, n_adapt)) * max(0, settings.rounds) if n_adapt else n
 
 
 @dataclass
@@ -389,15 +436,21 @@ class _Runner:
                 methods = [p.method or s.mode for p in act]
                 is_adapt = [m == "adaptive" for m in methods]
                 n_adapt = sum(is_adapt)
-                ranges = [(p.minimum, p.maximum, max(1, int(p.steps))) for p in act]
-                n = int(np.prod([r[2] for r in ranges]))
+                first, fine_steps = adaptive_steps(s)
+                ranges = [(p.minimum, p.maximum, first.get(p.key, max(1, int(p.steps)))) for p in act]
                 rounds = 1 + (max(0, s.rounds) if n_adapt > 0 else 0)
-                n_fine = (FINE_STEPS ** max(1, n_adapt)) * (rounds - 1) if n_adapt > 0 else 0
-                if n + n_fine > s.max_trials:
-                    raise ValueError(f"{n + n_fine} trials is more than the limit of {s.max_trials}")
+                simplex = n_adapt > 0 and thinned(s)
+                if simplex:
+                    rounds = 1                      # the coarse grid, then Nelder-Mead
+                n_planned = plan(s)
+                polish_extra = (s.polish_iterations * (1 + 2 * len(act)) if s.polish and act else 0)
+                if n_planned > s.max_trials:
+                    raise ValueError(
+                        f"Brute force over every combination of the brute force parameters' steps is "
+                        f"{n_planned:,} solves (more than {s.max_trials:,}). Lower their Steps, or set "
+                        "some of them to Adaptive.")
                 polish_keys = act
-                self.total = n + n_fine + (s.polish_iterations * (1 + 2 * len(polish_keys))
-                                           if s.polish and polish_keys else 0)
+                self.total = n_planned + polish_extra
                 steps = {}
                 for r in range(rounds):
                     grids = []
@@ -423,11 +476,16 @@ class _Runner:
                         break
                     ranges = [
                         ((max(p.minimum, best.values[p.key] - steps[p.key]),
-                          min(p.maximum, best.values[p.key] + steps[p.key]), FINE_STEPS)
+                          min(p.maximum, best.values[p.key] + steps[p.key]), fine_steps)
                          if ad and steps[p.key] > 0 else
                          (best.values[p.key], best.values[p.key], 1))
                         for p, ad, (lo, hi, k) in zip(act, is_adapt, ranges)
                     ]
+                if simplex and not self.result.cancelled and self.result.best is not None:
+                    self._simplex([p for p, ad in zip(act, is_adapt) if ad and steps.get(p.key, 0) > 0], steps)
+                    for p, ad in zip(act, is_adapt):      # the polish works at the simplex's scale
+                        if ad and steps.get(p.key, 0) > 0:
+                            steps[p.key] /= 4.0
                 if s.polish and polish_keys:
                     self._polish(polish_keys, steps)
         except Exception as exc:
@@ -438,6 +496,49 @@ class _Runner:
             self.close()
             self.result.seconds = time.perf_counter() - t0
         return self.result
+
+    def _simplex(self, act: list[ParamRange], steps: dict[str, float]) -> None:
+        """Nelder-Mead over the adaptive parameters from the best trial, in
+        units of their grid steps, inside their ranges. Each evaluation is a
+        trial (a full solve, started from the best one so far)."""
+        if not act:
+            return
+        from scipy.optimize import minimize
+
+        class _Stop(Exception):
+            pass
+
+        best0 = self.result.best
+        keys = [p.key for p in act]
+        x0 = np.array([best0.values[k] for k in keys])
+        sc = np.array([steps[k] for k in keys])
+        lo = np.array([p.minimum for p in act])
+        hi = np.array([p.maximum for p in act])
+        seen: dict[tuple, float] = {}
+
+        def f(u):
+            x = np.clip(x0 + np.asarray(u) * sc, lo, hi)
+            key = tuple(np.round((x - x0) / sc, 6))
+            if key in seen:
+                return seen[key]
+            if self.result.cancelled or self.cancel():
+                self.result.cancelled = True
+                raise _Stop
+            v = dict(self.result.best.values if self.result.best is not None else best0.values)
+            v.update({k: float(val) for k, val in zip(keys, x)})
+            out = self.run_jobs([v], "adaptive", self.result.best)
+            e = out[0].error if out and out[0].ok else 1e12
+            seen[key] = e
+            return e
+
+        d = len(keys)
+        simplex = np.vstack([np.zeros(d), 0.5 * np.eye(d)])
+        try:
+            minimize(f, np.zeros(d), method="Nelder-Mead",
+                     options={"initial_simplex": simplex, "maxfev": SIMPLEX_EVALS * d, "xatol": 1e-3,
+                              "fatol": 1e-7, "adaptive": d > 2})
+        except _Stop:
+            pass
 
     def _polish(self, act: list[ParamRange], steps: dict[str, float]) -> None:
         """Local search around the best trial after the grid.
