@@ -37,7 +37,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QToolButton, QWidget
 
 from rexjaw.core.curves import edit
@@ -77,6 +77,7 @@ class DeviationView(CurveView):
         super().__init__(session, parent)
         self.setProperty("hotkey_scope", "deviation")
         self.mode = "normal"                 # one scale for every curve
+        self._bg: QPixmap | None = None      # every curve drawn once; playback only moves the cursor
         self.selected_points: set[str] = set()
         self.average: tuple[np.ndarray, np.ndarray] | None = None
         self.show_average = True
@@ -172,8 +173,37 @@ class DeviationView(CurveView):
 
     # ------------------------------------------------------------ drawing
 
+    def update(self, *a) -> None:
+        self._bg = None                      # anything but the frame changed: draw the curves again
+        super().update(*a)
+
+    def set_frame(self, f: int) -> None:
+        self.frame = int(f)
+        QWidget.update(self)                 # the curves stay; only the cursor moves
+
     def paintEvent(self, _e) -> None:
+        dpr = self.devicePixelRatioF()
+        size = self.size() * dpr
+        if self._bg is None or self._bg.size() != size:
+            pm = QPixmap(size)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            bp = QPainter(pm)
+            self._paint_curves(bp)
+            bp.end()
+            self._bg = pm
         p = QPainter(self)
+        p.drawPixmap(0, 0, self._bg)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = self._plot_rect()                 # transforms were set when the curves were drawn
+        self._draw_cursor(p, rect)
+        if self._drag and self._drag.get("kind") == "box":
+            p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.DashLine))
+            p.setBrush(QColor(235, 235, 228, 30))
+            p.drawRect(QRectF(self._drag["start"], self._drag["pos"]).normalized())
+        p.end()
+
+    def _paint_curves(self, p: QPainter) -> None:
         theme.paint_well(p, self.rect())
         p.setRenderHint(QPainter.Antialiasing, True)
         self._update_transforms()
@@ -202,12 +232,6 @@ class DeviationView(CurveView):
             for a, b in zip(pts, pts[1:]):
                 p.drawLine(a, b)
         p.restore()
-        self._draw_cursor(p, rect)
-        if self._drag and self._drag.get("kind") == "box":
-            p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.DashLine))
-            p.setBrush(QColor(235, 235, 228, 30))
-            p.drawRect(QRectF(self._drag["start"], self._drag["pos"]).normalized())
-        p.end()
 
     def _draw_axes(self, p: QPainter, rect: QRectF) -> None:
         p.setFont(_italic(8))
@@ -273,12 +297,15 @@ class DeviationView(CurveView):
         pos = e.position()
         mods = e.modifiers()
         if e.button() == Qt.LeftButton and mods & Qt.AltModifier:
-            self._drag = {"kind": "box", "start": pos, "pos": pos, "add": bool(mods & Qt.ShiftModifier),
+            self._drag = {"kind": "box", "start": pos, "pos": pos,
+                          "add": bool(mods & (Qt.ShiftModifier | Qt.ControlModifier)),
                           "pick": True}
             return
         if e.button() == Qt.LeftButton and not (mods & Qt.ControlModifier):
             hit = self.key_at(pos) or self.handle_at(pos)
             if hit is None and not (mods & Qt.ShiftModifier and self.selected):
+                if self.selected and not (mods & Qt.ShiftModifier):
+                    self.clear_selection()
                 self._drag = {"kind": "scrub"}               # 3DE: click / drag sets the frame
                 self.frame_requested.emit(int(round(self.fx(pos.x()))))
                 return
@@ -293,7 +320,21 @@ class DeviationView(CurveView):
         d = self._drag
         if d and d.get("pick"):
             self._drag = None
-            self._pick_points(QRectF(d["start"], d["pos"]).normalized(), d["add"])
+            rect = QRectF(d["start"], d["pos"]).normalized()
+            is_click = (d["pos"] - d["start"]).manhattanLength() < HIT_PX
+            if is_click and d["add"]:
+                hit_ids = self._points_in_rect(rect)
+                parent = self.parent()
+                win = getattr(parent, "window", None)
+                browser = getattr(win, "browser", None) if win is not None else None
+                if browser is not None and hit_ids:
+                    cur = list(browser.selected_ids())
+                    hset = set(hit_ids)
+                    if any(i in cur for i in hit_ids):
+                        browser.select([i for i in cur if i not in hset])
+                        self.update()
+                        return
+            self._pick_points(rect, d["add"])
             self.update()
             return
         super().mouseReleaseEvent(e)

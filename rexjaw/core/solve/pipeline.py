@@ -1152,37 +1152,54 @@ def _passive_and_mocap(project, b: Build, out: Outcome):
                         continue
                     R, C, intr = views[cid][int(f)]
                     by_shot.setdefault(int(round(s)), []).append(
-                        ((R, C), intr, _ideal(b, cidx[cid], [f], xy[None])[0]))
+                        ((R, C), intr, _ideal(b, cidx[cid], [f], xy[None])[0], cid))
             frames, Xs, cents = [], [], []
             for s in sorted(by_shot):
                 v = by_shot[s]
                 if len(v) < 2:
                     continue
-                poses, intrs, uvs = zip(*v)
+                poses, intrs, uvs, cids = zip(*v)
                 X = geo.triangulate(list(poses), list(intrs), list(uvs))
                 if X is None:
                     continue
                 X = geo.refine_point(X, list(poses), list(intrs), list(uvs), 6)
                 frames.append(s)
                 Xs.append(X)
-                cents.append(poses[0][1])
+                cents.append({c: p[1] for c, p in zip(cids, poses)})
             Xs = np.array(Xs).reshape(-1, 3)
-            n = int(round(float(getattr(pt, "mocap_zfilter", 0.0))))
-            if n >= 2 and len(Xs) > 2:
-                Xs = _zfilter(Xs, np.array(cents).reshape(-1, 3), n)
+            n = float(getattr(pt, "mocap_zfilter", 0.0))
+            if n > 0.0 and len(Xs) > 2:
+                # depth is measured from one camera (the one that sees the point on most
+                # frames); frames that camera does not see keep their triangulated position
+                count: dict = {}
+                for c in cents:
+                    for k in c:
+                        count[k] = count.get(k, 0) + 1
+                ref = max(count, key=count.get)
+                have = np.array([ref in c for c in cents])
+                if have.sum() > 2:
+                    C = np.array([c[ref] for c, h in zip(cents, have) if h]).reshape(-1, 3)
+                    Xs[have] = _zfilter(Xs[have], C, n)
             out.mocap.append((pt, g, np.array(frames, np.int64), Xs))
 
 
-def _zfilter(Xs: np.ndarray, cents: np.ndarray, n: int) -> np.ndarray:
-    """Point: Mocap Z-Depth Filter - smooth the distance from the camera over
-    `n` frames (moving average), keeping each frame's viewing direction; depth
-    is where triangulated mocap points jitter most."""
+def _zfilter(Xs: np.ndarray, cents: np.ndarray, n: float) -> np.ndarray:
+    """Point: Mocap Z-Depth Filter - smooth the distance from the camera with a
+    centred Gaussian (sigma = n / 2 frames), keeping each frame's viewing
+    direction; depth is where triangulated mocap points jitter most. The
+    filter is centred and the ends are padded by odd reflection, so a steady
+    move towards or away from the camera is kept as it is (no lag)."""
     d = Xs - cents
     depth = np.linalg.norm(d, axis=1)
     u = d / np.maximum(depth, 1e-12)[:, None]
-    k = min(n, len(depth))
-    pad = np.pad(depth, (k // 2, k - 1 - k // 2), mode="edge")
-    smooth = np.convolve(pad, np.ones(k) / k, mode="valid")
+    sigma = max(1e-3, float(n) / 2.0)
+    r = int(min(len(depth) - 1, max(1, round(3 * sigma))))
+    if r < 1:
+        return Xs
+    w = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    w /= w.sum()
+    pad = np.pad(depth, r, mode="reflect", reflect_type="odd")
+    smooth = np.convolve(pad, w, mode="valid")
     return cents + u * smooth[:, None]
 
 

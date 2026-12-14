@@ -196,10 +196,12 @@ class OverviewWindow(ControlWindow):
         options = self._menu("Options", [
             "ov.cache", ("Cache Resolution", ["ov.cache_res.full", "ov.cache_res.half", "ov.cache_res.quarter"]),
             "ov.cache_native"])
+        from rexjaw.ui.menu_look import orange
+
         render = self._menu("Render", ["ov.depth_maps", P("Save out Rendered Frames...", "pipeline.render_overlay")],
                             script=True)
         for a in render.actions():
-            a.setProperty("orange", True)
+            orange(a)
         self._menus = (view, options, render)
 
     def header_menus(self) -> list[QMenu]:
@@ -207,7 +209,7 @@ class OverviewWindow(ControlWindow):
         if self._menus is None:
             self._build()
         view, options, render = self._menus
-        cfg = getattr(self.w, "config_menu", None)
+        cfg = getattr(self.w, "view_config_menu", None) or getattr(self.w, "config_menu", None)
         return [view, options] + ([cfg] if cfg else []) + [render]
 
 

@@ -54,6 +54,7 @@ class TimelineCanvas(QWidget):
         self.setMouseTracking(True)
         self.setMinimumHeight(RULER_H + 3 * ROW_H)
         self._drag: dict | None = None
+        self._band: tuple[float, float, float, float] | None = None
 
     # ------------------------------------------------------------- mapping
 
@@ -150,6 +151,12 @@ class TimelineCanvas(QWidget):
             xa, xb = self.sx(a - 0.5), self.sx(b + 0.5)
             p.fillRect(QRectF(xa, d["y"], xb - xa, ROW_H - 2),
                        QColor(VALID if d["valid"] else INVALID).lighter(130))
+        if self._band is not None:
+            x0, y0, x1, y1 = self._band
+            r = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+            p.fillRect(r, QColor(240, 175, 60, 40))
+            p.setPen(QPen(QColor(240, 175, 60), 1))
+            p.drawRect(r)
         p.end()
 
     def _label(self, p, y, text, color=None) -> None:
@@ -203,7 +210,8 @@ class TimelineCanvas(QWidget):
             for run in np.split(np.arange(len(f)), brk):
                 xa, xb = self.sx(f[run[0]] - 0.5), self.sx(f[run[-1]] + 0.5)
                 col = VALID if valid[run[0]] else INVALID
-                p.fillRect(QRectF(xa, y + 2, max(1.0, xb - xa), ROW_H - 4), col)
+                if valid[run[0]] or tl.show_red_markings:
+                    p.fillRect(QRectF(xa, y + 2, max(1.0, xb - xa), ROW_H - 4), col)
             p.setPen(QPen(KEYED, 2))
             for kf in f[keyed]:
                 x = float(self.sx(kf))
@@ -244,14 +252,25 @@ class TimelineCanvas(QWidget):
         if b == Qt.MiddleButton:
             self._drag = {"kind": "pan", "x": pos.x()}
             return
+        if b == Qt.LeftButton and (mods & Qt.AltModifier):
+            self._drag = {"kind": "select", "x0": pos.x(), "y0": pos.y(),
+                          "add": bool(mods & (Qt.ShiftModifier | Qt.ControlModifier))}
+            self._band = (pos.x(), pos.y(), pos.x(), pos.y())
+            self.update()
+            return
         row = self._row_at(pos.y())
         if row is None:
+            if b == Qt.LeftButton and not (mods & (Qt.ShiftModifier | Qt.ControlModifier)):
+                tl.select_point(None)
             return
         kind, payload, top = row
         fr = self.frame_at(pos.x())
         if pos.x() < LABEL_W:
             if kind == "point" and b == Qt.LeftButton:
-                tl.select_point(payload.id, add=bool(mods & Qt.ShiftModifier))
+                tl.select_point(payload.id, add=bool(mods & Qt.ControlModifier),
+                                range_to=bool(mods & Qt.ShiftModifier))
+            elif b == Qt.LeftButton and not (mods & (Qt.ShiftModifier | Qt.ControlModifier)):
+                tl.select_point(None)
             return
         if kind == "ruler" and b == Qt.LeftButton:
             pb = tl.window.playback
@@ -331,6 +350,8 @@ class TimelineCanvas(QWidget):
             d["shift"] = fr - d["f0"]
         elif k == "paint":
             d["f1"] = fr
+        elif k == "select":
+            self._band = (d["x0"], d["y0"], pos.x(), pos.y())
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:
@@ -339,6 +360,25 @@ class TimelineCanvas(QWidget):
         if not d:
             return
         tl = self.tl
+        if d["kind"] == "select":
+            x0, y0 = d["x0"], d["y0"]
+            pos = e.position()
+            self._band = None
+            add = d["add"]
+            if abs(pos.x() - x0) + abs(pos.y() - y0) < 4:
+                row = self._row_at(y0)
+                if row is not None and row[0] == "point":
+                    tl.select_point(row[1].id, add=add)
+                elif not add:
+                    tl.select_point(None)
+            else:
+                ya, yb = min(y0, pos.y()), max(y0, pos.y())
+                pids = [payload.id for k, payload, top in self.rows()
+                        if k == "point" and top + ROW_H >= ya and top <= yb]
+                cur = list(tl.window.browser.selected_ids()) if add else []
+                tl.window.browser.select(list(dict.fromkeys(cur + pids)))
+            self.update()
+            return
         if d["kind"] == "solve":
             if d["range"] != d["orig"] or not has_solve_range(tl.window.session.project):
                 tl.set_solve_range(*d["range"])
@@ -362,14 +402,20 @@ class TimelineCanvas(QWidget):
 
 
 class Timeline(QWidget):
+    def set_red_markings(self, on: bool) -> None:
+        self.show_red_markings = bool(on)
+        self.canvas.update()
+
     def __init__(self, window, graph=None, parent=None):
         super().__init__(parent)
         self.setProperty("hotkey_scope", "timeline")   # hotkeys of the Timeline Editor (rexjaw.ui.actions)
         self.window = window
+        self.setContextMenuPolicy(Qt.NoContextMenu)
         self.graph = graph
         self.x0, self.x1 = 0.5, 100.5
         self.selected_ids: set[str] = set()
         self.canvas = TimelineCanvas(self)
+        self.canvas.setContextMenuPolicy(Qt.NoContextMenu)
         self.scroll = QScrollBar(Qt.Vertical)
         self.scroll.valueChanged.connect(lambda _v: self.canvas.update())
         lay = QHBoxLayout(self)
@@ -380,6 +426,7 @@ class Timeline(QWidget):
         self._fitted_cam = None
         window.session.subscribe(self.refresh)
         self.auto_center = False           # Options > Auto Center: the current frame stays in the middle
+        self.show_red_markings = True      # Title > Show Red Frame Markings: red invalid spans
         window.playback.frame_changed.connect(self._frame_changed)
         window.playback.range_changed.connect(lambda _a, _b: self.canvas.update())
         window.active_camera_changed.connect(lambda _c: self.refresh())
@@ -472,9 +519,42 @@ class Timeline(QWidget):
     def seek(self, frame: int) -> None:
         self.window.playback.seek(int(frame))
 
-    def select_point(self, pid: str, add: bool = False) -> None:
-        ids = (set(self.window.browser.selected_ids()) ^ {pid}) if add else {pid}
-        self.window.browser.select(list(ids))
+    def select_point(self, pid: str | None, add: bool = False, range_to: bool = False) -> None:
+        if pid is None:
+            self._anchor_id = None
+            self.window.browser.select([])
+            return
+        cur = list(self.window.browser.selected_ids())
+        if range_to:
+            order = [p.id for p in self.points()]
+            anchor = getattr(self, "_anchor_id", None)
+            if anchor not in order and cur:
+                anchor = next((i for i in cur if i in order), None)
+            if anchor in order and pid in order:
+                a, b = sorted((order.index(anchor), order.index(pid)))
+                span = order[a: b + 1]
+                self.window.browser.select(list(dict.fromkeys(cur + span)) if add else span)
+                return
+            ids = [i for i in cur if i != pid] if pid in cur else cur + [pid]
+            self._anchor_id = pid
+            self.window.browser.select(ids)
+            return
+        self._anchor_id = pid
+        if add:
+            ids = [i for i in cur if i != pid] if pid in cur else cur + [pid]
+        else:
+            ids = [pid]
+        self.window.browser.select(ids)
+
+    def select_all(self) -> None:
+        self.window.browser.select([p.id for p in self.points()])
+
+    def deselect_all(self) -> None:
+        self.select_point(None)
+
+    def invert_selection(self) -> None:
+        cur = set(self.window.browser.selected_ids())
+        self.window.browser.select([p.id for p in self.points() if p.id not in cur])
 
     def set_solve_range(self, first: int, last: int) -> None:
         self.window.session.run(set_solve_range_cmd(first, last))

@@ -32,11 +32,19 @@ PANE_MENUS: dict[str, tuple] = {
         ("View", ("model.show_hidden", "track.show_hidden")),
     ),
     "dock.track_points": (
-        ("Edit", ("create.point", "edit.delete", None, "track.prev_point", "track.next_point", None,
+        ("@", ("ptb.show.all", "ptb.show.points", "ptb.show.cameras", "ptb.show.groups", "ptb.show.lenses")),
+        ("Edit", ("ob.add_camera", "ob.add_reference", "ob.add_group", "ob.add_lens", "ob.delete", None,
+                  "*ob.to_surveyed", "*ob.copy_ref", "*or.copy_mocap", "*ob.dup_camera", "*ob.dup_lens",
+                  "*ob.dup_group", "*ob.dup_point", "*ob.move_points", "*ob.rename", None,
+                  "create.point", "track.prev_point", "track.next_point", None,
+                  "ptb.select_all", "ptb.deselect_all", "ptb.invert_selection")),
+        ("View", (("Configure Point Infos", tuple(f"ob.info.{k}" for k in (
+            "calc", "survey", "tracking", "weight", "lock", "infinite", "fov", "blend", "autotrack"))), None,
+                  "*mt.hide_selected", "*mt.toggle_hide", "*mt.unhide_all", "*mt.unhide_selected", None,
                   "track.hide", "track.show_hidden")),
-        ("Track", _TRACK + (None,) + _CUT),
-        ("Keys", _KEYS),
+        ("Config", "@config"),
     ),
+    "dock.attributes": (("@", ("attrs.close",)), ("Config", "@config")),
     "dock.track_settings": (
         ("Track", _TRACK + (None, "track.flip_direction", None) + _CUT),
         ("Keys", _KEYS),
@@ -139,7 +147,8 @@ def menu_bar(dock, spec, reg) -> QMenuBar | None:
         if title == "@":
             continue                        # the panel name's menu: title_menu()
         if items == "@config":
-            cfg = getattr(reg.parent, "config_menu", None)
+            make_cfg = getattr(reg.parent, "dock_config_menu", None)
+            cfg = make_cfg(dock) if callable(make_cfg) else getattr(reg.parent, "config_menu", None)
             if cfg is not None:
                 bar.addMenu(cfg)
             continue

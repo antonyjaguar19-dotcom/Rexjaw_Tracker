@@ -117,7 +117,15 @@ class ControlWindow(QObject):
         for p, src in self._proxies:
             base = p.text().split("\t")[0]
             key = src.shortcut().toString()
-            p.setText(base + (f"\t{key}" if key else ""))
+            ver = p.property("script_version") or ""
+            if ver and key:
+                p.setText(f"{base}\t{ver}  ({key})")
+            elif ver:
+                p.setText(f"{base}\t{ver}")
+            elif key:
+                p.setText(f"{base}\t{key}")
+            else:
+                p.setText(base)
             p.setEnabled(src.isEnabled())
             if p.isCheckable():
                 p.setChecked(src.isChecked())

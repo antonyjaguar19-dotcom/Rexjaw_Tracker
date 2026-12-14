@@ -56,17 +56,24 @@ def _parse(text: bytes, dtype, cols: int) -> np.ndarray:
 
 def read_obj_fast(path) -> MeshData | None:
     raw = Path(path).read_bytes()
-    if b"\\\n" in raw or b"\nl " in raw:
-        return None                                  # line continuations or polylines: plain reader
+    if (b"\\\n" in raw or b"\nl " in raw or b"\nvt " in raw or raw.startswith(b"vt ")
+            or b"mtllib" in raw or b"usemtl" in raw):
+        return None                                  # UVs / materials / line continuations: plain reader
     lines = raw.split(b"\n")
     vl = [ln[2:] for ln in lines if ln.startswith(b"v ")]
     if not vl:
         return None
+    for ln in vl[:16]:
+        if len(ln.split(b"#", 1)[0].split()) >= 6:
+            return None                              # per-vertex colours: plain reader
     try:
         if all(ln.count(b" ") == 2 and b"#" not in ln for ln in vl[:1000]):
             V = _parse(b" ".join(vl), np.float64, 3)                           # plain "x y z"
-        else:                                        # colours after xyz, comments: first three only
-            V = _parse(b" ".join(b" ".join(ln.split(b"#", 1)[0].split()[:3]) for ln in vl), np.float64, 3)
+        else:                                        # comments: first three only
+            first3 = [ln.split(b"#", 1)[0].split() for ln in vl]
+            if any(len(parts) >= 6 for parts in first3):
+                return None                          # per-vertex colours anywhere in file
+            V = _parse(b" ".join(b" ".join(parts[:3]) for parts in first3), np.float64, 3)
         if len(V) != len(vl):
             return None
     except ValueError:
@@ -117,6 +124,7 @@ def read_ply(path) -> MeshData:
         elif t[0] == "property" and elements:
             elements[-1][2].append(t[1:])
     V = np.zeros((0, 3))
+    C = None
     faces: list[np.ndarray] = []
     if fmt == "ascii":
         rows = body.split(b"\n")
@@ -128,13 +136,19 @@ def read_ply(path) -> MeshData:
                 names = [p[-1] for p in props]
                 A = np.array(b" ".join(chunk).split(), np.float64).reshape(count, -1)
                 V = A[:, [names.index("x"), names.index("y"), names.index("z")]]
+                if all(c in names for c in ("red", "green", "blue")):
+                    C = A[:, [names.index("red"), names.index("green"), names.index("blue")]]
+                    if len(C) and C.max() > 1.0:
+                        C = C / 255.0
             elif name == "face" and count:
                 k = np.array([int(r.split(None, 1)[0]) for r in chunk])
                 for n in np.unique(k):
                     sel = [chunk[i] for i in np.nonzero(k == n)[0]]
                     F = np.array(b" ".join(sel).split(), np.int64).reshape(len(sel), -1)[:, 1:1 + n]
                     faces.append(F)
-        return from_faces(V, faces, Path(path).stem)
+        md = from_faces(V, faces, Path(path).stem)
+        md.colors = C
+        return md
     if fmt not in ("binary_little_endian", "binary_big_endian"):
         raise ValueError(f"{path}: PLY format {fmt!r} is not supported")
     e = "<" if fmt == "binary_little_endian" else ">"
@@ -171,7 +185,14 @@ def read_ply(path) -> MeshData:
         pos += dt.itemsize * count
         if name == "vertex":
             V = np.stack([rec["x"], rec["y"], rec["z"]], 1).astype(np.float64)
-    return from_faces(V, faces, Path(path).stem)
+            vfields = rec.dtype.names or ()
+            if all(c in vfields for c in ("red", "green", "blue")):
+                C = np.stack([rec["red"], rec["green"], rec["blue"]], 1).astype(np.float64)
+                if len(C) and C.max() > 1.0:
+                    C = C / 255.0
+    md = from_faces(V, faces, Path(path).stem)
+    md.colors = C
+    return md
 
 
 # ------------------------------------------------------------------- XYZ/PTS

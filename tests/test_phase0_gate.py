@@ -30,7 +30,7 @@ def test_gate_save_reopen_undo_50(tmp_path):
 
     s2 = Session()
     s2.open(path)
-    assert [c.name for c in s2.project.cameras] == ["Camera 1", "Camera 2"]
+    assert [c.name for c in s2.project.cameras] == ["seq#1", "seq#2"]   # 3DE names
     assert [g.kind for g in s2.project.groups] == ["camera", "object", "mocap"]
     assert s2.project.groups[1].pivot_pos == (1.0, 2.0, 3.0)
     assert s2.project.cameras[1].frame_offset == 2

@@ -27,6 +27,7 @@ from rexjaw.ui.playback import PlaybackController
 from rexjaw.ui.time_deck import TimeDeck
 
 PROXY_CHOICES = (("Full size", 1), ("Half size", 2), ("Quarter size", 4))
+SPEED_CHOICES = (("12.5 %", 0.125), ("25 %", 0.25), ("50 %", 0.5), ("100 %", 1.0), ("Fullspeed", 0.0))
 HEIGHT = 64
 
 
@@ -144,20 +145,29 @@ class PlaybackBar(QWidget):
             lay.addWidget(w)
 
         # Playback menu entries (3DE keeps these in the menu, not on the deck)
+        self.play_mode_group = QActionGroup(self)
+        self.a_once = QAction("Play Once", self, checkable=True)
         self.a_loop = QAction("Loop", self, checkable=True)
-        self.a_loop.setChecked(ctrl.loop)
         self.a_swing = QAction("Swing", self, checkable=True)
-        self.a_swing.setChecked(ctrl.swing)
-        self.a_loop.toggled.connect(self._on_loop)
-        self.a_swing.toggled.connect(self._on_swing)
-        self.mode_group = QActionGroup(self)
-        self.a_realtime = QAction("Real Time", self, checkable=True)
-        self.a_every = QAction("Every Frame", self, checkable=True)
-        for a in (self.a_realtime, self.a_every):
-            self.mode_group.addAction(a)
-        self.a_realtime.setChecked(ctrl.realtime)
-        self.a_every.setChecked(not ctrl.realtime)
-        self.a_realtime.toggled.connect(lambda v: setattr(ctrl, "realtime", v))
+        for a in (self.a_once, self.a_loop, self.a_swing):
+            self.play_mode_group.addAction(a)
+        if ctrl.swing:
+            self.a_swing.setChecked(True)
+        elif ctrl.loop:
+            self.a_loop.setChecked(True)
+        else:
+            self.a_once.setChecked(True)
+        self.a_once.toggled.connect(lambda on: on and self._set_play_mode("once"))
+        self.a_loop.toggled.connect(lambda on: on and self._set_play_mode("loop"))
+        self.a_swing.toggled.connect(lambda on: on and self._set_play_mode("swing"))
+        self.speed_group = QActionGroup(self)
+        self.speed_actions: list[QAction] = []
+        for label, factor in SPEED_CHOICES:
+            a = QAction(label, self, checkable=True)
+            a.setChecked(factor == 1.0)
+            a.toggled.connect(lambda on, f=factor: on and self.ctrl.set_speed(f))
+            self.speed_group.addAction(a)
+            self.speed_actions.append(a)
         self.proxy_group = QActionGroup(self)
         self.proxy_actions: list[QAction] = []
         for label, factor in PROXY_CHOICES:
@@ -167,8 +177,10 @@ class PlaybackBar(QWidget):
             self.proxy_group.addAction(a)
             self.proxy_actions.append(a)
         self.a_range = QAction("Adjust Playback Range...", self)
+        self.a_range.setObjectName("play.adjust_range")
         self.a_range.triggered.connect(self.adjust_range)
-        self.a_reset_range = QAction("Reset Playback Range", self)
+        self.a_reset_range = QAction("Reset Playback Range...", self)
+        self.a_reset_range.setObjectName("play.reset_range")
         self.a_reset_range.triggered.connect(self.reset_range)
         self.fps_label = QLabel("")
 
@@ -181,19 +193,28 @@ class PlaybackBar(QWidget):
 
     # ------------------------------------------------------------ menu entries
 
+    def bind_range_actions(self, adjust_act: QAction, reset_act: QAction) -> None:
+        self.a_range = adjust_act
+        self.a_reset_range = reset_act
+
     def fill_menu(self, menu) -> None:
         """Playback mode, speed and range entries for the Playback menu."""
         mode = menu.addMenu("Playback Mode")
-        mode.addAction(self.a_realtime)
-        mode.addAction(self.a_every)
-        mode.addSeparator()
+        mode.addAction(self.a_once)
         mode.addAction(self.a_loop)
         mode.addAction(self.a_swing)
-        speed = menu.addMenu("Playback Size")
-        for a in self.proxy_actions:
+        speed = menu.addMenu("Playback Speed")
+        for a in self.speed_actions:
             speed.addAction(a)
+        menu.addSeparator()
         menu.addAction(self.a_range)
         menu.addAction(self.a_reset_range)
+
+    def fill_proxy_menu(self, menu) -> None:
+        """RexJaw-only proxy size submenu placed at the bottom of Playback."""
+        size = menu.addMenu("Playback Size")
+        for a in self.proxy_actions:
+            size.addAction(a)
 
     def set_proxy(self, factor: int) -> None:
         if factor != self._proxy:
@@ -211,15 +232,9 @@ class PlaybackBar(QWidget):
         if d.exec() == QDialog.Accepted:
             self.ctrl.set_range(d.first.value(), d.last.value())
 
-    def _on_loop(self, on: bool) -> None:
-        self.ctrl.loop = bool(on)
-        if on and self.a_swing.isChecked():
-            self.a_swing.setChecked(False)
-
-    def _on_swing(self, on: bool) -> None:
-        self.ctrl.swing = bool(on)
-        if on and self.a_loop.isChecked():
-            self.a_loop.setChecked(False)
+    def _set_play_mode(self, mode: str) -> None:
+        self.ctrl.loop = mode == "loop"
+        self.ctrl.swing = mode == "swing"
 
     def reset_range(self) -> None:
         if self.full_range is not None:

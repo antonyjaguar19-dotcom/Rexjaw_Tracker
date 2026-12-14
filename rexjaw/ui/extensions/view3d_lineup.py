@@ -30,7 +30,8 @@ from PySide6.QtWidgets import QMessageBox
 from rexjaw.core.commands import SetData
 from rexjaw.core.geometry import heavy, lineup, plate_proj, xform
 from rexjaw.ui.view3d.context import COMPARE_MODES, OVERLAY_MODES, get_context
-from rexjaw.ui.view3d.scene_draw import display_data, frustum_lines, grid_lines, grid_spacing, hex_rgba, scene_extent
+from rexjaw.ui.view3d.scene_draw import (display_data, draw_mesh_batches, effective_alpha, frustum_lines, grid_lines,
+                                        grid_spacing, hex_rgba, scene_extent)
 
 log = logging.getLogger("rexjaw.view3d")
 
@@ -90,11 +91,25 @@ def near_ground(pieces, cam_pos, step: float, focal_px: float, min_px: float = G
     return focal_px * h * float(step) / (h * h + d2) >= min_px
 
 
-def _qlines(w) -> list:
-    """QLineF list of the finite (n, 2, 2) widget segments, for one drawLines call."""
+def _qlines(w, clip=None) -> list:
+    """QLineF list of the finite (n, 2, 2) widget segments, for one drawLines call.
+    clip (width, height): drop segments wholly outside the widget first (the
+    horizon rings have 1440 segments, most of them off screen)."""
     w = np.asarray(w, np.float64).reshape(-1, 4)
     w = w[np.all(np.isfinite(w), 1)]
+    if clip is not None and len(w):
+        cw, ch = clip
+        x0, x1 = np.minimum(w[:, 0], w[:, 2]), np.maximum(w[:, 0], w[:, 2])
+        y0, y1 = np.minimum(w[:, 1], w[:, 3]), np.maximum(w[:, 1], w[:, 3])
+        w = w[(x1 >= -2) & (x0 <= cw + 2) & (y1 >= -2) & (y0 <= ch + 2)]
     return [QLineF(a, b, c, d) for a, b, c, d in w.tolist()]
+
+
+def _polygons_shown(m) -> bool:
+    """A model draws its polygons over the plate when it is set to shaded or
+    transparent (and Show Polygons is on); a wireframe model draws lines only,
+    whatever display mode the view is in, as in 3DE."""
+    return (m.display in ("shaded", "transparent") and getattr(m, "show_polygons", True))
 
 
 class PlateOverlay:
@@ -153,15 +168,21 @@ class PlateOverlay:
             # holds, so only points off it need the round-trip check (a lidar
             # scan has 100k+ vertices: this is most of the work)
             vc = np.full_like(ideal, np.nan)
-            vc[front] = view.distort(ideal[front])
             size = np.array([view.width, view.height], np.float64)
-            check = front & ~np.all((ideal >= 0) & (ideal <= size), axis=1)
+            # far off the plate (more than a plate width/height beyond it) the
+            # lens model means nothing: no distortion, no round trip; those
+            # points are dropped like the ones that fail the round trip
+            far = front & np.any((ideal < -size) | (ideal > 2.0 * size), axis=1)
+            near = front & ~far
+            vc[near] = view.distort(ideal[near])
+            check = near & ~np.all((ideal >= 0) & (ideal <= size), axis=1)
             bad = np.zeros(len(ideal), bool)
             with np.errstate(invalid="ignore"):
                 if check.any():
                     back = view.undistort(vc[check])
                     bad[check] = ~(np.linalg.norm(back - ideal[check], axis=1) < 0.5)
-                bad |= front & np.any((vc < -0.5 * size) | (vc > 1.5 * size), axis=1)
+                bad |= near & np.any((vc < -0.5 * size) | (vc > 1.5 * size), axis=1)
+                bad |= far
             vc[bad] = ideal[bad] if fallback else np.nan
         vc[~front] = np.nan
         wx, wy = xf.image_to_widget(vc[:, 0], vc[:, 1])
@@ -192,14 +213,16 @@ class PlateOverlay:
             if clip is not None:
                 p.setClipRect(clip)
             drew_gl = False
-            if mode in ("shaded", "transparent", "projected") or s.compare == "difference":
+            if any(_polygons_shown(m) for m in self.meshes()):
                 drew_gl = self._draw_gl(p, xf, view, mode, clip)
             if self.mblur_hook is not None and self.mblur_hook():
                 self._draw_blur(p, xf, cam, frame)
             elif mode == "wireframe" or not drew_gl:
-                self._draw_wire(p, xf, view)
+                self._draw_wire(p, xf, view, shaded_alpha=(0.5 if drew_gl else 1.0))
             elif mode != "projected" and s.compare != "difference":
-                self._draw_wire(p, xf, view, alpha=0.5)
+                self._draw_wire(p, xf, view, alpha=1.0, shaded_alpha=0.5)   # wireframe models stay full
+            else:
+                self._draw_wire(p, xf, view, alpha=1.0, shaded_alpha=0.0)   # wireframe models keep their lines
             p.restore()
         if s.compare == "wipe" and mode != "off":
             x = xf.ww * float(s.wipe_pos)
@@ -209,8 +232,9 @@ class PlateOverlay:
         if (s.plate_grid or s.plate_axes) and lineup_env:
             self._draw_grid(p, xf, view)
         pj = self.ctx.project
-        if (((s.horizon or s.sky_markers) and lineup_env) or (self.horizon_hook is not None and self.horizon_hook())
-                or getattr(pj, "horizon_lines", False) or getattr(pj, "horizon_crosses", False)):
+        # the project's Show Vertical Horizon Lines / Show Horizon Crosses add to
+        # the horizon display; on their own they draw nothing (as in 3DE)
+        if ((s.horizon or s.sky_markers) and lineup_env) or (self.horizon_hook is not None and self.horizon_hook()):
             self._draw_horizon(p, xf, view)
         if s.ref_lines and lineup_env:
             self._draw_ref_lines(p, xf, view)
@@ -267,6 +291,22 @@ class PlateOverlay:
             return seg
         return np.stack([a[ok], b[ok]], 1)
 
+    HEAVY_EDGES = 20000
+
+    def wire_indexed(self, view, xf, m):
+        """(widget vertices (V, 2), usable (V,), edges (E, 2)) of a heavy scan, for
+        drawing by index on the GPU; None for a light model or a point cloud
+        (wire_segments draws those). A scan's edges are all short on screen, so
+        they are drawn straight, without bending with the lens."""
+        md = display_data(self.ctx, m)
+        edges = np.asarray(md.edges)
+        if len(edges) < self.HEAVY_EDGES:
+            return None
+        V = xform.apply(self.ctx.mesh_world(m), md.vertices)
+        wv, _front = self.world_to_widget(view, V, xf)
+        ok = np.isfinite(wv).all(1)
+        return np.where(ok[:, None], wv, 0.0), ok, edges
+
     def meshes(self) -> list:
         """Models drawn over the plate (the Lineup window's Show 3D Models filter)."""
         keep = self.mesh_filter
@@ -299,18 +339,24 @@ class PlateOverlay:
                 p.drawPolygon(QPolygonF([QPointF(*W[i]) for i in t]))
         p.restore()
 
-    def _draw_wire(self, p, xf, view, alpha=1.0) -> None:
+    def _draw_wire(self, p, xf, view, alpha=1.0, shaded_alpha=None) -> None:
         s = self.ctx.settings
         layers = []
         for m in self.meshes():
             if m.display == "hidden":
                 continue
-            seg = self.wire_segments(view, xf, m)
-            if not len(seg):
-                continue
             sel = m.id in self.ctx.mesh_selection
+            shaded_here = shaded_alpha is not None and _polygons_shown(m)
+            if not getattr(m, "show_lines", True) and not sel and (s.overlay_mode != "wireframe" or shaded_here):
+                continue
+            seg = self.wire_indexed(view, xf, m) if self._gl_usable() else None
+            if seg is None:
+                seg = self.wire_segments(view, xf, m)
+                if not len(seg):
+                    continue
+            a = shaded_alpha if shaded_here else alpha
             rgba = (1.0, 0.64, 0.24, 1.0) if sel else hex_rgba(m.color)[:3] + (
-                alpha * max(0.0, min(1.0, float(s.wire_opacity))),)
+                a * max(0.0, min(1.0, float(s.wire_opacity))),)
             wd = max(0.5, float(s.wire_width))
             layers.append((seg, rgba, wd * 1.5 if sel else wd))
         if not layers:
@@ -319,8 +365,12 @@ class PlateOverlay:
             return
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         for seg, rgba, wd in layers:
+            if isinstance(seg, tuple):                   # indexed: back to segments
+                wv, ok, edges = seg
+                e = edges[ok[edges[:, 0]] & ok[edges[:, 1]]]
+                seg = np.stack([wv[e[:, 0]], wv[e[:, 1]]], 1)
             p.setPen(QPen(QColor.fromRgbF(*rgba), wd))
-            p.drawLines(_qlines(seg))
+            p.drawLines(_qlines(seg, (xf.ww, xf.wh)))
 
     RS_GAIN = 1.0
 
@@ -365,6 +415,9 @@ class PlateOverlay:
         for v in views:
             self._draw_wire(p, xf, v, alpha=min(1.0, 2.0 / max(1, len(views))))
 
+    def _gl_usable(self) -> bool:
+        return not self.gl_failed and bool(getattr(self.vp, "_gl_ok", False))
+
     def _wire_gl(self, p, xf, layers) -> bool:
         """All wire segments in one GL draw per mesh (QPainter needs a Python
         object per line: seconds per frame for a lidar scan)."""
@@ -391,6 +444,12 @@ class PlateOverlay:
             # widget pixels -> clip space
             mvp = np.array([[2.0 / ww, 0, 0, -1.0], [0, -2.0 / wh, 0, 1.0], [0, 0, 1, 0], [0, 0, 0, 1]], np.float64)
             for seg, rgba, wd in layers:
+                if isinstance(seg, tuple):               # (widget vertices, usable, edges)
+                    wv, ok_v, edges = seg
+                    pts = np.zeros((len(wv), 3), np.float32)
+                    pts[:, :2] = wv
+                    r.lines_indexed(mvp, pts, edges, rgba, wd * dpr, valid=ok_v, depth=False)
+                    continue
                 pts = np.zeros((len(seg) * 2, 3), np.float32)
                 pts[:, :2] = seg.reshape(-1, 2)
                 r.lines(mvp, pts, rgba, wd * dpr, depth=False)
@@ -410,6 +469,20 @@ class PlateOverlay:
                 pass
             p.endNativePainting()
         return ok
+
+    def _draw_layers(self, p, xf, layers) -> None:
+        """Line sets (widget segments, QColor, width) in one GPU pass when the
+        view has GL (no Python object per line), else with QPainter."""
+        layers = [(np.asarray(seg, np.float64).reshape(-1, 2, 2), col, wd) for seg, col, wd in layers if len(seg)]
+        if not layers:
+            return
+        gl = [(seg[np.all(np.isfinite(seg), (1, 2))], (col.redF(), col.greenF(), col.blueF(), col.alphaF()), wd)
+              for seg, col, wd in layers]
+        if self._wire_gl(p, xf, gl):
+            return
+        for seg, col, wd in layers:
+            p.setPen(QPen(col, wd))
+            p.drawLines(_qlines(seg, (xf.ww, xf.wh)))
 
     def _draw_grid(self, p, xf, view) -> None:
         """The 3D views' ground grid and axes through the solved camera (as in 3DE's
@@ -432,6 +505,7 @@ class PlateOverlay:
         if not layers:
             return
         diag = float(np.hypot(xf.ww, xf.wh))
+        out = []
         p.save()
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         for seg3, col, width, ground in layers:
@@ -443,8 +517,8 @@ class PlateOverlay:
             w = self.world_to_widget(view, pts, xf)[0].reshape(-1, 2, 2)
             ok = np.all(np.isfinite(w), (1, 2))
             ok &= np.linalg.norm(w[:, 1] - w[:, 0], axis=1) < 0.25 * diag   # pieces crossing the camera plane
-            p.setPen(QPen(col, width))
-            p.drawLines(_qlines(w[ok]))
+            out.append((w[ok], col, width))
+        self._draw_layers(p, xf, out)
         p.restore()
 
     def _draw_horizon(self, p, xf, view) -> None:
@@ -461,30 +535,33 @@ class PlateOverlay:
         def to_widget(dirs):
             return self.world_to_widget(view, C + np.asarray(dirs).reshape(-1, 3) * R, xf)[0]
 
-        def ring(el_deg, col, width):
+        def rings(specs):
+            """All horizon rings (elevation, colour, width) projected in one call."""
             az = np.linspace(0.0, 360.0, 1441)
-            w = to_widget(directions(az, np.full_like(az, el_deg)))
-            seg = np.stack([w[:-1], w[1:]], 1)
-            ok = np.all(np.isfinite(seg), (1, 2)) & (np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) < 0.25 * diag)
-            p.setPen(QPen(col, width))
-            p.drawLines(_qlines(seg[ok]))
+            els = np.array([e for e, _c, _w in specs], np.float64)
+            w = to_widget(directions(np.tile(az, len(els)), np.repeat(els, len(az)))).reshape(len(els), len(az), 2)
+            for k, (_e, col, width) in enumerate(specs):
+                seg = np.stack([w[k, :-1], w[k, 1:]], 1)
+                ok = np.all(np.isfinite(seg), (1, 2)) & (np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) < 0.25 * diag)
+                if ok.any():
+                    layers.append((seg[ok], col, width))
 
+        layers = []           # (segments, colour, width): drawn together, on the GPU when it can
         p.save()
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         if s.horizon:
-            for k, el in enumerate(HORIZON_BANDS_DEG):
-                ring(-el, QColor(150, 150, 150, max(60, 170 - 25 * k)), 1.0)
-            ring(0.0, QColor(70, 215, 70), 2.0)
-        if getattr(self.ctx.project, "horizon_lines", False):
-            # Show Vertical Horizon Lines (project): meridians every 15 degrees
+            rings([(-el, QColor(150, 150, 150, max(60, 170 - 25 * k)), 1.0) for k, el in enumerate(HORIZON_BANDS_DEG)]
+                  + [(0.0, QColor(70, 215, 70), 2.0)])
+        if s.horizon and getattr(self.ctx.project, "horizon_lines", False):
+            # Show Vertical Horizon Lines (project): meridians every 15 degrees,
+            # all 24 projected in one call
             el = np.linspace(-89.0, 89.0, 357)
-            for az0 in range(0, 360, 15):
-                w = to_widget(directions(np.full_like(el, float(az0)), el))
-                seg = np.stack([w[:-1], w[1:]], 1)
-                ok = np.all(np.isfinite(seg), (1, 2)) & (np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) < 0.25 * diag)
-                p.setPen(QPen(QColor(120, 190, 120, 110), 1.0))
-                p.drawLines(_qlines(seg[ok]))
-        if s.sky_markers or getattr(self.ctx.project, "horizon_crosses", False):
+            az = np.repeat(np.arange(0.0, 360.0, 15.0), len(el))
+            w = to_widget(directions(az, np.tile(el, 24))).reshape(24, len(el), 2)
+            seg = np.stack([w[:, :-1], w[:, 1:]], 2).reshape(-1, 2, 2)
+            ok = np.all(np.isfinite(seg), (1, 2)) & (np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) < 0.25 * diag)
+            layers.append((seg[ok], QColor(120, 190, 120, 110), 1.0))
+        if s.sky_markers or (s.horizon and getattr(self.ctx.project, "horizon_crosses", False)):
             px_per_deg = float(view.fx) * float(xf.zoom) * np.pi / 180.0
             sky, ground = sky_markers(sky_step(px_per_deg))
             ws = to_widget(sky)
@@ -492,14 +569,13 @@ class PlateOverlay:
             r = 5.0
             cross = np.concatenate([np.stack([ws - [r, 0], ws + [r, 0]], 1),
                                     np.stack([ws - [0, r], ws + [0, r]], 1)])
-            p.setPen(QPen(QColor(205, 205, 205, 120), 1.0))
-            p.drawLines(_qlines(cross))
+            layers.append((cross, QColor(205, 205, 205, 120), 1.0))
             wg = to_widget(ground)
             wg = wg[np.all(np.isfinite(wg), 1)]
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(205, 205, 205, 130))
-            for x, y in wg.tolist():
-                p.drawEllipse(QPointF(x, y), 1.8, 1.8)
+            wg = wg[(wg[:, 0] >= -2) & (wg[:, 0] <= xf.ww + 2) & (wg[:, 1] >= -2) & (wg[:, 1] <= xf.wh + 2)]
+            # ground dots: a 3.6 px wide stroke 0.2 px long is a round dot
+            layers.append((np.stack([wg - [0.1, 0], wg + [0.1, 0]], 1), QColor(205, 205, 205, 130), 3.6))
+        self._draw_layers(p, xf, layers)
         p.restore()
 
     def _draw_ref_lines(self, p, xf, view) -> None:
@@ -513,6 +589,7 @@ class PlateOverlay:
         t = np.r_[-t[::-1], 0.0, t]
         a = max(0.0, min(1.0, float(s.ref_opacity)))
         diag = float(np.hypot(xf.ww, xf.wh))
+        layers = []
         p.save()
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         for axis, col in ((0, QColor(255, 50, 50)), (1, QColor(70, 235, 70)), (2, QColor(70, 130, 255))):
@@ -523,8 +600,8 @@ class PlateOverlay:
             ok = np.all(np.isfinite(w), (1, 2))
             ok &= np.linalg.norm(w[:, 1] - w[:, 0], axis=1) < 0.25 * diag   # pieces crossing the camera plane
             col.setAlphaF(a)
-            p.setPen(QPen(col, 2.5))        # wider than the grid: the X axis lies in the grid plane
-            p.drawLines(_qlines(w[ok]))
+            layers.append((w[ok], col, 2.5))     # wider than the grid: the X axis lies in the grid plane
+        self._draw_layers(p, xf, layers)
         p.restore()
 
     def _draw_frame(self, p, xf, view, cam) -> None:
@@ -624,11 +701,12 @@ class PlateOverlay:
             r.exposure = float(self.vp.controls.get("ic_exposure", 0.0))
             textured = 0
             ref_view = None
+            ref_img = None
             if mode == "projected" or diff:
                 ref = s.ref_frame or ctx.frame
                 ref_view = ctx.camera_view(frame=ref)
-                img = self.vp._image if ref == ctx.frame else self._frame_image(ref)
-                if img is not None and r.plate.upload(img):
+                ref_img = self.vp._image if ref == ctx.frame else self._frame_image(ref)
+                if ref_view is not None and ref_img is not None:
                     textured = 2 if diff else 1
                 if diff and not r.cur.upload(self.vp._image):
                     textured = 0
@@ -643,8 +721,13 @@ class PlateOverlay:
             x1, y1 = xf.image_to_widget(xf.img_w, xf.img_h)
             extra = {"viewport_px": (ww * dpr, wh * dpr),
                      "plate_rect": (x0 * dpr, y0 * dpr, x1 * dpr, y1 * dpr), "gain": 4.0}
+            uv_cache = self.__dict__.setdefault("_uv_cache", {})
             for m in self.meshes():
-                if m.display == "hidden":
+                if m.display == "hidden" or not getattr(m, "show_polygons", True):
+                    continue
+                # the model's own setting wins over the view's display mode: a model set to
+                # wireframe shows no polygons (3DE: its Show Polygons toggle is off)
+                if not _polygons_shown(m):    # also in the projected and difference checks
                     continue
                 md = display_data(ctx, m)           # a lidar scan: its lighter copy
                 if not len(md.tris):
@@ -656,6 +739,8 @@ class PlateOverlay:
                 tris = md.tris[keep]
                 if not len(tris):
                     continue
+                tri_mat = (md.tri_material[keep] if md.tri_material is not None
+                           and len(md.tri_material) == len(md.tris) else None)
                 w = np.where(np.isfinite(w), w, 0)
                 F = ww / 2.0
                 d = np.where(front, depth, 1.0)
@@ -665,13 +750,39 @@ class PlateOverlay:
                 mvp = np.array([[1, 0, 0, 0], [0, F / (wh / 2), 0, 0],
                                 [0, 0, -(far + near) / (far - near), -2 * far * near / (far - near)],
                                 [0, 0, -1, 0]], np.float64)
-                tuv = plate_proj.texture_coords(ref_view, V) if textured else None
-                base = hex_rgba(m.color)
-                if m.id in ctx.mesh_selection:
-                    base = (1.0, 0.64, 0.24, 1.0)
-                alpha = 1.0 if (mode in ("shaded", "projected") or diff) and m.display != "transparent" else 0.4
-                r.triangles(mvp, np.eye(4), P, tris, base[:3] + (alpha,), tuv, textured,
-                            write_depth=alpha >= 1.0, blend=alpha < 1.0, extra=extra)
+                cull = getattr(m, "culling", "off")
+                if cull != "off":
+                    GL.glEnable(GL.GL_CULL_FACE)
+                    GL.glCullFace(GL.GL_BACK if cull == "back" else GL.GL_FRONT)
+                try:
+                    base = hex_rgba(m.color)
+                    if mode == "projected" or diff:
+                        tex_here = textured if (ref_img is not None and r.plate.upload(ref_img)) else 0
+                        tuv = plate_proj.texture_coords(ref_view, V) if tex_here else None
+                        alpha = 1.0 if m.display != "transparent" else effective_alpha(
+                            m.display, float(getattr(m, "alpha", 1.0)))
+                        r.triangles(mvp, np.eye(4), P, tris, base[:3] + (alpha,), tuv, tex_here,
+                                    write_depth=alpha >= 0.999, blend=alpha < 0.999, extra=extra)
+                    else:
+                        vcols = (md.colors if getattr(m, "vertex_colors", False)
+                                 and md.colors is not None and len(md.colors) == len(md.vertices) else None)
+                        uv = md.uv if md.uv is not None and len(md.uv) == len(md.vertices) else None
+                        draw_mesh_batches(
+                            r, mvp, np.eye(4), P, tris,
+                            base_rgba=base, display=m.display,
+                            mat_alpha=float(getattr(m, "alpha", 1.0)),
+                            tex_mode=getattr(m, "texture_mapping", "none"),
+                            uv_map=getattr(m, "uv_map", ""), uv=uv, vcols=vcols,
+                            materials=md.materials, tri_material=tri_mat,
+                            uv_cache=uv_cache,
+                            proj_view_fn=lambda: ctx.camera_view(frame=ctx.frame),
+                            plate_img_fn=lambda: self.vp._image,
+                            overlay_mode=("transparent" if mode == "transparent" else None),
+                            proj_verts=V,
+                        )
+                finally:
+                    if cull != "off":
+                        GL.glDisable(GL.GL_CULL_FACE)
         except Exception:
             log.exception("Plate overlay GL drawing failed; using wireframe")
             self.gl_failed = True

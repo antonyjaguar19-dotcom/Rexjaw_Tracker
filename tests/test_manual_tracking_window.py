@@ -306,7 +306,10 @@ def test_deviation_browser_as_3de(win):
     assert [a.text() for a in d.pane_menu.actions()] == ["Edit", "Options", "Config", "Find"]
     menus = {a.text(): entries(a.menu()) for a in d.pane_menu.actions()}
     assert menus["Options"] == ["Synchronize With Other Panes", "View All"]
-    assert [m for m in menus["Config"] if " > " not in m] == ["Add Horizontal Pane", "Add Vertical Pane"]
+    assert [m for m in menus["Config"] if " > " not in m] == [
+        "Push Pane Up/Left", "Push Pane Down/Right", "Move to Separate Window",
+        "Add Horizontal Pane", "Add Vertical Pane",
+    ]
     assert menus["Find"] == ["Point Max Deviation"]
     assert menus["Edit"][-1] == "Edit Curve Keys..."
     title = entries(d.title_menu)

@@ -5,7 +5,7 @@ Constraints), ``Lenses`` beside it, every row one line ``"name":  details``;
 the current camera and its point group are written in yellow."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -22,8 +22,11 @@ from rexjaw.api import Session
 from rexjaw.core.scene import LINEUP_COLOR, Node, point_color
 
 ID_ROLE = Qt.UserRole + 1
-_HEADERS = {"camera": "Cameras", "lens": "Lenses", "group": "Point Groups", "mesh": "3D Models",
-            "constraint": "Constraints"}
+HEADER_ROLE = Qt.UserRole + 2    # header rows: (kind, point group id or "")
+_HEADERS = {"camera": "Cameras", "lens": "Lenses", "group": "Point Groups"}
+# 3DE lists these under each point group
+_GROUP_HEADERS = (("points", "Points"), ("models", "3D Models"), ("geo", "Geo Objects"),
+                  ("constraints", "Constraints"))
 _KIND_LABEL = {"camera": "camera", "object": "object", "mocap": "mocap"}
 
 
@@ -46,6 +49,7 @@ class ObjectBrowser(QWidget):
 
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
+        self.setProperty("hotkey_scope", "browser")
         self.session = session
         self.tree = QTreeWidget()
         self.tree.setObjectName("objectTree")
@@ -71,6 +75,7 @@ class ObjectBrowser(QWidget):
         self.tree.itemSelectionChanged.connect(self._emit_selection)
         self.tree.itemChanged.connect(self._renamed)
         self.tree.customContextMenuRequested.connect(self._context_menu)
+        self.tree.viewport().installEventFilter(self)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(1)
@@ -80,6 +85,7 @@ class ObjectBrowser(QWidget):
 
         self.search.setVisible(not theme.studio())     # 3DE has no filter here (the Point Browser has)
         self.context_actions: list = []  # set by the main window
+        self.context_menu_builder = None
         self._building = False
         session.subscribe(self.rebuild)
         self.rebuild()
@@ -96,30 +102,51 @@ class ObjectBrowser(QWidget):
         root = self._item(None, p, "")
         root.setText(0, "Scene" + _SECTION_MARK)
         root.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-        sections = {k: self._header(root if k != "lens" else None, v) for k, v in _HEADERS.items()}
+        sections = {k: self._header(root if k != "lens" else None, v, (k, ""))
+                    for k, v in _HEADERS.items()}
         current = self.current_ids()
         for lens in p.lenses:
             self._item(sections["lens"], lens, self._lens_state(p, lens))
         for cam in p.cameras:
             self._item(sections["camera"], cam, self._camera_state(p, cam))
+        # 3DE: each point group holds its Points, 3D Models, Geo Objects and Constraints
+        from rexjaw.core.geometry.geo import is_geo
+
+        subs = {}
         for g in p.groups:
             gi = self._item(sections["group"], g, self._group_state(g))
+            subs[g.id] = {k: self._header(gi, text, (k, g.id)) for k, text in _GROUP_HEADERS}
             for pt in g.points:
-                it = self._item(gi, pt, self._point_state(pt))
+                it = self._item(subs[g.id]["points"], pt, self._point_state(pt))
                 if getattr(pt, "survey_source", "") and pt.survey != "free":
                     it.setToolTip(1, pt.survey_source)
         for it in self._iter_items():
             if it.data(0, ID_ROLE) in current:
                 for c in (0, 1):
                     it.setForeground(c, QBrush(QColor("#ffcc00")))
+        home = self._home_group(p)
+        if home is None and (p.meshes or p.constraints):
+            # no point group yet (3DE always has one): the old scene-wide rows hold them
+            loose = {k: self._header(root, text, (k, "")) for k, text in
+                     (("models", "3D Models"), ("geo", "Geo Objects"), ("constraints", "Constraints"))}
+            home = ""
+            subs[""] = loose
         for m in p.meshes:
-            self._item(sections["mesh"], m, "hidden" if m.display == "hidden" else "")
+            gid = m.group_id if m.group_id in subs and m.group_id else home
+            if is_geo(m):
+                self._item(subs[gid]["geo"], m, self._geo_state(p, m))
+            else:
+                self._item(subs[gid]["models"], m, "hidden" if m.display == "hidden" else "")
+        owners = {pt.id: g for g in p.groups for pt in g.points}   # a constraint may name a deleted point
         for c in p.constraints:
-            self._item(sections["constraint"], c, "" if c.enabled else "off")
+            g = next((owners[i] for i in c.point_ids if i in owners), None)
+            gid = g.id if g is not None and g.id in subs else home
+            if gid in subs:
+                self._item(subs[gid]["constraints"], c, self._constraint_state(p, c))
         self.tree.expandToDepth(1)   # points are listed in the Point Browser
         it = self._iter_items()
         for item in it:
-            nid = item.data(0, ID_ROLE)
+            nid = item.data(0, ID_ROLE) or item.data(0, HEADER_ROLE)
             if nid in expanded:
                 item.setExpanded(True)
             if nid in keep:
@@ -141,20 +168,28 @@ class ObjectBrowser(QWidget):
         if cams:
             fb = cams[0].filmback
         model = MODELS.get(lens.model)
+        # 3DE: 35.02 mm, 36.00 mm x 20.25 mm, "3DE4 Radial - Standard, Degree 4"
         parts = [f"{lens.focal_mm:.2f} mm"]
         if fb:
-            parts.append(f"{fb[0]:.2f} x {fb[1]:.2f} mm")
-        parts.append(model.label if model is not None and lens.model != "none" else "no distortion")
+            parts.append(f"{fb[0]:.2f} mm x {fb[1]:.2f} mm")
+        names = {"classic": "3DE Classic LD Model", "radial_standard_deg4": "3DE4 Radial - Standard, Degree 4",
+                 "radial_fisheye_deg8": "3DE4 Radial - Fisheye, Degree 8",
+                 "anamorphic_standard_deg4": "3DE4 Anamorphic - Standard, Degree 4",
+                 "anamorphic_deg6": "3DE4 Anamorphic, Degree 6",
+                 "anamorphic_rescaled_deg4": "3DE4 Anamorphic - Rescaled, Degree 4"}
+        label = names.get(lens.model) or (model.label if model is not None and lens.model != "none"
+                                          else "No Distortion")
+        parts.append(f'"{label}"')
         return ", ".join(parts)
 
     @staticmethod
     def _camera_state(p, cam) -> str:
-        solved = all(len(cam.curves.get(k, ())) for k in ("tx", "ty", "tz", "rx", "ry", "rz"))
+        # 3DE: [Main], 72 Frames, 1.00, Lens -> "default lens"
         n = max(0, int(cam.last_frame) - int(cam.first_frame) + 1)
         lens = p.try_find(cam.lens_id) if cam.lens_id else None
-        parts = ["solved" if solved else "not solved", f"{n} frames"]
-        if lens is not None:
-            parts.append(f"lens {lens.name}")
+        parts = ["[Ref]" if cam.kind == "reference" else "[Main]", f"{n} Frames",
+                 f"{float(getattr(cam, 'weight', 1.0)):.2f}"]
+        parts.append(f'Lens -> "{lens.name}"' if lens is not None else "Lens -> <undefined>")
         return ", ".join(parts)
 
     @staticmethod
@@ -163,10 +198,10 @@ class ObjectBrowser(QWidget):
         survey = [q for q in pts if q.survey != "free"]
         proj = sum(1 for q in survey if getattr(q, "survey_source", "").startswith("projected"))
         calc = sum(1 for q in pts if q.solved)
-        parts = [f"{_KIND_LABEL[g.kind]}, {len(pts)} points"]
+        parts = [f"{_KIND_LABEL[g.kind]}, {len(pts)} points"]       # 3DE: Object, 151 points
         if survey:
             parts.append(f"{len(survey)} survey" + (f" ({proj} projected)" if proj else ""))
-        parts.append(f"{calc} calc")
+        del calc
         return ", ".join(parts)
 
     def set_point_info(self, key: str, on: bool) -> None:
@@ -291,9 +326,11 @@ class ObjectBrowser(QWidget):
             kids = [h.child(i) for i in range(h.childCount())]
             h.setHidden(self.show_only != "all" and not any(not c.isHidden() for c in kids))
 
-    def _header(self, parent: QTreeWidgetItem | None, text: str) -> QTreeWidgetItem:
+    def _header(self, parent: QTreeWidgetItem | None, text: str, key=None) -> QTreeWidgetItem:
         item = QTreeWidgetItem([text + _SECTION_MARK, ""])
         item.setFlags(Qt.ItemIsEnabled)
+        if key is not None:
+            item.setData(0, HEADER_ROLE, f"{key[0]}|{key[1]}")
         if parent is None:
             self.tree.addTopLevelItem(item)
         else:
@@ -325,25 +362,110 @@ class ObjectBrowser(QWidget):
             yield item
             stack.extend(item.child(i) for i in range(item.childCount()))
 
-    def _expanded_ids(self) -> set[str]:
-        return {i.data(0, ID_ROLE) for i in self._iter_items() if i.isExpanded() and i.data(0, ID_ROLE)}
+    def _expanded_ids(self) -> set:
+        out = set()
+        for i in self._iter_items():
+            if i.isExpanded():
+                key = i.data(0, ID_ROLE) or i.data(0, HEADER_ROLE)
+                if key:
+                    out.add(key)
+        return out
+
+    def header_of(self, item) -> tuple | None:
+        """(kind, point group id) of a header row (Cameras, Points, 3D Models ...), else None."""
+        h = item.data(0, HEADER_ROLE) if item is not None else None
+        return tuple(h.split("|", 1)) if h else None
+
+    @staticmethod
+    def _home_group(p):
+        """The point group that holds models and constraints not tied to one: 3DE has
+        no scene-wide ones. The first camera point group, else the first group."""
+        g = next((g for g in p.groups if g.kind == "camera"), None) or (p.groups[0] if p.groups else None)
+        return g.id if g is not None else None
+
+    @staticmethod
+    def _geo_state(p, m) -> str:
+        from rexjaw.core.geometry.geo import geo_points
+
+        try:
+            n = len(geo_points(p, m))
+        except Exception:
+            n = 0
+        return f"{n} points"           # 3DE: "<no name>": 0 points
+
+    @staticmethod
+    def _constraint_state(p, c) -> str:
+        """3DE's row: Distance "a" - "b": 10.0000 cm, Plane "name" - 3 Points; Disabled - first."""
+        def nm(i):
+            n = p.try_find(i)
+            return n.name if n is not None else ""
+        if c.kind == "distance":
+            a, b = (list(c.point_ids) + ["", ""])[:2]
+            text = f'Distance "{nm(a)}" - "{nm(b)}": {c.value:.4f}'
+        else:
+            text = f"{c.kind.capitalize()} - {len(c.point_ids)} Points"
+        return ("Disabled - " if not c.enabled else "") + text
 
     # -------------------------------------------------------------- selection
 
     def selected_ids(self) -> list[str]:
         return [i.data(0, ID_ROLE) for i in self.tree.selectedItems() if i.data(0, ID_ROLE)]
 
-    def select(self, node_ids: list[str]) -> None:
+    def select(self, node_ids: list[str], *, _programmatic: bool = True) -> None:
         wanted = set(node_ids)
+        self._programmatic_select = _programmatic
         self.tree.blockSignals(True)
         for item in self._iter_items():
             item.setSelected(item.data(0, ID_ROLE) in wanted)
         self.tree.blockSignals(False)
-        self._emit_selection()
+        try:
+            self._emit_selection()
+        finally:
+            self._programmatic_select = False
 
     def _emit_selection(self) -> None:
         if not self._building:
             self.selection_changed.emit(self.selected_ids())
+
+    def _selectable_node_ids(self) -> list[str]:
+        root_id = self.session.project.id
+        out = []
+        for it in self._iter_items():
+            nid = it.data(0, ID_ROLE)
+            if nid and nid != root_id and (it.flags() & Qt.ItemIsSelectable) and not it.isHidden():
+                # Exclude hidden parents as well (e.g. collapsed/filtered groups)
+                p = it.parent()
+                hidden = False
+                while p is not None:
+                    if p.isHidden():
+                        hidden = True
+                        break
+                    p = p.parent()
+                if not hidden:
+                    out.append(nid)
+        return out
+
+    def select_all(self) -> None:
+        self.select(self._selectable_node_ids(), _programmatic=False)
+
+    def deselect_all(self) -> None:
+        self.select([], _programmatic=False)
+
+    def invert_selection(self) -> None:
+        cur = set(self.selected_ids())
+        self.select([i for i in self._selectable_node_ids() if i not in cur], _programmatic=False)
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if obj is self.tree.viewport() and ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            if not (ev.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier)):
+                pos = ev.position().toPoint()
+                it = self.tree.itemAt(pos)
+                if it is None:
+                    self.tree.clearSelection()
+                elif it.data(0, ID_ROLE) is None and pos.x() >= self.tree.visualItemRect(it).left():
+                    # Non-selectable section header click (outside expand arrow): deselect
+                    self.tree.clearSelection()
+        return super().eventFilter(obj, ev)
 
     # ----------------------------------------------------------------- editing
 
@@ -361,6 +483,18 @@ class ObjectBrowser(QWidget):
         self.session.set_attr(nid, "name", new)
 
     def _context_menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return                     # 3DE: a right click on empty space opens nothing
+        node = self._node(item)
+        if node is not None and not item.isSelected():
+            self.select([node.id])
+        if self.context_menu_builder is not None:
+            header = self.header_of(item)
+            menu = self.context_menu_builder(header if node is None and header else node, self.tree)
+            if menu is not None:
+                menu.exec(self.tree.viewport().mapToGlobal(pos))
+                return
         menu = QMenu(self)
         for act in self.context_actions:
             if act is None:

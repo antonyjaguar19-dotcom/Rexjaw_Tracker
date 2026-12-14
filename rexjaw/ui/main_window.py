@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -97,6 +98,7 @@ WINDOWS = (
     ("image_controls", "Image Controls Window...", "Alt+7", "dock.image_controls"),
     ("python_console", "Python Console Window...", "Alt+8", "action:pipeline.script_editor"),
     ("online_help", "Online Help Window...", "Alt+9", "call:open_help"),
+    ("new_window", "New RexJaw Window...", "Alt+0", "call:open_new_window"),
     ("point_browser", "Point Browser", "", "dock.track_points"),
     ("calc_settings", "Calc Settings", "", "dock.solve"),
 )
@@ -117,14 +119,25 @@ class MainWindow(QMainWindow):
     environment_changed = Signal(str)
 
     def __init__(self, prefs: Prefs | None = None, hotkeys: Hotkeys | None = None,
-                 load_extensions: bool = True):
+                 load_extensions: bool = True, session: Session | None = None):
         super().__init__()
         self.prefs = prefs or Prefs.load()
-        self.session = Session(undo_limit=self.prefs.undo_limit)
-        self.session.project.units = self.prefs.units
-        self.session.undo_stack.set_clean()
-        self.autosave = AutosaveSession()
-        self.autosave.start()
+        self._is_extra = session is not None
+        self._load_extensions_enabled = load_extensions
+        self._parent_window: MainWindow | None = None
+        self._extra_windows: list[MainWindow] = []
+        self._owned_session_listeners: list = []
+        if session is not None:
+            self.session = session
+            self.autosave = None
+            _listener_start = len(self.session._listeners)
+        else:
+            self.session = Session(undo_limit=self.prefs.undo_limit)
+            self.session.project.units = self.prefs.units
+            self.session.undo_stack.set_clean()
+            self.autosave = AutosaveSession()
+            self.autosave.start()
+            _listener_start = 0
         self._autosaved_depth = -1
 
         # plates and colour
@@ -156,6 +169,7 @@ class MainWindow(QMainWindow):
         self.plates.color_of = self._buffer_colour
         self._fill_paused = False   # True after Clear cache
         self.camera_id = ""
+        self.group_id = ""
         self._frame_ready = _FrameReady()
         # Queued, so a load that is already done when its callback is attached
         # cannot re-enter _show_frame from inside _show_frame (QA B1c).
@@ -248,9 +262,14 @@ class MainWindow(QMainWindow):
         for env in ENVIRONMENTS:
             if not env.tab and env is next(e for e in ENVIRONMENTS if not e.tab):
                 self.env_menu.addSeparator()          # RexJaw's own, after 3DE's
-            self.env_menu.addAction(self.reg.add(env.aid, env.label,
-                                                 lambda n=env.name: self.apply_layout(n), env.tip,
-                                                 default=env.key))
+            act = self.reg.add(env.aid, env.label,
+                               lambda n=env.name: self.apply_layout(n), env.tip,
+                               default=env.key)
+            self.addAction(act)
+            proxy = QAction(env.label, self.env_menu)
+            proxy.setToolTip(env.tip)
+            proxy.triggered.connect(act.trigger)
+            self.env_menu.addAction(proxy)
         self.extensions: dict[str, object] = {}
         if load_extensions:
             self._load_extensions()
@@ -258,9 +277,21 @@ class MainWindow(QMainWindow):
         from rexjaw.ui import pane_menus
 
         pane_menus.install(self)      # Edit / View / ... menus in the panel headers
+        seen_toggles: set[int] = set()
+        self._default_toggles: list[tuple[QAction, bool]] = []
+        pb_menus = [self.playback_menu, *(a.menu() for a in self.playback_menu.actions() if a.menu())]
+        pb_actions = [a for m in pb_menus for a in m.actions()]
+        for act in list(self.reg.actions.values()) + pb_actions:
+            if act.isCheckable() and id(act) not in seen_toggles:
+                seen_toggles.add(id(act))
+                self._default_toggles.append((act, act.isChecked()))
         if self.view_area is not None:
+            from rexjaw.ui import pane_config
+
             self.view_area.menus_of = self._view_menus
             self.view_area.title_menu_of = self._view_title_menu
+            self.view_area.config_menu_for = lambda pane: pane_config.build_config_menu(
+                self, pane, separate=False, include_push=True, parent=pane)
             self.view_area.refresh_headers()
         from rexjaw.ui import button_shortcuts
 
@@ -291,7 +322,10 @@ class MainWindow(QMainWindow):
         self._show_environment("Tracking")
         start = self.prefs.startup_environment
         if start and start in self.layouts.names():
-            QTimer.singleShot(0, lambda: self.apply_layout(start))     # Make Startup
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(lambda n=start: self.apply_layout(n))     # Make Startup
+            t.start(0)
         if hasattr(self, "track"):
             self.track.state_changed.connect(self.control_bar.sync_direction)
         self.playback_bar.strip.bind(self)
@@ -317,6 +351,8 @@ class MainWindow(QMainWindow):
         self.fill_timer.start(200)
 
         self.session.subscribe(self._on_change)
+        if self._is_extra:
+            self._owned_session_listeners = self.session._listeners[_listener_start:]
         self._on_change()
         log.info("RexJaw Tracker %s ready", __version__)
 
@@ -465,16 +501,21 @@ class MainWindow(QMainWindow):
             return win.header_menus()         # 3DE's window of this environment (Manual Tracking, Lineup, ...)
         if kind == "2d":
             if getattr(self, "environment", "") == "Lineup":       # 3DE's Lineup view: an orange Calc menu
-                return [self.edit_menu, self.view_menu, self._lineup_calc_menu(), self.lens_menu, self.config_menu]
-            return [self.edit_menu, self.view_menu, self.track_menu, self.lens_menu, self.config_menu]
-        return [self.edit_menu, self.view_menu, self.scene_menu, self.config_menu]
+                return [self.edit_menu, self.view_menu, self._lineup_calc_menu(), self.lens_menu, self.view_config_menu]
+            return [self.edit_menu, self.view_menu, self.track_menu, self.lens_menu, self.view_config_menu]
+        return [self.edit_menu, self.view_menu, self.scene_menu, self.view_config_menu]
+
+    def dock_config_menu(self, dock: QDockWidget) -> QMenu:
+        """The Config menu shown in a dock panel's header."""
+        from rexjaw.ui import pane_config
+
+        return pane_config.build_config_menu(self, dock, separate=True, include_push=True, parent=dock)
 
     def _view_title_menu(self, kind: str) -> QMenu | None:
-        """The menu under a view's name (3DE: the window's own menu)."""
+        """The menu under a view's name (3DE: control-set switcher on every view pane)."""
         mt = getattr(self, "manual_tracking", None)
-        win = mt.active if mt is not None else None
-        if win is not None and kind in win.kinds:
-            return mt.title_menu              # the control sets, the same in every 3DE plate window
+        if mt is not None and kind in ("2d", "perspective", "camera"):
+            return mt.title_menu
         return None
 
     def _lineup_calc_menu(self) -> QMenu:
@@ -510,15 +551,24 @@ class MainWindow(QMainWindow):
         else:
             self.playback.seek(a if which == "jump_start" else b)
 
-    def _next_camera(self) -> None:
-        cams = self.session.project.cameras
+    def _next_camera(self, mode: str = "all") -> None:
+        all_cams = self.session.project.cameras
+        if mode == "enabled":
+            cams = [c for c in all_cams if c.enabled]
+            noun = "enabled cameras"
+        elif mode == "sequence":
+            cams = [c for c in all_cams if c.kind == "sequence"]
+            noun = "sequence cameras"
+        else:
+            cams = all_cams
+            noun = "cameras"
         if not cams:
-            self.statusBar().showMessage("Set Next Camera: no cameras in project.", 4000)
-            return
-        if len(cams) == 1:
-            self.statusBar().showMessage(f"Set Next Camera: only '{cams[0].name}' in project.", 4000)
+            self.statusBar().showMessage(f"Set Next Camera: no {noun} in project.", 4000)
             return
         ids = [c.id for c in cams]
+        if len(ids) == 1 and ids[0] == self.camera_id:
+            self.statusBar().showMessage(f"Set Next Camera: only '{cams[0].name}' matches.", 4000)
+            return
         i = ids.index(self.camera_id) if self.camera_id in ids else -1
         nxt = ids[(i + 1) % len(ids)]
         self.set_active_camera(nxt)
@@ -543,6 +593,9 @@ class MainWindow(QMainWindow):
         a("edit.undo", "&Undo", self.session_undo)
         a("edit.redo", "&Redo", self.session_redo)
         a("edit.delete", "&Delete Selected", self.delete_selected)
+        a("edit.select_all", "Select &All", lambda: self._selection_action("select_all"))
+        a("edit.deselect_all", "Deselect All", lambda: self._selection_action("deselect_all"))
+        a("edit.invert_selection", "Invert Selection", lambda: self._selection_action("invert_selection"))
         a("edit.preferences", "&Preferences...", self.open_preferences)
         a("create.lens", "Lens", lambda: self._create("lens"))
         a("create.camera", "Sequence Camera", lambda: self._create("camera"))
@@ -572,6 +625,8 @@ class MainWindow(QMainWindow):
         a("file.about", "About...", self._about)
         a("options.restore_shortcuts", "Restore Default Shortcuts...", self._restore_shortcuts,
           "Every shortcut back to RexJaw's defaults")
+        a("options.reload_toggles", "Reload Default Toggle States...", self._reload_default_toggles,
+          "Put every menu toggle back to its default state")
         a("options.save_window_layout", "Save Current Window Layout...", self._save_window_layout,
           "Keep the panels of this environment where they are now")
         a("frames.root_a", "Set Rootframe A", lambda: self._rootframe("a"),
@@ -582,17 +637,22 @@ class MainWindow(QMainWindow):
         a("frames.jump_root_b", "Jump to Rootframe B", lambda: self._rootframe("jump_b"))
         a("frames.root_clear", "Automatic Rootframes", lambda: self._rootframe("clear"),
           "Forget rootframes A and B: the calc picks its start frames itself")
-        a("play.export_buffer", "Export Buffer Compression File", self.export_buffer_file,
+        a("play.adjust_range", "Adjust Playback Range...", self.playback_bar.adjust_range,
+          "Set the playback start and end frames")
+        a("play.reset_range", "Reset Playback Range...", self.playback_bar.reset_range,
+          "Reset the playback range to the shot range", default="Shift+P")
+        self.playback_bar.bind_range_actions(self.reg["play.adjust_range"], self.reg["play.reset_range"])
+        a("play.export_buffer", "Export Buffer Compression File...", self.export_buffer_file,
           "Decode every frame of the camera's sequence once and write it, compressed, into its "
           "buffer compression file (3DE's Playback > Export Buffer Compression File)")
-        a("play.import_buffer", "Import Buffer Compression File", self.import_buffer_file,
+        a("play.import_buffer", "Import Buffer Compression File...", self.import_buffer_file,
           "Load the camera's buffer compression file into the image buffers in memory")
         a("play.delete_buffer_files", "Delete Buffer Compression Files...", self.delete_buffer_files,
           "Free the image buffers and delete the buffer compression files they were read from")
         a("window.hotkeys", "&Hotkeys...", self.open_hotkeys)
         a("window.layout_save", "Save Layout As...", self.save_layout_as)
         a("window.layout_delete", "Delete or Reset Layout", self.delete_layout)
-        a("env.configure", "Configure Environments...", self.configure_environments,
+        a("env.configure", "Configure...", self.configure_environments,
           "Add, delete, load and save environments; choose the one RexJaw starts in")
         a("env.basic", "Reset to Defaults", self.reset_environment,
           "Put every panel of this environment back in its standard place")
@@ -604,7 +664,18 @@ class MainWindow(QMainWindow):
         a("frames.jump_end", "Jump to Calc Range End", lambda: self._calc_range_frame("jump_end"))
         a("frames.calc_whole", "Calc Whole Shot", lambda: self._calc_range_frame("whole"),
           "The solve (calc) range is the whole shot again")
-        a("camera.next", "Set Next Camera", self._next_camera, "Show the next camera of the project", default="=")
+        a("camera.next", "Set Next Camera", lambda: self._next_camera("all"),
+          "Show the next camera of the project", default="=")
+        a("camera.next_enabled", "Set Next Enabled Camera", lambda: self._next_camera("enabled"),
+          "Show the next enabled camera of the project")
+        a("camera.next_sequence", "Set Next Sequence Camera", lambda: self._next_camera("sequence"),
+          "Show the next sequence camera of the project", default="Return")
+        a("maya.push_scene", "Push Scene to Maya Now", self.push_scene_to_maya,
+          "Write the Maya ASCII (.ma) export next to the project file")
+        a("python.camera_diff", "Display Camera Differences...", lambda: None, "Not in RexJaw yet")
+        self.reg["python.camera_diff"].setEnabled(False)
+        a("python.gui_editor", "Python GUI Editor...", lambda: None, "Not in RexJaw yet")
+        self.reg["python.gui_editor"].setEnabled(False)
         from rexjaw.ui.view3d.panes import LAYOUT_LABELS
 
         for lay_name, label in LAYOUT_LABELS.items():
@@ -618,6 +689,7 @@ class MainWindow(QMainWindow):
         self.image_controls.bind_switch(self.reg["view.image_controls"])
         a("python.command_help", "Python Command Help...", self._python_help,
           "RexJaw's Python API (rexjaw.api) reference")
+        a("attrs.close", "Close", self.dock_attrs.close, "Hide the Attribute Editor panel")
         for aid, text, key, target in WINDOWS:
             a(f"window.{aid}", text, lambda t=target: self._show_window(t), f"Open the {text}", default=key)
         # F over the image: Full Frame (3DE); F over the Curve Editor is View All (rexjaw.ui.actions)
@@ -631,6 +703,11 @@ class MainWindow(QMainWindow):
             self.reg["create.group_mocap"], None,
             self.reg["edit.delete"],
         ]
+        from rexjaw.ui import browser_menus
+
+        self.browser.context_menu_builder = lambda node, parent=None: browser_menus.object_context_menu(
+            self, node, parent
+        )
 
     def _build_menus(self) -> None:
         """The main menus, along the bottom as in 3DEqualizer:
@@ -666,6 +743,10 @@ class MainWindow(QMainWindow):
         for aid in ("edit.undo", "edit.redo"):
             self.edit_menu.addAction(self.reg[aid])
         self.edit_menu.addSeparator()
+        self.edit_menu.addAction(self.reg["edit.select_all"])
+        self.edit_menu.addAction(self.reg["edit.deselect_all"])
+        self.edit_menu.addAction(self.reg["edit.invert_selection"])
+        self.edit_menu.addSeparator()
         self.edit_menu.addAction(self.reg["edit.delete"])
         self.camera_menu = QMenu("Camera", self)
         add = self.camera_menu.addMenu("Add New")
@@ -688,8 +769,9 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Windows")
         self.window_menu = m
         for aid, *_rest in WINDOWS:
+            if aid in ("attribute_editor", "new_window", "point_browser"):
+                m.addSeparator()
             m.addAction(self.reg[f"window.{aid}"])
-        m.addSeparator()
         self.panels_menu = m.addMenu("Panels")
         for d in self.docks:
             self.panels_menu.addAction(d.toggleViewAction())
@@ -703,6 +785,7 @@ class MainWindow(QMainWindow):
         self.options_menu = m
         m.addAction(self.reg["edit.preferences"])
         m.addAction(self.reg["options.restore_shortcuts"])
+        m.addAction(self.reg["options.reload_toggles"])
         m.addAction(self.reg["options.save_window_layout"])
         m.addSeparator()
         m.addAction(self.reg["window.hotkeys"])
@@ -716,15 +799,19 @@ class MainWindow(QMainWindow):
         for aid in ("play.import_buffer", "play.export_buffer", "play.clear_buffer", "play.clear_render_cache"):
             m.addAction(self.reg[aid])
         m.addSeparator()
+        from rexjaw.ui.menu_look import orange
+
         self.playback_bar.fill_menu(m)
         for a in (self.playback_bar.a_range, self.playback_bar.a_reset_range):
-            a.setProperty("orange", True)
+            orange(a)
         m.addAction(self.reg["play.buffer"])
         m.addAction(self.reg["play.delete_buffer_files"])
         m.addSeparator()
         for aid in ("play.toggle", "play.backward", "play.next", "play.prev", "play.first", "play.last",
                     "play.next.2", "play.prev.2", "play.first.2", "play.last.2"):
             m.addAction(self.reg[aid])
+        m.addSeparator()
+        self.playback_bar.fill_proxy_menu(m)
 
         m = mb.addMenu("Special &Frames")
         self.frames_menu = m
@@ -738,18 +825,18 @@ class MainWindow(QMainWindow):
         self.tools_menu.addAction(self.reg["camera.next"])
         self.tools_menu.addSeparator()
 
-        m = mb.addMenu("Config")
-        self.config_menu = m
-        from rexjaw.ui.view3d.panes import PANE_LABELS, PANE_TYPES
+        from rexjaw.ui import pane_config
 
-        for title, horizontal in (("Add Horizontal Pane", True), ("Add Vertical Pane", False)):
-            sub = m.addMenu(title)
-            for kind in PANE_TYPES:
-                sub.addAction(PANE_LABELS.get(kind, kind), lambda k=kind, h=horizontal: self._add_pane(h, k))
-        # 3DE's Config menu has just these two; the view layouts keep their hotkeys
+        self.config_menu = pane_config.build_config_menu(self, None, separate=False, include_push=False, parent=mb)
+        mb.addMenu(self.config_menu)
+        self.view_config_menu = pane_config.build_config_menu(self, None, separate=False, include_push=True, parent=self)
 
         self.adjust_menu = mb.addMenu("A&djustment")
         self.adjust_menu.menuAction().setProperty("orange", True)
+
+        self.maya_bridge_menu = mb.addMenu("Maya Bridge")
+        self.maya_bridge_menu.menuAction().setProperty("orange", True)
+        self.maya_bridge_menu.addAction(self.reg["maya.push_scene"])
 
     def _shape_menus(self) -> None:
         """The Calc, Python and Adjustment menus in 3DE's order, once every
@@ -805,14 +892,22 @@ class MainWindow(QMainWindow):
             "*adjust.open", "*pivot.editor", "*pivot.solve_group", "*solve.add_constraint",
             "*solve.disable_outliers", "*calc.compare_3de", "*calc.restore_3de",
         ])
+        con_proxy = QAction("Open Python Console...", self.tools_menu)
+        con_proxy.setObjectName("python.open_console")
+        con_proxy.setStatusTip(self.reg["window.python_console"].statusTip())
+        con_proxy.triggered.connect(self.reg["window.python_console"].trigger)
+        self.tools_menu.addAction(con_proxy)
         rebuild(self.tools_menu, [
-            "pipeline.run_script", "python.rescan", "window.python_console", None,
-            "*python.command_help", "*pipeline.script_editor", "*track.next_point", "*track.prev_point",
-            "*camera.next",
+            "pipeline.run_script", "python.rescan", None, "python.open_console", None,
+            "*python.camera_diff", "*python.command_help", "*python.gui_editor",
+            "*pipeline.script_editor", "*pipeline.script_db",
+            "*track.next_point", "*track.prev_point",
+            "*camera.next", "*camera.next_enabled", "*camera.next_sequence",
         ])
         for aid in sorted(a for a in self.reg.actions if a.startswith("adjust.")):
             self.adjust_menu.addAction(self.reg[aid])     # 3DE's Adjustment menu: all scripts
             orange(self.reg[aid])
+        orange(self.reg["maya.push_scene"])
         mm = getattr(self, "main_menus", None)
         if mm is not None:
             mm.shape()            # 3DE's entries and scripts (extensions/windows_main_menus.py)
@@ -910,6 +1005,8 @@ class MainWindow(QMainWindow):
         for d in self.docks:
             d.setFloating(False)
             d.hide()
+        # 3DE's Lineup runs its top row (Timeline, Curve Editors) over the left column too
+        self.setCorner(Qt.TopLeftCorner, Qt.TopDockWidgetArea if env.top_full else Qt.LeftDockWidgetArea)
         L, R, T, B = (Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.TopDockWidgetArea,
                       Qt.BottomDockWidgetArea)
 
@@ -962,7 +1059,7 @@ class MainWindow(QMainWindow):
         w = max(self.width(), 1200)
         h = max(self.height(), 800)
         if left:
-            self.resizeDocks([left[0]], [int(w * (0.62 if name == "Motion Curves" else 0.2))], Qt.Horizontal)
+            self.resizeDocks([left[0]], [int(w * (0.74 if name == "Motion Curves" else 0.2))], Qt.Horizontal)
             if len(left) > 1:
                 self.resizeDocks(left, [int(h / len(left))] * len(left), Qt.Vertical)
         if right:
@@ -1011,6 +1108,9 @@ class MainWindow(QMainWindow):
             self.viewport.update()   # the Lineup environment draws the 3D grid over the plate
         self.environment_changed.emit(name)
         if name in BY_NAME:
+            # 3DE's Overview environment has no frame deck, only the main menus
+            if getattr(self, "playback_bar", None) is not None:
+                self.playback_bar.setVisible(BY_NAME[name].deck)
             self.control_bar.set_environment(BY_NAME[name])
             self.control_bar.setVisible(bool(BY_NAME[name].buttons or BY_NAME[name].more))   # 3DE: no button row
             if self.view_area is not None:
@@ -1092,9 +1192,9 @@ class MainWindow(QMainWindow):
             cur_f = int(self.playback.frame)
             rf = [l for l, v in (("A", getattr(cam, "rootframe_a", NO_FRAME)),
                                  ("B", getattr(cam, "rootframe_b", NO_FRAME))) if v == cur_f]
-            if rf:
-                text += f"  [ROOTFRAME {''.join(rf)}]"
             text += f"  [{'MAIN' if cam.kind != 'reference' else 'REF'}]"
+            if rf:                                   # 3DE: after [MAIN]
+                text += f"  (ROOTFRAME {''.join(rf)})"
         self.status_line.setText(text)
 
     def _apply_prefs(self) -> None:
@@ -1232,7 +1332,7 @@ class MainWindow(QMainWindow):
             return hit
 
     def _autosave_tick(self) -> None:
-        if not self.session.dirty or self.session.undo_stack.depth == self._autosaved_depth:
+        if self.autosave is None or not self.session.dirty or self.session.undo_stack.depth == self._autosaved_depth:
             return
         try:
             self.autosave.write(self.session.project, str(self.session.path or ""))
@@ -1256,6 +1356,8 @@ class MainWindow(QMainWindow):
         if kind == "lens":
             return cam.lens_id or None
         if kind == "group":
+            if self.group_id and any(g.id == self.group_id for g in proj.groups):
+                return self.group_id
             g = next((g for g in proj.groups if g.camera_id == cam.id), None)
             return g.id if g else None
         return None
@@ -1275,6 +1377,15 @@ class MainWindow(QMainWindow):
         self._sync_camera(refit=True)
         self.browser.rebuild()                 # the current camera is written in yellow
         self.active_camera_changed.emit(camera_id)
+
+    def set_active_group(self, group_id: str) -> None:
+        if group_id == self.group_id:
+            return
+        self.group_id = group_id
+        self.browser.rebuild()
+        ctl = getattr(self, "track", None)
+        if ctl is not None and getattr(ctl, "points_panel", None) is not None:
+            ctl.points_panel.refresh()
 
     def ensure_camera(self) -> str:
         """Active camera id, creating a lens and camera first if the project has none."""
@@ -1307,6 +1418,28 @@ class MainWindow(QMainWindow):
             if isinstance(node, Camera):
                 self.set_active_camera(node.id)
                 return
+
+    def _selection_action(self, kind: str) -> None:
+        from rexjaw.ui import actions
+
+        scope_map = {
+            "curves": f"ce.{ 'select_all' if kind == 'select_all' else 'deselect_all' if kind == 'deselect_all' else 'invert_selection' }",
+            "deviation": f"devb.{kind}",
+            "timeline": f"tl.{kind}",
+            "3d": f"view3d.{kind}",
+            "image": f"mt.{kind}",
+            "points": f"ptb.{kind}",
+            "browser": f"ob.{kind}",
+        }
+        scopes = actions.scopes_under_mouse() or actions.scopes_of(QApplication.focusWidget())
+        for s in scopes:
+            aid = scope_map.get(s)
+            if aid and aid in self.reg.actions:
+                self.reg.actions[aid].trigger()
+                return
+        fn = getattr(self.browser, kind, None)
+        if callable(fn):
+            fn()
 
     def _refresh_camera_combo(self) -> None:
         cams = self.session.project.cameras
@@ -1626,7 +1759,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ files
 
     def _confirm_discard(self) -> bool:
-        if not self.session.dirty:
+        if self._is_extra or not self.session.dirty:
             return True
         r = QMessageBox.question(
             self, "Unsaved changes", "Save changes to this project first?",
@@ -1812,6 +1945,29 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, "About RexJaw Tracker",
                           f"<b>RexJaw Tracker</b> {__version__}<br>Matchmove tracking and solving.")
 
+    def push_scene_to_maya(self) -> Path | None:
+        """Maya Bridge > Push Scene to Maya Now: write Maya .ma export next to the project."""
+        from rexjaw.core.export import ExportOptions, export_scene
+
+        if self.session.path is not None:
+            target = Path(self.session.path).with_suffix(".ma")
+        else:
+            p, _ = QFileDialog.getSaveFileName(self, "Push Scene to Maya Now", "scene.ma", "Maya ASCII (*.ma)")
+            if not p:
+                return None
+            target = Path(p)
+        opts = ExportOptions(units="cm", shot_name=target.stem)
+        try:
+            res = export_scene(self.session.project, "maya", target, opts)
+        except Exception as exc:
+            log.exception("Maya push export failed")
+            self.statusBar().showMessage(f"Push Scene to Maya Now failed: {exc}", 6000)
+            return None
+        written = Path(res.files[0]) if res.files else target
+        self.statusBar().showMessage(f"Maya scene written: {written}", 8000)
+        log.info("Pushed Maya scene to %s", written)
+        return written
+
     def open_help(self) -> None:
         """Windows > Online Help Window (Alt+9)."""
         from rexjaw.ui.help_window import HelpWindow
@@ -1820,6 +1976,19 @@ class MainWindow(QMainWindow):
             self._help = HelpWindow(self)
         self._help.show()
         self._help.raise_()
+
+    def open_new_window(self) -> "MainWindow":
+        """Windows > New RexJaw Window... (Alt+0): another view onto the same project."""
+        w = MainWindow(
+            prefs=self.prefs,
+            hotkeys=self.reg.hotkeys,
+            load_extensions=self._load_extensions_enabled,
+            session=self.session,
+        )
+        w._parent_window = self
+        self._extra_windows.append(w)
+        w.show()
+        return w
 
     def _python_help(self) -> None:
         from PySide6.QtCore import QUrl
@@ -1843,6 +2012,19 @@ class MainWindow(QMainWindow):
         self.reg.hotkeys.save()
         self.reg.apply_all()
         self.statusBar().showMessage("Default shortcuts restored", 4000)
+
+    def _reload_default_toggles(self) -> None:
+        if QMessageBox.question(self, "Reload Default Toggle States",
+                                "Put every menu toggle back to its default state?") != QMessageBox.Yes:
+            return
+        for want in (True, False):
+            for act, default in self._default_toggles:
+                if default is want and act.isChecked() != default:
+                    if act.isEnabled():
+                        act.trigger()
+                    else:
+                        act.setChecked(default)
+        self.statusBar().showMessage("Default toggle states reloaded", 4000)
 
     def _save_window_layout(self) -> None:
         name = self.environment if getattr(self, "environment", "") else "Tracking"
@@ -1949,12 +2131,22 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             event.ignore()
             return
+        for w in list(self._extra_windows):
+            w.close()
         self.playback.stop()
         self.cache_timer.stop()
         self.fill_timer.stop()
-        if getattr(self.prefs, "auto_save_layout", True):    # Preferences: Autom. Save Window Layout
-            self.layouts.save_current(_LAST)
-        self.autosave.end()
+        self.autosave_timer.stop()
+        if not self._is_extra:
+            if getattr(self.prefs, "auto_save_layout", True):    # Preferences: Autom. Save Window Layout
+                self.layouts.save_current(_LAST)
+            if self.autosave is not None:
+                self.autosave.end()
+        else:
+            for fn in self._owned_session_listeners:
+                self.session.unsubscribe(fn)
+            if self._parent_window is not None and self in self._parent_window._extra_windows:
+                self._parent_window._extra_windows.remove(self)
         self.plates.shutdown()
         if getattr(self, "_calc_node", None) is not None:
             self._calc_node.stop()

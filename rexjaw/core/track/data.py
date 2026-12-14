@@ -44,7 +44,7 @@ TRACK_CHANNELS = ("auto", "luma", "red", "green", "blue")
 POLARITIES = ("auto", "bright", "dark")
 DIRECTIONS = ("forward", "backward", "both")
 BLURS = ("none", "low", "medium", "high")
-BLUR_SIGMA = {"none": 0.0, "low": 0.7, "medium": 1.5, "high": 3.0}
+BLUR_SIGMA = {"none": 0.0, "low": 0.8, "medium": 1.4, "high": 3.0}   # 3x3, 5x5 box-like
 KEY_EVERY = 10               # Create Keyframes While Tracking: a keyframe every this many frames
 
 
@@ -78,15 +78,15 @@ class TrackSettings:
     fade_in: int = 0               # weight fade length at the start of a track
     fade_out: int = 0              # ... and at its end
     direction: str = "forward"     # what Track (T) does for this point
-    rgb: tuple = (0.2126, 0.7152, 0.0722)   # channel weights of the luminance image
-    blur: str = "none"             # none | low | medium | high: blur before matching
+    rgb: tuple = (1.0, 1.0, 1.0)  # channel weights of the tracking image (3DE: 1.000 1.000 1.000)
+    blur: str = "medium"           # none | low (3x3) | medium (5x5) | high: blur before matching
     deep: int = 0                  # extra refinement passes per frame
-    luma: bool = False             # compensate luminance changes (high-pass the image)
+    luma: bool = True              # compensate luminance changes (high-pass the image)
     ref_rotate: bool = True        # the reference pattern may rotate ...
     ref_scale: bool = True         # ... and scale (both off: translation only)
     keys_while: bool = False       # a keyframe every KEY_EVERY tracked frames
     stop_low: bool = True          # stop when quality drops below min_quality
-    spline_boxes: bool = False     # draw the tracking boxes with round corners
+    spline_boxes: bool = True      # draw the tracking boxes with round corners
 
     def effective_deform(self) -> str:
         if self.deform == "affine":

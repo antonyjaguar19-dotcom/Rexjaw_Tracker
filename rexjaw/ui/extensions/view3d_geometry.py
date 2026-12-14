@@ -204,7 +204,7 @@ class Geometry:
                     attrs["translate"] = tuple(float(x) for x in v.center + fwd * d)
                     s = float(f"{d * 0.15 / 100.0:.2g}")       # primitives are 100 units: about 1/7 of the depth
                     attrs["scale"] = (s, s, s)
-        m = self.ctx.session.add_mesh(f"primitive:{kind}", display="wireframe", **attrs)
+        m = self.ctx.session.add_mesh(f"primitive:{kind}", **attrs)      # 3DE's look: lines over a faint fill
         self.ctx.select_meshes([m.id])
         if self.ctx.tool3d is None:
             self.ctx.set_mesh_tool("move")      # ready to be placed
@@ -250,8 +250,32 @@ class Geometry:
         from rexjaw.core.commands import AddNode
         from rexjaw.core.scene import Mesh
 
-        m = Mesh(source=str(path), name=self.ctx.project.unique_name("mesh", Path(path).stem),
-                 display="wireframe", params=params)
+        from rexjaw.api import TDE_MODEL_LOOK
+
+        attrs: dict = {**TDE_MODEL_LOOK, "params": params}      # 3DE: lines over a faint fill
+        if md.materials:
+            import numpy as np
+
+            mat = next((mt for mt in md.materials if mt.map_kd), md.materials[0])
+            r, g, b = (int(round(float(np.clip(c, 0.0, 1.0)) * 255)) for c in mat.kd)
+            if mat.map_kd and (r, g, b) == (0, 0, 0):
+                r, g, b = 255, 255, 255
+            attrs["color"] = f"#{r:02x}{g:02x}{b:02x}"
+            # the material colours show in 3DE's faint fill; a material that is itself
+            # see-through keeps its own alpha. Set the model to Shaded for solid faces.
+            if len(md.materials) > 1:
+                all_trans = all(mt.alpha < 0.999 for mt in md.materials)
+                attrs["alpha"] = float(np.clip(mat.alpha, 0.0, 1.0)) if all_trans else TDE_MODEL_LOOK["alpha"]
+            else:
+                a = float(np.clip(mat.alpha, 0.0, 1.0))
+                attrs["alpha"] = a if a < 0.999 else TDE_MODEL_LOOK["alpha"]
+            if mat.map_kd:
+                attrs["uv_map"] = mat.map_kd
+                if md.uv is not None and len(md.uv) == len(md.vertices):
+                    attrs["texture_mapping"] = "uv"
+        if md.colors is not None and len(md.colors) == len(md.vertices):
+            attrs["vertex_colors"] = True
+        m = Mesh(source=str(path), name=self.ctx.project.unique_name("mesh", Path(path).stem), **attrs)
         self.ctx.session.batch(f"Import {Path(path).name}", [AddNode(m)])
         log.info("Imported %s: %d vertices, %d triangles", Path(path).name, len(md.vertices), len(md.tris))
         self.ctx.select_meshes([m.id])
@@ -325,7 +349,7 @@ def install(window):
     ctx = get_context(window)
     panel = GeometryPanel(window)
     geo = Geometry(window, panel)
-    window.add_dock(panel, "Geometry", "dock.view3d_geometry", Qt.RightDockWidgetArea, layouts=("Lineup",))
+    window.add_dock(panel, "Geometry", "dock.view3d_geometry", Qt.RightDockWidgetArea, layouts=())   # 3DE's Lineup shows no extra panel: Windows > Panels
     reg = window.reg
     m = window.scene_menu.addMenu("Geometry")
     for kind in PRIMITIVES:

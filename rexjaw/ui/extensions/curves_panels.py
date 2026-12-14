@@ -37,6 +37,14 @@ class CurvesController(QObject):
         self.graph.view.frame_requested.connect(window.playback.seek)
         self.graph.status.connect(lambda m: window.statusBar().showMessage(m, 4000))
         self.graph.set_frame(window.playback.frame)
+        # 3DE's Motion Curves and Lineup environments show two Curve Editors
+        self.graph2 = GraphEditor(window.session, lambda: window.playback.frame)
+        self.dock_graph2 = window.add_dock(self.graph2, "Curve Editor", "dock.graph_editor2", Qt.BottomDockWidgetArea,
+                                           layouts=())
+        window.browser.selection_changed.connect(self.graph2.tree.set_browser_selection)
+        self.graph2.view.frame_requested.connect(window.playback.seek)
+        self.graph2.status.connect(lambda m: window.statusBar().showMessage(m, 4000))
+        self.graph2.set_frame(window.playback.frame)
         self._deviation_browser()
         self.timeline = None
         try:
@@ -51,6 +59,7 @@ class CurvesController(QObject):
 
     def _frame(self, f: int) -> None:
         self.graph.set_frame(f)
+        self.graph2.set_frame(f)
         self.deviation.set_frame(f)
 
     # ------------------------------------------------------- Deviation Browser
@@ -91,8 +100,8 @@ class CurvesController(QObject):
             groups.append(grp)
         self.deviation_groups = groups
 
-        def toggle(aid, text, tip, slot, on):
-            a = reg.add(aid, text, lambda: slot(reg[aid].isChecked()), tip)
+        def toggle(aid, text, tip, slot, on, default: str = ""):
+            a = reg.add(aid, text, lambda: slot(reg[aid].isChecked()), tip, default=default)
             a.setCheckable(True)
             a.setChecked(on)
 
@@ -103,7 +112,7 @@ class CurvesController(QObject):
                "The average deviation of the current frame, left of the yellow frame cursor",
                b.set_show_value, b.view.show_value)
         reg.add("devb.delete_cvs", "Delete CVs", b.delete_cvs,
-                "Delete the selected CVs of the weight curves (dynamic weighting)")
+                "Delete the selected CVs of the weight curves (dynamic weighting)", default="Backspace")
         for mode, text in (("smooth", "Smooth"), ("broken", "Broken"), ("linear", "Linear")):
             reg.add(f"devb.cv_{mode}", text, lambda m=mode: b.set_cvs(m), f"Set the selected CVs to {text.lower()}")
         reg.add("devb.flatten_tangents", "Flatten Tangents", b.flatten_tangents,
@@ -114,7 +123,7 @@ class CurvesController(QObject):
                 "Scale and move the display so the whole graph is visible", default="F")
         toggle("devb.sync_panes", "Synchronize With Other Panes",
                "The frame range of the Deviation Browser, Curve Editor and Timeline Editor follow each other",
-               b.set_sync_panes, b.sync_panes)
+               b.set_sync_panes, b.sync_panes, default="S")
         toggle("devb.auto_view_all", "View All",
                "Keep the whole graph visible: the display follows every change", b.set_auto_view_all,
                b.auto_view_all)
@@ -126,6 +135,33 @@ class CurvesController(QObject):
         reg.add("devb.edit_keys", "Edit Curve Keys...", b.edit_keys, "The selected weight CVs as numbers")
         reg.add("devb.find_max", "Point Max Deviation", b.find_max,
                 "Select the point with the largest deviation and go to its frame")
+        reg.add("devb.select_all", "Select All", self._devb_select_all,
+                "Select all editable weight CVs or visible points in the Deviation Browser", default="Ctrl+A")
+        reg.add("devb.deselect_all", "Deselect All", self._devb_deselect_all,
+                "Clear CV and point selection from the Deviation Browser", default="Ctrl+Shift+A")
+        reg.add("devb.invert_selection", "Invert Selection", self._devb_invert_selection,
+                "Invert weight CV or point selection in the Deviation Browser", default="Ctrl+I")
+
+    def _devb_select_all(self) -> None:
+        b = self.deviation
+        if any(b.view.editable(r) for r in b.view._visible_refs()):
+            b.view.select_all()
+        ids = list(dict.fromkeys(r.node_id for r in b.view.deviation_refs if r.node_id))
+        if ids:
+            self.window.browser.select(ids)
+
+    def _devb_deselect_all(self) -> None:
+        self.deviation.view.clear_selection()
+        self.window.browser.select([])
+
+    def _devb_invert_selection(self) -> None:
+        b = self.deviation
+        if any(b.view.editable(r) for r in b.view._visible_refs()):
+            b.view.invert_selection()
+            return
+        shown = list(dict.fromkeys(r.node_id for r in b.view.deviation_refs if r.node_id))
+        cur = set(self.window.browser.selected_ids())
+        self.window.browser.select([i for i in shown if i not in cur])
 
     def _recalc_deviation(self) -> None:
         from PySide6.QtWidgets import QMessageBox

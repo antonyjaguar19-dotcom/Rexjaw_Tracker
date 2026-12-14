@@ -91,7 +91,7 @@ class Prefs:
     default_clip: list[float] | None = None   # new projects: [near, far] clipping planes, None = as is
     filmback_units: str = "mm"        # Attribute Editor display units
     focal_units: str = "mm"
-    focus_units: str = "m"
+    focus_units: str = "cm"
     compensate_luminance: bool = False  # new points track with luminance changes compensated
     # 3DE's System
     anaglyph_correction: float = 0.0  # Overview anaglyph: 0 colour, 1 grey (less ghosting)
@@ -194,6 +194,8 @@ HOTKEY_SCOPES: dict[str, str] = {
     "curves": "Curve Editor",
     "deviation": "Deviation Browser",
     "timeline": "Timeline Editor",
+    "browser": "Object Browser",
+    "points": "Point Browser",
 }
 # action id -> scope, for actions that do not follow the id prefix rule below
 ACTION_SCOPES: dict[str, str] = {
@@ -202,8 +204,9 @@ ACTION_SCOPES: dict[str, str] = {
     "curves.show_graph": "",
     "devb.show": "",
 }
-_SCOPE_PREFIXES = (("view3d.", "3d"), ("curves.", "curves"), ("devb.", "deviation"), ("timeline.", "timeline"), ("view.", "image"),
-                   ("mt.", "image"))
+_SCOPE_PREFIXES = (("view3d.", "3d"), ("or.", "3d"), ("curves.", "curves"), ("ce.", "curves"), ("devb.", "deviation"),
+                   ("timeline.", "timeline"), ("tl.", "timeline"), ("view.", "image"), ("mt.", "image"),
+                   ("ob.", "browser"), ("ptb.", "points"))
 
 
 def hotkey_scope(action_id: str) -> str:

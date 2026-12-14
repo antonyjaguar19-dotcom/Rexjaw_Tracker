@@ -116,9 +116,21 @@ def _extra_weights(cam, pt, cid, frames, xy, W, H) -> np.ndarray:
     if not n:
         return w
     xy = np.asarray(xy, float).reshape(-1, 2)
-    if getattr(pt, "valid_mode", "inside_fov") != "always":
-        w[(xy[:, 0] < 0) | (xy[:, 0] > W) | (xy[:, 1] < 0) | (xy[:, 1] > H)] = 0.0
+    mode = getattr(pt, "valid_mode", "inside_frame")
+    if mode == "always":
+        return w
+    x0, x1, y0, y1 = 0.0, float(W), 0.0, float(H)
+    if mode == "inside_fov":          # 3DE: inside the camera's dotted FOV rectangle
+        from rexjaw.core.track.data import track_extra
+
+        r = track_extra(_PROJECT[0]).get("fov", {}).get(getattr(cam, "id", "")) if _PROJECT else None
+        if r:
+            x0, x1, y0, y1 = r[0] * W, r[1] * W, r[2] * H, r[3] * H
+    w[(xy[:, 0] < x0) | (xy[:, 0] > x1) | (xy[:, 1] < y0) | (xy[:, 1] > y1)] = 0.0
     return w
+
+
+_PROJECT: list = []   # the project being built (FOV rectangles live in Project.extra)
 
 
 def _selected(ids, node_id):
@@ -126,6 +138,7 @@ def _selected(ids, node_id):
 
 
 def build_problem(project, opts) -> Build:
+    _PROJECT[:] = [project]
     p = Problem()
     p.robust = opts.robust_loss
     p.robust_px = float(getattr(opts, "robust_scale_px", 2.0))
@@ -160,8 +173,8 @@ def build_problem(project, opts) -> Build:
             frames = frames[:1]
         if cam.kind != "reference":
             frames = frames[(frames >= cam.first_frame) & (frames <= cam.last_frame)]
-            if getattr(cam, "calc_range_on", False):      # Frame Range Calculation
-                lo, hi = sorted(int(round(v)) for v in cam.calc_range)
+            if getattr(cam, "calc_range_on", False) and tuple(cam.calc_range) != (0.0, 0.0):
+                lo, hi = sorted(int(round(v)) for v in cam.calc_range)      # Frame Range Calculation
                 frames = frames[(frames >= lo) & (frames <= hi)]
         st = shot_time(cam, frames)
         if fr is not None and cam.kind != "reference":

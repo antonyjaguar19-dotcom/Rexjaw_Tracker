@@ -273,7 +273,7 @@ def test_timeline_menus(win):
     d, m = pane_menus(win, "dock.timeline")
     assert list(m) == ["Edit", "Options", "Config"]
     assert entries(d.title_menu) == ["Reset View", "Hide Selected Points", "Show Selected Points",
-                                     "Show All Points"]
+                                     "Show All Points", "Show Red Frame Markings"]
     assert m["Edit"][:10] == ["Undo Curve Editing", "Redo Curve Editing", "Delete Selected Curves Entirely",
                               "Merge Curves", "Split Curves", "Spline Curve Segments", "Delete Curve Segments",
                               "Set Curve Segments To Tracked", "Remove Keyframes", "Toggle Endframes"]
@@ -370,6 +370,10 @@ def ae_rows(ed):
             for r in range(fl.rowCount()):
                 it = fl.itemAt(r, QFormLayout.LabelRole)
                 lab = it.widget() if it else None
+                fit = fl.itemAt(r, QFormLayout.FieldRole)
+                fw = fit.widget() if fit else None
+                if isinstance(lab, QLabel) and not lab.text() and isinstance(fw, QPushButton) and fw.isCheckable():
+                    lab = fw                         # 3DE's toggle button row ("Camera Enabled")
                 if isinstance(lab, (QLabel, QPushButton)):
                     out[sec].append((lab.text(), lab.isEnabled(), lab.toolTip()))
     return out
@@ -381,8 +385,10 @@ def test_attribute_editor_tab_as_3de(win, kind):
     ed.show_kind(kind)
     rows = ae_rows(ed)
     assert list(rows)[:len(AE_SECTIONS[kind])] == AE_SECTIONS[kind]
-    greyed = [r for sec in AE_SECTIONS[kind] for r in rows[sec] if not r[1]]
-    assert not greyed                                                    # every 3DE row works
+    # every 3DE row works; pick buttons stay greyed until their switch is on, as in 3DE
+    picks = ("Near Point...", "Far Point...", "Point #1...", "Point #2...", "Point #3...")
+    greyed = [r for sec in AE_SECTIONS[kind] for r in rows[sec] if not r[1] and r[0] not in picks]
+    assert not greyed
 
 
 def test_attribute_editor_rows_edit_rexjaw_values(win):
@@ -392,10 +398,11 @@ def test_attribute_editor_rows_edit_rexjaw_values(win):
     cam = [lab for lab, on, _t in rows["Camera"] if on]
     assert cam[:3] == ["Camera Enabled", "Identifier", "Camera Type"]
     foot = {lab: on for lab, on, _t in rows["Live Action Footage"]}
-    assert foot["Browse..."] and foot["Start"] and foot["End"] and foot["Pattern"]
+    assert foot["Browse..."] and foot["Start"] and foot["Pattern"]      # Start / End / Step: one row
+    assert "End" not in foot and "last_frame" in ed.fields and "frame_step" in ed.fields
     assert ("Timeshift", True) in [(lab, on) for lab, on, _t in rows["Synchronization"]]
     fps = ed.fields["fps"].signals[0]
-    assert fps.suffix() == " fps"                                        # 3DE writes the unit in the value
+    assert fps.suffix() == "" and fps.decimals() == 2                    # 3DE: "24.00", no unit
     fps.setValue(30.0)
     fps.editingFinished.emit()
     assert win.session.project.find(win.cam.id).fps == pytest.approx(30.0)
@@ -455,7 +462,7 @@ def test_main_menus_as_3de(win):
     logo = [e for e in entries(win.file_menu) if not e.startswith("Open Recent >")]   # filled when shown
     assert logo[:5] == ["New Project", "Open Project...", "Open Recent", "Save Project...", "Save Project As..."]
     for x in ("Export Project > Maya...", "Export Project > Nuke...", "Export Project > USD...",
-              "File > Import > Import Lens...", "File > Export > Export Lens...", "File > 3DE Ascii > Import...",
+              "File > Import > Import Lens...", "File > Export > Export Lens...", "3DE Ascii > Import...",
               "About...", "Exit"):
         assert x in logo, x
     assert logo.index("Exit") < logo.index("Import Footage...")          # RexJaw's own at the bottom

@@ -130,40 +130,64 @@ def read_tracks_ae(path: str | Path) -> list[tuple[int, float, float]]:
     return rows
 
 
+_TDE_PALETTE = (
+    "#ff3333", "#33ff33", "#3399ff", "#ffcc33", "#000000", "#ffffff",
+    "#888888", "#cc33ff", "#33ffff", "#ff33cc", "#ff7f00",
+)
+
+
+def _point_color_index(point) -> int:
+    col = str(getattr(point, "color", "") or "").lower()
+    if col in _TDE_PALETTE:
+        return _TDE_PALETTE.index(col)
+    return 0
+
+
 def write_tracks3de(snap: Snapshot, path: Path) -> ExportResult:
     _cam, pts = _rows(snap)
     lines = [str(len(pts))]
     for p, rows in pts:
-        lines += [p.name or p.id, "0", str(len(rows))]
+        lines += [p.name or p.id, str(_point_color_index(p)), str(len(rows))]
         lines += [f"{fr} {num(x)} {num(y)}" for fr, x, y, _k in rows]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return ExportResult([str(path)], [f"{len(pts)} point(s)"])
 
 
-def read_tracks3de(path: str | Path) -> dict[str, list[tuple[int, float, float]]]:
-    tok = Path(path).read_text(encoding="utf-8").splitlines()
-    n, i, out = int(tok[0]), 1, {}
+def read_tracks3de_full(path: str | Path) -> list[tuple[str, int, list[tuple[int, float, float]]]]:
+    """Read 3DE 2D track ASCII blocks keeping exact point names, colour indices and (-1 -1) gaps."""
+    tok = [ln.strip() for ln in Path(path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not tok:
+        return []
+    n, i, out = int(tok[0]), 1, []
     for _ in range(n):
-        name, _col, count = tok[i], tok[i + 1], int(tok[i + 2])
+        name, col, count = tok[i].strip(), int(tok[i + 1]), int(tok[i + 2])
         i += 3
         rows = []
         for line in tok[i:i + count]:
             f, x, y = line.split()
             rows.append((int(f), float(x), float(y)))
-        out[name] = rows
+        out.append((name, col, rows))
         i += count
     return out
+
+
+def read_tracks3de(path: str | Path) -> dict[str, list[tuple[int, float, float]]]:
+    return {name: rows for name, _col, rows in read_tracks3de_full(path)}
 
 
 register_format(ExportFormat(
     "tracks", "2D Tracks, one text file per point", ".txt", "", write_tracks,
     "Plain text frame/x/y per point, bottom-left pixel origin."))
-def tracks3de_commands(project, cam, path, group_id: str = "", frame_shift: int = 0):
+
+
+def tracks3de_commands(project, cam, path, group_id: str = "", frame_shift: int = 0,
+                       create_new: bool = False):
     """Commands reading a "tracks3de" file into the camera: points matched by
-    name in the point group (default: the camera group) get the track, others
-    are created. Frames are shot frames minus frame_shift; y is flipped back to
-    the top-left origin. (commands, number of points)."""
-    from rexjaw.core.commands import AddNode, SetTrack
+    name in the point group (default: the camera group) get the track unless
+    `create_new=True`; frames are shot frames minus `frame_shift` scaled by
+    `cam.frame_offset` / `sync_rate`; y is flipped back to top-left origin;
+    (-1, -1) entries become invalid gap frames and segment endpoints are keyed."""
+    from rexjaw.core.commands import AddNode, SetAttr, SetTrack
     from rexjaw.core.scene import Point, Track2D
 
     g = project.try_find(group_id) if group_id else next((x for x in project.groups if x.kind == "camera"), None)
@@ -172,18 +196,34 @@ def tracks3de_commands(project, cam, path, group_id: str = "", frame_shift: int 
     by_name = {q.name: q for q in g.points}
     cmds = []
     rate = float(cam.sync_rate or 1.0)
-    for name, rows in read_tracks3de(path).items():
+    for raw_name, col_idx, rows in read_tracks3de_full(path):
+        name = raw_name.strip() or "Point"
         if not rows:
             continue
-        fr = [int(round((f - frame_shift - cam.frame_offset) / rate)) for f, _x, _y in rows]
-        xy = [(x, cam.height - y) for _f, x, y in rows]
-        order = sorted(range(len(fr)), key=lambda i: fr[i])
-        t = Track2D([fr[i] for i in order], [xy[i] for i in order], [True] * len(fr), [False] * len(fr))
-        pt = by_name.get(name)
+        parsed = []
+        for f, x, y in rows:
+            fr_i = int(round((f - frame_shift - cam.frame_offset) / rate))
+            is_gap = abs(x + 1.0) < 1e-6 and abs(y + 1.0) < 1e-6
+            parsed.append((fr_i, (0.0, 0.0) if is_gap else (x, cam.height - y), not is_gap))
+        parsed.sort(key=lambda item: item[0])
+        frames = [it[0] for it in parsed]
+        xys = [it[1] for it in parsed]
+        valids = [it[2] for it in parsed]
+        n = len(frames)
+        keyed = [
+            bool(valids[k] and (k == 0 or not valids[k - 1] or k == n - 1 or not valids[k + 1]))
+            for k in range(n)
+        ]
+        t = Track2D(frames, xys, valids, keyed)
+        color = _TDE_PALETTE[col_idx] if 0 <= col_idx < len(_TDE_PALETTE) else "#ff3333"
+        pt = None if create_new else by_name.get(name)
         if pt is None:
-            pt = Point(name=name)
-            by_name[name] = pt
+            pt_name = project.unique_name("point", name) if name in by_name else name
+            pt = Point(name=pt_name, color=color)
+            by_name[pt.name] = pt
             cmds.append(AddNode(pt, g.id))
+        elif 0 <= col_idx < len(_TDE_PALETTE) and pt.color != color:
+            cmds.append(SetAttr(pt.id, "color", color))
         cmds.append(SetTrack(pt.id, cam.id, t, "Import 2D track"))
     return cmds, sum(1 for c in cmds if isinstance(c, SetTrack))
 

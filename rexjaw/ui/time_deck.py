@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from rexjaw.core.track import weights as W_
@@ -126,13 +126,22 @@ class TimeDeck(QWidget):
             self.pose_frames = set()
         self.update()
 
+    def update(self, *a) -> None:
+        self._bg = None                      # counts, errors, keys changed: draw them again
+        super().update(*a)
+
     def set_state(self, first: int, last: int, cached: set[int]) -> None:
-        self.first, self.last, self.cached = first, max(first, last), cached
-        self.update()
+        span = (first, max(first, last))
+        self.cached = cached
+        if span != (self.first, self.last):
+            self.first, self.last = span
+            self.update()
+        else:
+            QWidget.update(self)             # only the cache bar changed
 
     def set_frame(self, f: int) -> None:
         self.frame = f
-        self.update()
+        QWidget.update(self)                 # only the playhead moves
 
     # ------------------------------------------------------------ mapping
 
@@ -149,7 +158,27 @@ class TimeDeck(QWidget):
     # -------------------------------------------------------------- paint
 
     def paintEvent(self, _e) -> None:
+        dpr = self.devicePixelRatioF()
+        size = self.size() * dpr
+        if getattr(self, "_bg", None) is None or self._bg.size() != size:
+            pm = QPixmap(size)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            bp = QPainter(pm)
+            self._paint_static(bp)
+            bp.end()
+            self._bg = pm
         p = QPainter(self)
+        p.drawPixmap(0, 0, self._bg)
+        w = self._col()
+        for f in self.cached:
+            if self.first <= f <= self.last:
+                p.fillRect(QRectF(self.x_of(f), self.height() - CACHE, max(1.0, w + 0.5), CACHE), QColor(theme.MUTED))
+        self._playhead(p, w)
+        self._readout(p)
+        p.end()
+
+    def _paint_static(self, p: QPainter) -> None:
         theme.paint_well(p, self.rect())
         p.fillRect(QRectF(0, 0, self.width(), RULER), QColor(theme.PANEL if not theme.studio() else "#00000000"))
         w, top, bottom = self._col(), RULER + 3, self.height() - CACHE - BAR - 3
@@ -168,12 +197,6 @@ class TimeDeck(QWidget):
         self._rootframes(p, w)
         self._track_bar(p, w)
         self._poses(p, w)
-        for f in self.cached:
-            if self.first <= f <= self.last:
-                p.fillRect(QRectF(self.x_of(f), self.height() - CACHE, max(1.0, w + 0.5), CACHE), QColor(theme.MUTED))
-        self._playhead(p, w)
-        self._readout(p)
-        p.end()
 
     def _ruler(self, p: QPainter, n: int) -> None:
         step = tick_step(n, self.width())

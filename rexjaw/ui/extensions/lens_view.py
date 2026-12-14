@@ -99,6 +99,16 @@ class LensView:
             return
         _cam, _lens, model, p, ctx = st
         w, h = ctx.width_px, ctx.height_px
+        key = (repr(p), repr(getattr(ctx, "__dict__", ctx)), bool(self.undistorted), id(model))
+        cached = getattr(self, "_grid_cache", None)
+        if cached is not None and cached[0] == key:     # the lens did not change: reuse its grid
+            mapped, border = cached[1], cached[2]
+        else:
+            mapped, border = self._grid(model, p, ctx, w, h)
+            self._grid_cache = (key, mapped, border)
+        self._paint_grid(painter, xf, mapped, border)
+
+    def _grid(self, model, p, ctx, w, h):
         nx, ny = GRID_DIVISIONS
         lines = []
         for i in range(nx + 1):
@@ -115,6 +125,9 @@ class LensView:
             # where straight lines of the ideal image land on the plate
             mapped = [model.distort(ln, p, ctx) for ln in lines]
             border = None
+        return mapped, border
+
+    def _paint_grid(self, painter, xf, mapped, border) -> None:
         if self.show_grid:
             painter.setPen(QPen(QColor(255, 170, 60, 170), 1))
             for ln in mapped:
@@ -129,18 +142,18 @@ class LensView:
                 a, b = xf.image_to_widget(x0, y0), xf.image_to_widget(x1, y1)
                 painter.setPen(QPen(QColor(120, 126, 133), 1, Qt.DotLine))
                 painter.drawRect(QRectF(QPointF(*a), QPointF(*b)))
-                painter.drawText(QPointF(a[0] + 4, a[1] - 4),
-                                 f"undistorted  overscan {x1 - x0} x {y1 - y0}")
 
 
 def _path(pts: np.ndarray, xf) -> QPainterPath:
     path = QPainterPath()
     pen_down = False
-    for x, y in pts:
-        if not (np.isfinite(x) and np.isfinite(y)):
+    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    wpts = np.c_[xf.ww / 2 + (pts[:, 0] - xf.cx) * xf.sx, xf.wh / 2 + (pts[:, 1] - xf.cy) * xf.sy]
+    for x, y in wpts.tolist():
+        if not (x == x and y == y and abs(x) != float("inf") and abs(y) != float("inf")):
             pen_down = False
             continue
-        q = QPointF(*xf.image_to_widget(x, y))
+        q = QPointF(x, y)
         if pen_down:
             path.lineTo(q)
         else:

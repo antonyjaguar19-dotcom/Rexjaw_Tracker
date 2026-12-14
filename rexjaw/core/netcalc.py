@@ -19,6 +19,7 @@ import dataclasses
 import ipaddress
 import json
 import logging
+import os
 import socket
 import socketserver
 import struct
@@ -205,7 +206,7 @@ class _Handler(socketserver.BaseRequestHandler):
         try:
             msg = _recv(self.request)
             if msg.get("kind") == "ping":
-                _send(self.request, {"ok": True, "kind": "pong"})
+                _send(self.request, {"ok": True, "kind": "pong", "cores": os.cpu_count() or 1})
                 return
             if msg.get("kind") != "solve":
                 raise ValueError("unknown request")
@@ -258,13 +259,38 @@ class CalcNode:
 
 # ------------------------------------------------------------------ client
 
-def ping(host: str, port: int, timeout: float = 3.0) -> bool:
+def probe(host: str, port: int, timeout: float = 0.25) -> dict | None:
+    """Ping a calculation node and return its pong payload (including cores), or None."""
     try:
         with socket.create_connection((host, int(port)), timeout=timeout) as s:
             _send(s, {"kind": "ping"})
-            return _recv(s).get("kind") == "pong"
+            reply = _recv(s)
+            return reply if reply.get("kind") == "pong" else None
     except (OSError, ValueError):
-        return False
+        return None
+
+
+def ping(host: str, port: int, timeout: float = 3.0) -> bool:
+    return probe(host, port, timeout=timeout) is not None
+
+
+def stats(used_cores: int = 0, use_network: bool = False, timeout: float = 0.2) -> tuple[int, int, int]:
+    """Return (cores_in_use, cores_available, hosts) for the Parameter Adjustment Network Calc display."""
+    local_cores = os.cpu_count() or 1
+    if not use_network:
+        return int(used_cores), int(local_cores), 1 if used_cores else 0
+    c = CLIENT
+    hosts = 0
+    avail = 0
+    if c.get("host"):
+        pong = probe(c["host"], c["port"], timeout=timeout)
+        if pong is not None:
+            hosts += 1
+            avail += max(1, int(pong.get("cores", 1)))
+    if not hosts and c.get("enabled") and c.get("mode") == "node":
+        hosts = 1
+        avail = local_cores
+    return min(int(used_cores), avail) if avail else 0, avail, hosts
 
 
 def solve_remote(project, options, host: str, port: int, progress=None, cancel=None, timeout: float = 3600.0):

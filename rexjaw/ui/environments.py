@@ -68,6 +68,8 @@ class Environment:
     # button rows along the view's bottom edge: ((anchor, specs), ...), anchor
     # "bottom-left" (the left column then stands on it) or "bottom-center"
     edge_rows: tuple = ()
+    deck: bool = True          # the frame deck (Key- -1 frame Play> ...) under the main menus
+    top_full: bool = False     # panels across the top run over the left column too (3DE Lineup)
 
     @property
     def aid(self) -> str:
@@ -139,9 +141,10 @@ _MT_RIGHT = (("dock.attributes", "dock.track_settings", "dock.image_controls"),)
 ENVIRONMENTS: tuple[Environment, ...] = (
     Environment("Default", "Default", "", "The Manual Tracking view and nothing else", "single", ("2d",), **_MT),
     Environment("Tracking", "Basic", "F2", "Browsers left, the Manual Tracking view, Attribute Editor right",
-                "single", ("2d",), left=(*_BROWSERS, "dock.deviation_browser"), right=_MT_RIGHT,
-                front="dock.attributes", **_MT),
-    Environment("Overview", "Overview", "F1", "The footage with the 3D scene rendered over it", "single", ("2d",)),
+                "single", ("2d",), left=(*_BROWSERS, "dock.deviation_browser"), right=("dock.attributes",),
+                **_MT),
+    Environment("Overview", "Overview", "F1", "The footage with the 3D scene rendered over it", "single", ("2d",),
+                deck=False),
     Environment("Tracking Only", "Tracking Only", "", "The Manual Tracking view and nothing else", "single", ("2d",),
                 **_MT),
     Environment("Autotracking", "Autotracking", "F4", "Timeline Editor across the top, Object Browser left, "
@@ -155,28 +158,26 @@ ENVIRONMENTS: tuple[Environment, ...] = (
                 edge_right=(("at.p3d.none", "No 3D Points"), ("at.p3d.undistorted", "3D Points"),
                             ("at.p3d.distorted", "3D Distortion"), None, ("at.full_frame", "Full Frame"))),
     Environment("Timeline", "Timeline", "", "Basic with the Timeline Editor across the top", "single", ("2d",),
-                left=(*_BROWSERS, "dock.deviation_browser"), right=_MT_RIGHT, top=("dock.timeline",),
-                front="dock.attributes", **_MT),
+                left=(*_BROWSERS, "dock.deviation_browser"), right=("dock.attributes",), top=("dock.timeline",),
+                **_MT),
     Environment("Lens", "Edit Distortion", "F3", "Lens model, calibration and the undistorted plate", "single",
-                ("2d",), left=("dock.browser",), right=(("dock.lens_editor", "dock.lens_calibration"),),
-                top=("dock.graph_editor",),
-                front="dock.lens_editor", graph="normal",
+                ("2d",), left=("dock.browser",), top=("dock.graph_editor",), graph="normal",
                 edge_left=(("*dg.smart_reset", "Smart Reset"), ("*dg.image_warp", "Image Warp"),
                            ("*dg.animate", "Animate Distortion"), ("*dg.lookup", "2D Lookup Table"), None,
                            ("dg.enable_btn", "Enable Points"), ("dg.disable_btn", "Disable Points")),
                 edge_rows=(("bottom-center", (("dg.snap", "Snap"),)),),
                 edge_right=(("view.lens_undistort", "Undistort"), ("dg.full_frame", "Full Frame"))),
     Environment("Motion Curves", "Motion Curves", "", "Curve Editor and Deviation Browser large, the scene beside",
-                "single", ("perspective",), left=("dock.graph_editor", "dock.deviation_browser"),
+                "single", ("perspective",), left=("dock.graph_editor", "dock.graph_editor2", "dock.deviation_browser"),
                 bottom=("dock.browser", "dock.timeline"), buttons=_CURVE_BUTTONS, more=_CURVE_MORE,
                 graph="normal", titles=(("perspective", "Overview"),)),
     Environment("Orientation", "Orientation", "F6", "Set origin, axes, ground plane and scale", "single",
-                ("perspective",), left=("dock.browser",), right=(("dock.solve_constraints", "dock.solve_survey"),),
+                ("perspective",), left=("dock.browser",),
                 titles=(("perspective", "3D Orientation"),), **_OR),
     Environment("Lineup", "Lineup", "F5", "Geometry over the plate", "single", ("2d",),
-                left=_BROWSERS, right=(("dock.attributes", "dock.view3d_geometry", "dock.image_controls"),),
-                top=("dock.timeline", "dock.graph_editor"),
-                front="dock.attributes", graph="normal", **_LU),
+                left=("dock.browser", "dock.deviation_browser"), right=("dock.attributes",),
+                top=("dock.timeline", "dock.graph_editor", "dock.graph_editor2"), top_full=True,
+                graph="normal", **_LU),
     Environment("Solving", "Calc", "Ctrl+4", "Solve the camera, objects and lens", "side", ("2d", "perspective"),
                 left=_BROWSERS,
                 right=(("dock.solve", "dock.solve_constraints", "dock.solve_survey", "dock.pivot_editor",
@@ -189,8 +190,10 @@ ENVIRONMENTS: tuple[Environment, ...] = (
 )
 BY_NAME = {e.name: e for e in ENVIRONMENTS}
 # panels the built-in environments place (or, for the last ones, used to place and now close)
-ALL_DOCKS = {d for e in ENVIRONMENTS for d in e.docks()} | {"dock.browser", "dock.attributes", "dock.track_strip",
-                                                           "dock.track_zoom"}
+ALL_DOCKS = {d for e in ENVIRONMENTS for d in e.docks()} | {
+    "dock.browser", "dock.attributes", "dock.track_strip", "dock.track_zoom",
+    "dock.track_settings", "dock.image_controls",
+}
 
 
 def _shortcut_menu(button, pos, slot) -> None:
@@ -646,7 +649,7 @@ class EdgeColumns(QObject):
             col.adjustSize()
             h = min(col.sizeHint().height(), max(40, r.height() - 30))
             w = col.sizeHint().width()
-            y = r.bottom() - h - self.BOTTOM
+            y = r.bottom() - h - self.BOTTOM - int(getattr(self.win, "edge_lift", 0) or 0)
             if col.side in ("left", "bottom-left"):
                 x = r.left() + self.MARGIN
                 if col.side == "left":

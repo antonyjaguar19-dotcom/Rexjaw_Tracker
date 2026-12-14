@@ -55,7 +55,8 @@ def setup_uv(data: MeshData, method: str, project_fn=None) -> MeshData:
         uv = np.asarray(project_fn(V), float)
     else:
         raise ValueError(f"unknown UV method {method!r}")
-    return MeshData(data.vertices, data.tris, data.edges, data.name, uv=np.nan_to_num(uv), parts=list(data.parts))
+    return MeshData(data.vertices, data.tris, data.edges, data.name, uv=np.nan_to_num(uv), parts=list(data.parts),
+                    colors=data.colors, materials=list(data.materials), tri_material=data.tri_material)
 
 
 def _bary_raster(tri_uv: np.ndarray, size: int):

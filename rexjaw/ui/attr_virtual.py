@@ -181,6 +181,95 @@ def _stats():
     return get, lambda *_a: []
 
 
+def _cam_lens(project, cam):
+    return project.try_find(cam.lens_id) if getattr(cam, "lens_id", "") else None
+
+
+def _cam_value(channel: str, lens_attr: str):
+    """Camera: the value beside the Focal Length / Focus Distance menu, at the
+    camera's first frame: the camera's curve when it has one, else the lens's
+    value. An edit sets the lens's value (the camera's curve, when there is
+    one, is edited in the Curve Editor)."""
+    def get(project, cam):
+        lens = _cam_lens(project, cam)
+        base = float(getattr(lens, lens_attr, 0.0)) if lens is not None else 0.0
+        c = cam.curves.get(channel)
+        if c is not None and len(c):
+            return float(c.evaluate(float(getattr(cam, "first_frame", 1))))
+        return base
+
+    def cmds(project, cams, value):
+        out, seen = [], set()
+        for cam in cams:
+            lens = _cam_lens(project, cam)
+            if lens is not None and lens.id not in seen:
+                seen.add(lens.id)
+                out.append(SetAttr(lens.id, lens_attr, float(value)))
+        return out
+
+    return get, cmds
+
+
+def _calc_range():
+    """Camera: Frame Range, in the camera's frame numbers; the whole camera
+    range until one is set (3DE shows 1001 - 1072 for a 1001 - 1072 plate)."""
+    def get(project, cam):
+        lo, hi = (float(v) for v in cam.calc_range)
+        if (lo, hi) == (0.0, 0.0) or ((lo, hi) == (1.0, 100.0) and not cam.calc_range_on):
+            return (float(cam.first_frame), float(cam.last_frame))
+        return (lo, hi)
+
+    def cmds(project, cams, value):
+        return [SetAttr(c.id, "calc_range", (float(value[0]), float(value[1]))) for c in cams]
+
+    return get, cmds
+
+
+def _first_is():
+    """Camera: First Frame is Frame - the number the first frame is shown as;
+    the footage's own first number until one is set."""
+    def get(project, cam):
+        base = int(getattr(cam, "frame_number_base", 0) or 0)
+        return base or int(cam.first_frame)
+
+    def cmds(project, cams, value):
+        return [SetAttr(c.id, "frame_number_base", 0 if int(value) == int(c.first_frame) else int(value))
+                for c in cams]
+
+    return get, cmds
+
+
+_PROBED: dict[str, str] = {}
+
+
+def _resolution():
+    """Camera: Resolution as 3DE shows it, one read-only text:
+    "1920x1080 PNG [8-bit int (unsigned)]"."""
+    def get(project, cam):
+        w, h = int(getattr(cam, "width", 0) or 0), int(getattr(cam, "height", 0) or 0)
+        text = f"{w}x{h}"
+        src = str(getattr(cam, "footage", "") or "")
+        if not src:
+            return text
+        if src not in _PROBED:
+            desc = ""
+            try:
+                from rexjaw.core import image_io
+                from rexjaw.core.footage import detect
+
+                seq = detect(src)
+                info = image_io.probe(seq.path(seq.first))
+                fmt = {"openexr": "EXR", "jpeg": "JPEG", "png": "PNG", "tiff": "TIFF", "dpx": "DPX",
+                       "cineon": "CIN", "targa": "TGA"}.get(info.format.lower(), info.format.upper())
+                desc = f" {fmt} [{info.bit_depth}]" if info.bit_depth else f" {fmt}"
+            except Exception:
+                desc = ""
+            _PROBED[src] = desc
+        return text + _PROBED[src]
+
+    return get, lambda *_a: []
+
+
 def _v(name, label, kind, pair, **kw) -> Virtual:
     return Virtual(AttrSpec(name, label, kind, **kw), pair[0], pair[1])
 
@@ -221,6 +310,15 @@ VIRTUAL: dict[str, dict[str, Virtual]] = {
         "~rgb_g": _v("~rgb_g", "Green", "float", _rgb(1), minimum=0.0, maximum=1.0),
         "~rgb_b": _v("~rgb_b", "Blue", "float", _rgb(2), minimum=0.0, maximum=1.0),
         "~stats": _v("~stats", "Points/Lines/Polygons", "str", _stats(), readonly=True),
+    },
+    "camera": {
+        "~calc_range": _v("~calc_range", "Frame Range", "vec2", _calc_range(), decimals=0),
+        "~first_is": _v("~first_is", "First Frame is Frame", "int", _first_is(), minimum=-1e7, maximum=1e7),
+        "~resolution": _v("~resolution", "Resolution", "str", _resolution(), readonly=True),
+        "~focal_now": _v("~focal_now", "Focal Length", "float", _cam_value("focal", "focal_mm"), unit="mm",
+                         minimum=0.1, maximum=5000, decimals=4),
+        "~focus_now": _v("~focus_now", "Focus Distance", "float", _cam_value("focus", "focus_m"), unit="m",
+                         minimum=0.01, maximum=1e6, decimals=2),
     },
     "group": {
         "~pf_mode": Virtual(AttrSpec("~pf_mode", "Postfilter Mode", "enum",

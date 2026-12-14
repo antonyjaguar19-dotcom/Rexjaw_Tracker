@@ -261,6 +261,12 @@ def models(pg, cams):
              "file": first(("get3DModelFilepath", (pg, m)), ("get3DModelReferenceFilepath", (pg, m))) or "",
              "visible": bool(call("get3DModelVisibleFlag", pg, m) if getattr(tde4, "get3DModelVisibleFlag", None)
                              else True)}
+        col = call("get3DModelColor", pg, m)            # [r, g, b, a]
+        if col:
+            d["color"] = [float(c) for c in col][:4]
+        flags = call("get3DModelRenderingFlags", pg, m)   # [points, lines, polygons]
+        if flags:
+            d["render_flags"] = [int(f) for f in flags][:3]
         if cam0 is not None:
             d["position"] = vec(first(("get3DModelPosition3D", (pg, m, cam0, 1)), ("get3DModelPosition3D", (pg, m))))
             d["rotation_scale"] = mat3(first(("get3DModelRotationScale3D", (pg, m)),

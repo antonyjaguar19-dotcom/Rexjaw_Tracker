@@ -149,6 +149,19 @@ class CurveView(QWidget):
         self.selection_changed.emit()
         self.update()
 
+    def invert_selection(self) -> None:
+        out: dict[ChannelRef, set[int]] = {}
+        for r, d in self.data.items():
+            if not self.editable(r) or r not in self._visible_refs():
+                continue
+            cur = self.selected.get(r, set())
+            inv = {int(f) for f in d.frames} - cur
+            if inv:
+                out[r] = inv
+        self.selected = out
+        self.selection_changed.emit()
+        self.update()
+
     # -------------------------------------------------------------- mapping
 
     def _visible_refs(self) -> list[ChannelRef]:
@@ -157,12 +170,18 @@ class CurveView(QWidget):
         return [r for r in self.refs if r in self.data]
 
     def _update_transforms(self) -> None:
+        from rexjaw.ui.attribute_editor import channel_display_factor
+
         refs = self._visible_refs()
         self._xf = {}
         n = len(refs)
         for i, r in enumerate(refs):
             d = self.shown(r)
-            if self.mode in ("normal", "deviation") or d is None or not len(d):
+            if self.mode == "normal":
+                scale, _ = channel_display_factor(r.channel)
+                self._xf[r] = (scale, 0.0)
+                continue
+            if self.mode == "deviation" or d is None or not len(d):
                 self._xf[r] = (1.0, 0.0)
                 continue
             base = self.data.get(r, d)
@@ -289,6 +308,8 @@ class CurveView(QWidget):
 
     def _draw_values(self, p: QPainter) -> None:
         """3DE's View > Show Curve Value: each curve's value at the current frame."""
+        from rexjaw.ui.attribute_editor import channel_display_factor
+
         f = float(getattr(self, "frame", 0))
         p.setFont(QFont(self.font().family(), 8))
         x = self.sx(f) + 6
@@ -298,8 +319,10 @@ class CurveView(QWidget):
                 continue
             v = float(np.interp(f, d.frames, d.values))
             y = float(self.sy(float(self.to_disp(r, np.array([v]))[0])))
+            scale, unit = channel_display_factor(r.channel)
             p.setPen(self._pen(r).color())
-            p.drawText(QPointF(x, y - 4), f"{v:.4f}")
+            txt = f"{v * scale:.4f}" + (f" {unit}" if unit else "")
+            p.drawText(QPointF(x, y - 4), txt)
 
     def _draw_grid(self, p: QPainter) -> None:
         r = self._plot_rect()
@@ -670,6 +693,17 @@ class CurveView(QWidget):
             self._drag = {"kind": "handle", "ref": h[0], "frame": h[1], "side": h[2]}
             return
         if ctrl:
+            hit = None if shift else self.key_at(pos)
+            if hit is not None:
+                r, f = hit
+                cur = self.selected.get(r, set()) ^ {f}
+                if cur:
+                    self.selected[r] = cur
+                else:
+                    self.selected.pop(r, None)
+                self.selection_changed.emit()
+                self.update()
+                return
             r = self.nearest_editable(pos)
             if r is not None:
                 self.insert_at(r, int(round(self.fx(pos.x()))), float(self.from_disp(r, self.fy(pos.y()))))
@@ -816,11 +850,12 @@ class CurveView(QWidget):
                 self.selected.setdefault(r, set()).update(int(f) for f in d.frames[m])
         self.selection_changed.emit()
 
-    def _pick_points(self, rect: QRectF, add: bool) -> None:
-        """Points whose deviation curve passes through the box (a click picks the nearest one)."""
-        if max(rect.width(), rect.height()) < HIT_PX:
+    def _points_in_rect(self, rect: QRectF) -> list[str]:
+        is_click = max(rect.width(), rect.height()) < HIT_PX
+        cx, cy = rect.center().x(), rect.center().y()
+        if is_click:
             rect = rect.adjusted(-HIT_PX, -HIT_PX, HIT_PX, HIT_PX)
-        ids = []
+        hits: list[tuple[float, str]] = []
         for r in self._visible_refs():
             d = self.shown(r)
             if d is None or not len(d):
@@ -832,8 +867,20 @@ class CurveView(QWidget):
             yf = np.interp(fine, xs, ys)
             m = (xs >= rect.left()) & (xs <= rect.right()) & (ys >= rect.top()) & (ys <= rect.bottom())
             if m.any() or ((yf >= rect.top()) & (yf <= rect.bottom())).any():
-                ids.append(r.node_id)
-        self.points_picked.emit(list(dict.fromkeys(ids)), add)
+                if is_click:
+                    d_pts = float(np.hypot(xs - cx, ys - cy).min())
+                    y_here = float(np.interp(cx, xs, ys)) if xs[0] <= cx <= xs[-1] else float("inf")
+                    hits.append((min(d_pts, abs(y_here - cy)), r.node_id))
+                else:
+                    hits.append((0.0, r.node_id))
+        if is_click and hits:
+            best = min(hits, key=lambda x: x[0])
+            return [best[1]]
+        return list(dict.fromkeys(nid for _d, nid in hits))
+
+    def _pick_points(self, rect: QRectF, add: bool) -> None:
+        """Points whose deviation curve passes through the box (a click picks the nearest one)."""
+        self.points_picked.emit(self._points_in_rect(rect), add)
 
     def insert_at(self, r: ChannelRef, frame: int, value: float | None) -> None:
         from rexjaw.core.curves.channels import empty_data, static_value

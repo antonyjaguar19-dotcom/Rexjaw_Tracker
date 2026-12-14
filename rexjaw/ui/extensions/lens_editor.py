@@ -110,6 +110,12 @@ class DynamicTableDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Dynamic distortion: {param}")
         self.focal, self.focus, self.current = focal, focus, current
+        from rexjaw.ui.attribute_editor import display_factor
+        from rexjaw.ui.start_dirs import UNITS
+
+        ff, fu = display_factor("focus_m")
+        self._focus_scale = ff
+        self._focus_unit = fu or UNITS.get("focus", "m")
         lay = QVBoxLayout(self)
         form = QFormLayout()
         self.by = QComboBox()
@@ -150,24 +156,27 @@ class DynamicTableDialog(QDialog):
             xs, vs = t.get(by, []), t.get("values", [])
             tw.setColumnCount(2)
             tw.setRowCount(len(xs))
-            tw.setHorizontalHeaderLabels(["Focal (mm)" if by == "focal" else "Focus (m)", "Value"])
+            tw.setHorizontalHeaderLabels(
+                ["Focal (mm)" if by == "focal" else f"Focus ({self._focus_unit})", "Value"])
+            fs = self._focus_scale if by == "focus" else 1.0
             for i, (x, v) in enumerate(zip(xs, vs)):
-                tw.setItem(i, 0, QTableWidgetItem(f"{float(x):g}"))
+                tw.setItem(i, 0, QTableWidgetItem(f"{float(x) * fs:g}"))
                 tw.setItem(i, 1, QTableWidgetItem(f"{float(v):.6g}"))
             self.help.setText("One row per measured stop. Values in between are interpolated smoothly.")
         else:
             fl, fo, vals = t.get("focal", []), t.get("focus", []), t.get("values", [])
             tw.setRowCount(len(fl) + 1)
             tw.setColumnCount(len(fo) + 1)
-            tw.setHorizontalHeaderLabels(["Focal (mm) \\ Focus (m)"] + [""] * len(fo))
+            tw.setHorizontalHeaderLabels([f"Focal (mm) \\ Focus ({self._focus_unit})"] + [""] * len(fo))
             tw.setItem(0, 0, QTableWidgetItem("focus ->"))
+            fs = self._focus_scale
             for j, d in enumerate(fo):
-                tw.setItem(0, j + 1, QTableWidgetItem(f"{float(d):g}"))
+                tw.setItem(0, j + 1, QTableWidgetItem(f"{float(d) * fs:g}"))
             for i, f in enumerate(fl):
                 tw.setItem(i + 1, 0, QTableWidgetItem(f"{float(f):g}"))
                 for j in range(len(fo)):
                     tw.setItem(i + 1, j + 1, QTableWidgetItem(f"{float(vals[i][j]):.6g}"))
-            self.help.setText("First row: focus stops (m). First column: focal stops (mm). Cells: values.")
+            self.help.setText(f"First row: focus stops ({self._focus_unit}). First column: focal stops (mm). Cells: values.")
         self.add_col_btn.setEnabled(by == "focal_focus")
 
     def _by_changed(self) -> None:
@@ -194,7 +203,8 @@ class DynamicTableDialog(QDialog):
         if by in ("focal", "focus"):
             r = tw.rowCount()
             tw.insertRow(r)
-            tw.setItem(r, 0, QTableWidgetItem(f"{self.focal if by == 'focal' else self.focus:g}"))
+            val = self.focal if by == "focal" else self.focus * self._focus_scale
+            tw.setItem(r, 0, QTableWidgetItem(f"{val:g}"))
             tw.setItem(r, 1, QTableWidgetItem(f"{self.current:.6g}"))
         else:
             r = tw.rowCount()
@@ -214,10 +224,12 @@ class DynamicTableDialog(QDialog):
             return float(it.text())
 
         if by in ("focal", "focus"):
-            pairs = sorted((num(r, 0), num(r, 1)) for r in range(tw.rowCount()))
+            fs = self._focus_scale if by == "focus" else 1.0
+            pairs = sorted((num(r, 0) / fs, num(r, 1)) for r in range(tw.rowCount()))
             t = {"by": by, by: [p[0] for p in pairs], "values": [p[1] for p in pairs]}
         else:
-            fo = [num(0, j) for j in range(1, tw.columnCount())]
+            fs = self._focus_scale
+            fo = [num(0, j) / fs for j in range(1, tw.columnCount())]
             rows = sorted((num(i, 0), [num(i, j) for j in range(1, tw.columnCount())])
                           for i in range(1, tw.rowCount()))
             order = sorted(range(len(fo)), key=lambda j: fo[j])
@@ -356,11 +368,22 @@ class LensEditor(QWidget):
         self.model_combo.blockSignals(True)
         self.model_combo.setCurrentIndex(max(0, self.model_combo.findData(lens.model)))
         self.model_combo.blockSignals(False)
+        from rexjaw.ui.attribute_editor import display_factor
+        from rexjaw.ui.start_dirs import UNITS
+
+        ff, fu = display_factor("focus_m")
+        u = fu or UNITS.get("focus", "m")
+        self.focus.blockSignals(True)
+        self.focus.setSuffix(f" {u}")
+        self.focus.setRange(0.01 * ff, 1e6 * ff)
+        self.focus.setDecimals(max(2 if ff >= 10 else 3, 2))
+        self.focus.blockSignals(False)
         for spin, ch in ((self.focal, "focal_mm"), (self.focus, "focus_m")):
             spin.blockSignals(True)
-            spin.setValue(ctx.focal_mm if ch == "focal_mm" else ctx.focus_m)
+            spin.setValue(ctx.focal_mm if ch == "focal_mm" else ctx.focus_m * ff)
             animated = ch in lens.curves and len(lens.curves[ch]) or (
-                ch == "focal_mm" and cam is not None and len(cam.curves.get("focal", ())))
+                ch == "focal_mm" and cam is not None and len(cam.curves.get("focal", ()))) or (
+                ch == "focus_m" and cam is not None and cam.focus_mode == "animated" and len(cam.curves.get("focus_m", ())))
             spin.setReadOnly(bool(animated))
             spin.setToolTip("Animated: edit the curve in the curve editor" if animated else "")
             spin.blockSignals(False)
@@ -423,6 +446,10 @@ class LensEditor(QWidget):
 
     # ---------------------------------------------------------------- edits
     def _set_attr(self, attr: str, value: float) -> None:
+        if attr == "focus_m":
+            from rexjaw.ui.attribute_editor import display_factor
+
+            value = float(value) / display_factor("focus_m")[0]
         st = self.state()
         if st is None or getattr(st[1], attr) == value:
             return
@@ -456,12 +483,16 @@ class LensEditor(QWidget):
             return
         cam, lens = st[0], st[1]
         if mode == "dynamic" and by is None:
-            labels = [BY_LABELS[b] for b in BY]
-            choice, ok = QInputDialog.getItem(self, "Dynamic distortion", f"{name} depends on", labels, 0, False)
-            if not ok:
-                self.refresh()
-                return
-            by = BY[labels.index(choice)]
+            dyn_mode = getattr(lens, "dynamic_mode", "off")
+            if dyn_mode in BY:
+                by = dyn_mode
+            else:
+                labels = [BY_LABELS[b] for b in BY]
+                choice, ok = QInputDialog.getItem(self, "Dynamic distortion", f"{name} depends on", labels, 0, False)
+                if not ok:
+                    self.refresh()
+                    return
+                by = BY[labels.index(choice)]
         self._batch(f"{name}: {MODE_LABELS[mode]}",
                     editing.set_mode_commands(lens, name, mode, self.frame, cam, by or "focal"))
 
@@ -556,7 +587,7 @@ class LensEditor(QWidget):
 
 def install(window):
     editor = LensEditor(window)
-    dock = window.add_dock(editor, "Lens Editor", "dock.lens_editor")
+    dock = window.add_dock(editor, "Lens Editor", "dock.lens_editor", layouts=())   # Windows > Panels
     dock.hide()
 
     def show_editor():

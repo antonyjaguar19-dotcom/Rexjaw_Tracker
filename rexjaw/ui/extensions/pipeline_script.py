@@ -266,9 +266,9 @@ def install(window):
     dock = window.add_dock(editor, title, "dock.script_editor", Qt.BottomDockWidgetArea, layouts=())
     reg = window.reg
     m = window.tools_menu
-    m.addAction(reg.add("pipeline.script_editor", "&Script Editor", lambda: show_editor(window, editor, dock),
+    m.addAction(reg.add("pipeline.script_editor", "Python Script Editor...", lambda: show_editor(window, editor, dock),
                         "Python script editor with session and window in scope", default="F9"))
-    m.addAction(reg.add("pipeline.run_script", "Run Script &File...", lambda: run_script_file(window, editor, dock),
+    m.addAction(reg.add("pipeline.run_script", "Run Python Script...", lambda: run_script_file(window, editor, dock),
                         "Run a Python file with session and window in scope", default="Shift+F9"))
     m.addSeparator()
     return {"editor": editor, "dock": dock}

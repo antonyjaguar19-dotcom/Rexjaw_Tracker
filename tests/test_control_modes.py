@@ -59,7 +59,7 @@ def test_shortcut(win, aid, key):
 def test_menu_bar_is_3de_bottom_bar(win):
     menus = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert menus == ["RexJaw", "Windows", "Environments", "Options", "Playback", "Special Frames", "Calc",
-                     "Python", "Config", "Adjustment"]
+                     "Python", "Config", "Adjustment", "Maya Bridge"]
     assert win.menuBar() is win.main_menu and win.bottom_bar.isVisibleTo(win)
     file_items = [a.text().replace("&", "") for a in win.file_menu.actions()]
     assert "Render" in file_items and "Import" in file_items and "Export Project" in file_items
@@ -214,22 +214,28 @@ def test_3d_navigation_without_alt(win, view):
 
 
 def test_right_click_opens_the_menu_and_right_drag_does_not(win, view, monkeypatch):
-    opened = []
-    monkeypatch.setattr(win.view3d, "menu_builder", lambda w: opened.append(1))
-
     class Menu:
+        def __init__(self):
+            self.ignored = False
+
+        def ignore(self):
+            self.ignored = True
+
         def modifiers(self):
             return Qt.NoModifier
 
         def globalPos(self):
             return None
 
+    assert getattr(win.view3d, "menu_builder", None) is None
     drag(view, (100, 100), (160, 100), Qt.RightButton)
-    view.contextMenuEvent(Menu())
-    assert not opened
+    ev1 = Menu()
+    view.contextMenuEvent(ev1)
+    assert ev1.ignored
     drag(view, (100, 100), (100, 100), Qt.RightButton)
-    view.contextMenuEvent(Menu())
-    assert opened
+    ev2 = Menu()
+    view.contextMenuEvent(ev2)
+    assert ev2.ignored
 
 
 def test_alt_selects_in_3d_and_shift_toggles(win, view):
@@ -320,7 +326,10 @@ def test_right_click_any_button_gives_it_a_shortcut(win, monkeypatch):
     monkeypatch.setattr(Hotkeys, "save", lambda self: None)
     win.apply_layout("Tracking")
     QApplication.processEvents()
-    panel = {d.objectName(): d for d in win.docks}["dock.track_settings"].panel
+    dock = {d.objectName(): d for d in win.docks}["dock.track_settings"]
+    dock.show()        # 3DE's Basic layout has no Manual Tracking Controls panel: open it
+    QApplication.processEvents()
+    panel = dock.panel
     btn = next(b for b in panel.findChildren(QPushButton) if b.text() == "Use as defaults for new points")
     bs = win.button_shortcuts
     aid = bs.action_for(btn)

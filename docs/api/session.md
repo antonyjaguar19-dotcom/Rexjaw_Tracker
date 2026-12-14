@@ -119,3 +119,7 @@ Call fn after every change (edit, undo, redo, new, open, save).
 ### `undo(self) -> 'bool'`
 
 Undo the last step. Returns False when there is nothing to undo.
+
+### `unsubscribe(self, fn: 'Callable[[], None]') -> 'None'`
+
+Remove a previously registered change listener.

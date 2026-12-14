@@ -44,7 +44,7 @@ def test_gate_free_move_and_focal():
     res = solve(s.project, SolveOptions(solve_focal=True))
     rep = res.report
     assert rep.average_px < 0.3, rep.summary()
-    f = rep.focal_mm["Lens 1"]
+    f = rep.focal_mm["lens#1"]
     assert abs(f / 40.0 - 1) < 0.005, f
     assert rep.frames_solved == N
     p = _apply(s, res)
@@ -66,7 +66,7 @@ def test_gate_nodal_pan_and_focal():
     res = solve(s.project, SolveOptions(mode="nodal", solve_focal=True))
     rep = res.report
     assert rep.average_px < 0.3, rep.summary()
-    assert abs(rep.focal_mm["Lens 1"] / 30.0 - 1) < 0.005
+    assert abs(rep.focal_mm["lens#1"] / 30.0 - 1) < 0.005
     p = _apply(s, res)
     c = p.cameras[0]
     # a nodal solve keeps the camera centre fixed
@@ -118,7 +118,7 @@ def test_gate_rolling_shutter():
     assert rep.average_px < 0.3, rep.summary()
     assert plain.average_px > rep.average_px + 0.05
     assert abs(rep.extra["Cam.rs_readout"] - 0.6) < 0.03
-    assert abs(rep.focal_mm["Lens 1"] / 35.0 - 1) < 0.005
+    assert abs(rep.focal_mm["lens#1"] / 35.0 - 1) < 0.005
 
 
 def test_gate_locked_focal_and_tilt_unchanged():

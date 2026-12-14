@@ -43,7 +43,11 @@ class FieldKeys(QObject):
             pass
 
     def eventFilter(self, _w, e) -> bool:
-        if e.type() == QEvent.ShortcutOverride and e.key() in (Qt.Key_PageUp, Qt.Key_PageDown) and not e.modifiers():
+        # 3DE's shortcuts on Return (next sequence camera) and Up / Down (previous / next
+        # point) also belong to the field being typed in
+        if e.type() == QEvent.ShortcutOverride and e.key() in (
+                Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Up, Qt.Key_Down) \
+                and not e.modifiers():
             e.accept()
             return True
         return False
@@ -357,10 +361,10 @@ class TrackController(QObject):
             group = self.target_group()
             cmds = []
             if group is None:
-                group = PointGroup(kind="camera", name=self.project.unique_name("group", "Camera Group"),
+                group = PointGroup(kind="camera", name=self.project.tde_name("group"),
                                    camera_id=cam.id)
                 cmds.append(AddNode(group))
-            p = Point(name=self.project.unique_name("point", "Point"))
+            p = Point(name=self.project.next_point_name(group))
             cmds.append(AddNode(p, group.id))
             cmds += D.set_key_cmds(self.project, p, cam.id, self.frame, (x, y))
             self.batch(f"Add point {p.name}", cmds)
@@ -539,8 +543,8 @@ def install(window):
     for k in ("key", "delkey", "valid", "end", "del", "interp"):
         m.addAction(a[k])
     m.addSeparator()
-    a["prev"] = add("track.prev_point", "Previous Point", lambda: ctl.step_point(-1), "[")
-    a["next"] = add("track.next_point", "Next Point", lambda: ctl.step_point(1), "]")
+    a["prev"] = add("track.prev_point", "Previous Point", lambda: ctl.step_point(-1), "Up")
+    a["next"] = add("track.next_point", "Next Point", lambda: ctl.step_point(1), "Down")
     m.addAction(a["prev"])
     m.addAction(a["next"])
     m.addSeparator()

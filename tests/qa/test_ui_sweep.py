@@ -30,13 +30,17 @@ def _run_and_sweep_new_windows(env, before: set) -> list:
     """Sweep the controls of any top-level window the last interaction opened."""
     out = []
     for w in QApplication.topLevelWidgets():
+        # Sweeping one window can delete another (a Close button, WA_DeleteOnClose).
+        if not shiboken6.isValid(w):
+            continue
         if w is env.win or not w.isVisible() or id(w) in before or type(w).__name__ == "QMenu":
             continue
         n0 = len(env.driver.report.checks)
         H.sweep_widget_tree(env.driver, w, f"window {type(w).__name__}[{w.windowTitle()}]", limit=150)
         env.wait_idle()
         out += env.driver.report.checks[n0:]
-        w.close()
+        if shiboken6.isValid(w):
+            w.close()
     return out
 
 

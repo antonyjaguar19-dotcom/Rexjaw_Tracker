@@ -574,7 +574,7 @@ class MainMenus(ControlWindow):
                                                           else ""))
         return done
 
-    def import_tracks(self, path: str | None = None) -> int:
+    def import_tracks(self, path: str | None = None, frame_shift: int = 0, create_new: bool = False) -> int:
         from rexjaw.core.export.tracks2d import tracks3de_commands
 
         cam = self.w.active_camera()
@@ -586,7 +586,8 @@ class MainMenus(ControlWindow):
             if not path:
                 return 0
         try:
-            cmds, n = tracks3de_commands(self.w.session.project, cam, path)
+            cmds, n = tracks3de_commands(self.w.session.project, cam, path,
+                                         frame_shift=frame_shift, create_new=create_new)
         except (OSError, ValueError, IndexError) as e:
             QMessageBox.warning(self.w, "Import 2D Tracks", f"Cannot read {path}: {e}")
             return 0
@@ -627,13 +628,13 @@ class MainMenus(ControlWindow):
         for text, aid in (("Save Project...", "file.save"), ("Save Project As...", "file.save_as")):
             m.addAction(P(text, aid))
         m.addSeparator()
+        m.addMenu(self._menu("3DE Ascii", self._entries("main.file_3de_ascii", ASCII), m))
         m.addMenu(self._menu("Export Project", self._entries("main.export", EXPORT_PROJECT), m))
         fm = QMenu("File", m)
-        for title, items in (("Export", FILE_EXPORT), ("Import", FILE_IMPORT), ("3DE Ascii", ASCII)):
+        for title, items in (("Export", FILE_EXPORT), ("Import", FILE_IMPORT)):
             fm.addMenu(self._menu(title, self._entries(f"main.file_{_slug(title)}", items), fm))
         m.addMenu(fm)
         m.addSeparator()
-        m.addAction(P("About...", "file.about"))
         m.addAction(P("Exit", "file.quit"))
         m.addSeparator()                         # RexJaw's own
         m.addAction(reg["file.import_footage"])
@@ -647,6 +648,8 @@ class MainMenus(ControlWindow):
         m.addSeparator()
         for aid in ("edit.undo", "edit.redo"):
             m.addAction(reg[aid])
+        m.addSeparator()
+        m.addAction(P("About...", "file.about"))
         m.aboutToShow.connect(self._refresh_proxies)
 
         # ----- Calc: 3DE's entries, its scripts, then RexJaw's
@@ -654,9 +657,14 @@ class MainMenus(ControlWindow):
         # ----- Playback
         pm = getattr(w, "playback_menu", None)
         if pm is not None:
-            self._insert_scripts(pm, "main.playback", PLAYBACK_SCRIPTS, after_orange=True)
+            reset_act = next((a for a in pm.actions() if a.objectName() == "play.reset_range"), None)
+            for a in self._entries("main.playback", PLAYBACK_SCRIPTS):
+                pm.insertAction(reset_act, a)
+            buf_act = reg.get("play.buffer")
+            if buf_act is not None and buf_act in pm.actions():
+                pm.insertSeparator(buf_act)
+            pm.aboutToShow.connect(self._refresh_proxies)
         # ----- Python
-        self._insert_scripts(w.tools_menu, "main.python", (("Script DB Installer...", "pipeline.script_db"),), after_orange=True)
         inst = QMenu("Installed Scripts", w.tools_menu)
         inst.aboutToShow.connect(lambda: self._fill_installed(inst))
         w.tools_menu.addMenu(inst)
@@ -665,9 +673,10 @@ class MainMenus(ControlWindow):
         have = self._clear(am)
         for t, src in ADJUST_SCRIPTS:
             am.addAction(self._entry("main.adjust", t, src))
-        if have:
+        extra = [a for aid, a in have.items() if not aid.startswith("adjust.script_")]
+        if extra:
             am.addSeparator()
-            for a in have.values():
+            for a in extra:
                 am.addAction(a)
 
     def adjust_script(self, which: str, open_window: bool = True) -> int:

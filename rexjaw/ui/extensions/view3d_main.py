@@ -115,22 +115,6 @@ def install(window):
     area.factory_3d = lambda kind: View3DWidget(ctx, kind)
     ctx.views = views
 
-    def menu_builder(widget):
-        m = QMenu(widget)
-        for fn in ctx.menu_sections:
-            try:
-                fn(m, widget)
-            except Exception:
-                log.exception("3D menu section failed")
-        m.addSeparator()
-        views.fill_view_menu(m, _pane_of(area, widget))
-        m.addSeparator()
-        m.addAction(window.reg["view3d.frame_selected"])
-        m.addAction(window.reg["view3d.frame_all"])
-        return m
-
-    ctx.menu_builder = menu_builder
-
     sel_acts = {}
     for key, aid, label, tip in (("select_tracks", "view3d.select_tracks", "Select 3D Tracks",
                                   "Clicks and Alt+drag boxes in 3D views select 3D points"),

@@ -11,17 +11,68 @@ menu bar to ``MenuPainter``, which paints them while the Studio look is on.
 """
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QMenu, QMenuBar, QProxyStyle, QStyle, QStyleFactory
 
 from rexjaw.ui import theme
+
+_VERSIONS_FILE = Path(__file__).with_name("script_versions.json")
+_VERSIONS: dict[str, str] | None = None
+
+
+def script_versions() -> dict[str, str]:
+    global _VERSIONS
+    if _VERSIONS is None:
+        if _VERSIONS_FILE.is_file():
+            raw = json.loads(_VERSIONS_FILE.read_text(encoding="utf-8"))
+            _VERSIONS = {str(k): str(v) for k, v in raw.items() if str(v).startswith("v")}
+        else:
+            _VERSIONS = {}
+    return _VERSIONS
+
+
+def script_version(text: str) -> str:
+    """Return 3DE's bundled script version (e.g. ``'v1.9'``) for ``text``, or ``''``."""
+    vers = script_versions()
+    base = text.split("\t", 1)[0].replace("&&", "&")
+    ver = vers.get(base)
+    if ver:
+        return ver
+    plain = re.sub(r"&(?!&)", "", base)
+    return vers.get(plain, "")
 
 
 def orange(action, on: bool = True):
     """Write this entry (or, given a menu, its title) in 3DE's script orange."""
     a = action.menuAction() if isinstance(action, QMenu) else action
     a.setProperty("orange", bool(on))
+    if isinstance(action, QMenu):
+        return action
+    text = a.text()
+    base, sep, tail = text.partition("\t")
+    if on:
+        ver = script_version(base)
+        a.setProperty("script_version", ver or None)
+        if ver:
+            sc = a.shortcut().toString(QKeySequence.NativeText)
+            if not sc and sep and tail and tail != ver and not tail.startswith(f"{ver}  ("):
+                key = tail[1:-1] if (tail.startswith("(") and tail.endswith(")")) else tail
+                a.setText(f"{base}\t{ver}  ({key})")
+            else:
+                a.setText(f"{base}\t{ver}")
+    else:
+        old = a.property("script_version")
+        a.setProperty("script_version", None)
+        if old and sep:
+            if tail == old:
+                a.setText(base)
+            elif tail.startswith(f"{old}  (") and tail.endswith(")"):
+                a.setText(f"{base}\t{tail[len(old) + 3:-1]}")
     return action
 
 
@@ -30,12 +81,20 @@ def is_orange(action) -> bool:
 
 
 def shortcut_text(action) -> str:
-    """3DE writes shortcuts in brackets: ``(Alt+1)``."""
+    """3DE writes shortcuts in brackets: ``(Alt+1)``, and script versions right-aligned."""
     text = action.text()
     sc = action.shortcut().toString(QKeySequence.NativeText)
-    if not sc and "\t" in text:
-        sc = text.split("\t", 1)[1]
-    return f"({sc})" if sc else ""
+    ver = action.property("script_version") or ""
+    if sc and ver:
+        return f"{ver}  ({sc})"
+    if sc:
+        return f"({sc})"
+    if "\t" not in text:
+        return ver
+    tail = text.split("\t", 1)[1]
+    if ver and (tail == ver or tail.startswith(f"{ver}  (")):
+        return tail
+    return f"({tail})" if tail else ""
 
 
 class MenuPainter(QObject):
@@ -176,6 +235,23 @@ class Style(QProxyStyle):
 
     def __init__(self):
         super().__init__(QStyleFactory.create("Fusion"))
+
+    def sizeFromContents(self, ct, opt, sz, w=None):  # noqa: N802
+        r = super().sizeFromContents(ct, opt, sz, w)
+        if theme.studio() and ct == QStyle.CT_MenuItem and isinstance(w, QMenu):
+            for a in w.actions():
+                if not a.isSeparator() and a.text() == opt.text:
+                    sc = shortcut_text(a)
+                    if sc:
+                        left = a.text().split("\t", 1)[0]
+                        fm = QFontMetrics(w.font())
+                        small = w.font()
+                        small.setPointSizeF(small.pointSizeF() * 0.8)
+                        need = 48 + fm.horizontalAdvance(left) + QFontMetrics(small).horizontalAdvance(sc)
+                        if need > r.width():
+                            r.setWidth(need)
+                    break
+        return r
 
     def polish(self, arg):
         r = super().polish(arg)

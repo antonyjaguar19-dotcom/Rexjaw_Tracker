@@ -70,7 +70,7 @@ def test_view_menu_reference_lines_and_settings(app):
     assert any(a.text() == "Viewport" for a in win.view_menu.actions())
     assert ext["menu"] is not None
     ctx = win.view3d
-    assert ctx.settings.plate_axes is False and ctx.settings.ref_lines is True   # world axes off in Lineup
+    assert ctx.settings.plate_axes is False and ctx.settings.ref_lines is False   # 3DE: no axis lines over the plate by default
     m = QMenu()
     from rexjaw.ui.extensions.viewport_view_menu import build_menu
 

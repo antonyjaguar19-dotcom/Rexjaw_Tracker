@@ -74,7 +74,7 @@ def test_hotkeys_from_the_pool_without_conflicts(app):
     win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
     reg = win.reg
     mine = {a: reg.hotkeys.get(a) for a in reg.actions if a.startswith("track.") and reg.hotkeys.get(a)}
-    pool = {"PgUp", "PgDown", "Ctrl+E", "Ctrl+B", ",", ".", "T", "Shift+T", "Ctrl+T", "Ctrl+.", "K", "Shift+K", "E", "Shift+E", "M", "Ctrl+M", "Ctrl+D", "[", "]",  # M12: Stop moved from Alt+T (menu mnemonic)
+    pool = {"PgUp", "PgDown", "Ctrl+E", "Ctrl+B", ",", ".", "T", "Shift+T", "Ctrl+T", "Ctrl+.", "K", "Shift+K", "E", "Shift+E", "M", "Ctrl+M", "Ctrl+D", "Up", "Down",  # M12: Stop moved from Alt+T (menu mnemonic)
             "Ctrl+Shift+T", "Q", "W", "R", "D", "Y", "A", "S"}
     assert set(mine.values()) <= pool and len(mine) == len(set(mine.values()))
     assert reg.hotkeys.conflicts(list(reg.actions)) == {}
@@ -231,7 +231,7 @@ def test_points_panel_filters_sets_and_batches(app, plate):
     panel = ctl.points_panel
     panel.refresh()
     assert panel.table.rowCount() == 5
-    panel.f_name.setText("Point 1")
+    panel.f_name.setText("1")      # 3DE names new points with numbers
     assert panel.table.rowCount() == 1
     panel.f_name.setText("")
     # named sets

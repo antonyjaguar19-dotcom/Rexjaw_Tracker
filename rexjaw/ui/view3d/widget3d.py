@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication
 
 from rexjaw.core.geometry import heavy, plate_proj, raycast
 from rexjaw.ui.view3d.camera3d import LABELS, ViewCamera
-from rexjaw.ui.view3d.scene_draw import SELECT, build_scene
+from rexjaw.ui.view3d.scene_draw import SELECT, build_scene, draw_mesh_batches, effective_alpha, load_uv_texture
 
 log = logging.getLogger("rexjaw.view3d")
 
@@ -183,24 +183,9 @@ class View3DWidget(QOpenGLWidget):
         self._draw_overlay(painter, dl)
         painter.end()
 
-    def _uv_texture(self, path: str):
-        """The UV Map image of a model (cached), made roughly linear so the view
-        transform shows it as painted."""
-        if not path:
-            return None
-        cache = self.__dict__.setdefault("_uv_cache", {})
-        if path not in cache:
-            try:
-                from rexjaw.core import image_io
-
-                img = image_io.read(path).astype(np.float32)
-                if not path.lower().endswith((".exr", ".hdr")):
-                    img[..., :3] = np.power(np.clip(img[..., :3], 0.0, 1.0), 2.2)
-                cache[path] = img
-            except (OSError, ValueError):
-                log.warning("UV map %s could not be read", path)
-                cache[path] = None
-        return cache[path]
+    def _uv_texture(self, path: str, linearize: bool = False):
+        """The UV Map image of a model (cached); linearize non-EXR/HDR only when a LUT is active."""
+        return load_uv_texture(self.__dict__.setdefault("_uv_cache", {}), path, linearize=linearize)
 
     def _plate_image(self, frame=None):
         vp = self.ctx.window.viewport
@@ -302,10 +287,15 @@ class View3DWidget(QOpenGLWidget):
     def _clip_range(self):
         """The project's clipping planes: Near/Far (F6) in the Orientation
         window, Near/Far (F1/F5) elsewhere (Attribute Editor, Project)."""
+        from rexjaw.core.scene import cm_to_units
+
         p = self.ctx.project
+        u = getattr(p, "units", "cm")
         if getattr(self.ctx.window, "environment", "") == "Orientation":
-            return float(getattr(p, "clip_near_3d", 0.1)), float(getattr(p, "clip_far_3d", 1e6))
-        return float(getattr(p, "clip_near_lineup", 0.1)), float(getattr(p, "clip_far_lineup", 1e6))
+            n, f = getattr(p, "clip_near_3d", 10.0), getattr(p, "clip_far_3d", 1e5)
+        else:
+            n, f = getattr(p, "clip_near_lineup", 10.0), getattr(p, "clip_far_lineup", 1e5)
+        return cm_to_units(n, u), cm_to_units(f, u)     # stored in cm, as 3DE shows them
 
     def _draw_scene(self, dl) -> None:
         r, vc, ctx = self.r, self.vc, self.ctx
@@ -341,42 +331,31 @@ class View3DWidget(QOpenGLWidget):
                 bg = (0.16, 0.17, 0.19, 1.0)        # Hidden Lines: faces in the background hide lines behind
                 r.triangles(mvp, view, m.verts, m.tris, bg, None, 0)
             tex, vcols = st.get("texture", "none"), st.get("vcolors")
-            if st.get("polygons", True) and len(m.tris) and proj_view is None \
-                    and (tex in ("camera_projection", "uv") or vcols is not None):
-                # Texture Mapping (the current plate projected, or an image through the UVs) / Per Vertex Colors
-                alpha = (0.35 if m.display == "transparent" else 1.0) * st.get("alpha", 1.0)
-                tuv = None
-                if tex == "camera_projection":
-                    pv = ctx.camera_view(frame=ctx.frame)
-                    if pv is not None and r.plate.upload(self._plate_image(ctx.frame)):
-                        tuv = plate_proj.texture_coords(pv, m.verts)
-                elif tex == "uv" and st.get("uv") is not None:
-                    img = self._uv_texture(st.get("uv_map", ""))
-                    if img is not None and r.plate.upload(img):
-                        uv = np.asarray(st["uv"], np.float64)
-                        one = np.ones(len(uv))
-                        tuv = np.c_[uv[:, 0], 1.0 - uv[:, 1], one, one]
-                r.triangles(mvp, view, m.verts, m.tris, m.rgba[:3] + (alpha,), tuv, 1,
-                            write_depth=alpha >= 1.0, blend=alpha < 1.0, vcol=vcols)
-                ec = tuple(c * 0.55 for c in edge_col[:3]) + (1.0,) if not m.selected else edge_col
-                if st.get("lines", True):
-                    self._wire(m, mvp, wire, ec, lw)
-                if cull != "off":
-                    from OpenGL import GL
-
-                    GL.glDisable(GL.GL_CULL_FACE)
-                continue
-            if not st.get("polygons", True):
-                pass
-            elif m.display in ("shaded", "transparent") or proj_view is not None or st.get("alpha", 1.0) < 1.0:
-                alpha = (0.35 if m.display == "transparent" else 1.0) * st.get("alpha", 1.0)
-                if proj_view is not None or not m.key:
-                    tuv = plate_proj.texture_coords(proj_view, m.verts) if proj_view is not None else None
-                    r.triangles(mvp, view, m.verts, m.tris, m.rgba[:3] + (alpha,), tuv, 1,
-                                write_depth=alpha >= 1.0, blend=alpha < 1.0)
-                else:       # the same geometry as last time: stays on the GPU
+            mats, tri_mat = st.get("materials") or (), st.get("tri_material")
+            mat_alpha = float(st.get("alpha", 1.0))
+            multi_mat = len(mats) > 1 and tri_mat is not None and len(tri_mat) == len(m.tris)
+            # the model's own setting decides, as 3DE's Show Polygons does: a wireframe model
+            # draws lines only, whatever colours, texture or materials it carries
+            wants_faces = st.get("polygons", True) and len(m.tris) and (
+                proj_view is not None or m.display in ("shaded", "transparent"))
+            if wants_faces:
+                if proj_view is None and tex == "none" and vcols is None and not multi_mat and m.key:
+                    alpha = effective_alpha(m.display, mat_alpha)
                     r.triangles_static(m.key, mvp, view, lambda m=m: m.verts[m.tris.reshape(-1)],
-                                       m.rgba[:3] + (alpha,), write_depth=alpha >= 1.0, blend=alpha < 1.0)
+                                       m.rgba[:3] + (alpha,), write_depth=alpha >= 0.999, blend=alpha < 0.999)
+                else:
+                    eff_tex = "camera_projection" if proj_view is not None else tex
+                    ref_f = (ctx.settings.ref_frame or ctx.frame) if proj_view is not None else ctx.frame
+                    draw_mesh_batches(
+                        r, mvp, view, m.verts, m.tris,
+                        base_rgba=m.rgba, display=m.display, mat_alpha=mat_alpha,
+                        tex_mode=eff_tex, uv_map=st.get("uv_map", ""), uv=st.get("uv"),
+                        vcols=vcols, materials=mats, tri_material=tri_mat,
+                        uv_cache=self.__dict__.setdefault("_uv_cache", {}),
+                        proj_view=proj_view,
+                        proj_view_fn=lambda: ctx.camera_view(frame=ctx.frame),
+                        plate_img_fn=lambda f=ref_f: self._plate_image(f),
+                    )
                 ec = tuple(c * 0.55 for c in edge_col[:3]) + (1.0,) if not m.selected else edge_col
                 if st.get("lines", True):
                     self._wire(m, mvp, wire, ec, lw)
@@ -450,7 +429,7 @@ class View3DWidget(QOpenGLWidget):
 
     def _gizmo(self, p: QPainter) -> None:
         R = self.vc.view_matrix()[:3, :3]
-        o = QPointF(36, self.height() - 36)
+        o = QPointF(self.width() - 40, 44)      # top right: the bottom corners carry 3DE's button columns
         for axis, col, name in ((0, (0.9, 0.3, 0.3, 1), "X"), (1, (0.4, 0.85, 0.35, 1), "Y"),
                                 (2, (0.35, 0.55, 1.0, 1), "Z")):
             d = R[:, axis]
@@ -549,6 +528,7 @@ class View3DWidget(QOpenGLWidget):
         self.ctx.last_3d_pane = self
         self.ctx.moving = True            # Performance Rendering: models as boxes while the view moves
         pos = e.position()
+        self._press_pos = (pos.x(), pos.y())
         alt = bool(e.modifiers() & Qt.AltModifier)
         b = e.button()
         self.sync_camera()
@@ -566,11 +546,13 @@ class View3DWidget(QOpenGLWidget):
                 self._drag = ("tool", pos.x(), pos.y())
             elif self.vc.kind != "camera":
                 self._drag = ("orbit", pos.x(), pos.y())
+            else:
+                self._drag = ("idle", pos.x(), pos.y())
         else:
             super().mousePressEvent(e)
 
     def _pick_lines(self, dl, sx, sy):
-        """Geo objects and constraints under the mouse (on screen, PICK_PX)."""
+        """Geo objects, constraints and cameras under the mouse (on screen, PICK_PX)."""
         from rexjaw.core.geometry.geo import is_geo
 
         cands = []
@@ -581,6 +563,7 @@ class View3DWidget(QOpenGLWidget):
                     cands.append(("geo", m.mesh_id, m.verts[m.edges.reshape(-1)]))
         if getattr(self.ctx, "allow_constraints", False):
             cands += [("constraint", cid, seg) for cid, seg in dl.constraint_segs]
+        cands += [("camera", cid, seg) for cid, seg in getattr(dl, "cam_segs", ())]
         best = None
         for kind, nid, seg in cands:
             scr, ok = self.vc.to_screen(np.asarray(seg).reshape(-1, 3))
@@ -597,13 +580,14 @@ class View3DWidget(QOpenGLWidget):
 
     def _click_select(self, sx, sy, add: bool) -> None:
         hit = self.pick(sx, sy)
+        browser = self.ctx.window.browser
         if hit is None:
             if not add:
                 self.ctx.mesh_selection = []
                 self.ctx.select_points([])
+                browser.select([])
             return
-        browser = self.ctx.window.browser
-        if add and hit[1] in browser.selected_ids():     # Shift toggles
+        if add and hit[1] in browser.selected_ids():     # Shift/Ctrl toggles
             browser.select([i for i in browser.selected_ids() if i != hit[1]])
             self.ctx.mesh_selection = [i for i in self.ctx.mesh_selection if i != hit[1]]
             self.ctx.changed.emit()
@@ -611,10 +595,12 @@ class View3DWidget(QOpenGLWidget):
             if not add:
                 self.ctx.mesh_selection = []
             self.ctx.select_points([hit[1]], add)
-        elif hit[0] == "constraint":
+        elif hit[0] in ("constraint", "camera"):
             if not add:
                 self.ctx.mesh_selection = []
-            browser.select(([*browser.selected_ids()] if add else []) + [hit[1]])
+            cur = browser.selected_ids() if add else []
+            browser.select(list(dict.fromkeys(cur + [hit[1]])))
+            self.ctx.changed.emit()
         else:
             if not add:
                 browser.select([])
@@ -688,19 +674,20 @@ class View3DWidget(QOpenGLWidget):
             pos = e.position()
             self._band = None
             self.sync_camera()
-            add = bool(e.modifiers() & Qt.ShiftModifier)
+            add = bool(e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))
             if abs(pos.x() - x0) + abs(pos.y() - y0) < CLICK_PX:
                 self._click_select(x0, y0, add)
             else:
                 self._band_select(x0, y0, pos.x(), pos.y(), add)
+        elif self._drag is not None and self._drag[0] in ("orbit", "idle"):
+            pos = e.position()
+            px0, py0 = getattr(self, "_press_pos", (pos.x(), pos.y()))
+            if abs(pos.x() - px0) + abs(pos.y() - py0) < CLICK_PX and not (e.modifiers() & Qt.AltModifier):
+                self.sync_camera()
+                add = bool(e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))
+                self._click_select(pos.x(), pos.y(), add)
         self._drag = None
         self.update()
 
     def contextMenuEvent(self, e) -> None:
-        if e.modifiers() & Qt.AltModifier or self._right_moved >= CLICK_PX:
-            return  # a right drag is a dolly
-        builder = getattr(self.ctx, "menu_builder", None)
-        if builder is not None:
-            menu = builder(self)
-            if menu is not None:
-                menu.exec(e.globalPos())
+        e.ignore()  # RC-5: no right-click menu in 3D views (right drag dollies)

@@ -58,6 +58,7 @@ noperspective out float across;
 void main() {
     vec4 a = gl_in[0].gl_Position, b = gl_in[1].gl_Position;
     vec4 ca = gcol[0], cb = gcol[1];
+    if (ca.a < 0.0 || cb.a < 0.0) return;            // a vertex marked unusable (lines_indexed)
     // cut the segment at the near plane, so it can be placed on the screen
     float da = a.z + a.w, db = b.z + b.w;
     if (da <= 0.0 && db <= 0.0) return;
@@ -127,7 +128,7 @@ in vec3 vpos;
 in vec4 vuv;
 in vec4 vc;
 uniform vec4 base;
-uniform int textured;     // 0 shaded, 1 projected plate, 2 |plate - projected| difference
+uniform int textured;     // 0 shaded, 1 projected plate, 2 |plate - projected| difference, 3 UV map
 uniform sampler2D plate;
 uniform sampler2D cur_plate;
 uniform vec2 viewport_px;
@@ -140,7 +141,11 @@ void main() {
     float l = 0.35 + 0.65 * abs(dot(n, normalize(-vpos)));
     vec4 c = vec4((vc.a > 0.5 ? vc.rgb : base.rgb) * l, base.a);
     vec2 tc = vuv.xy / max(vuv.z, 1e-12);
-    if (textured >= 1 && vuv.w > 0.999 && all(greaterThanEqual(tc, vec2(0.0)))
+    if (textured == 3 && vuv.w > 0.999) {
+        vec4 p = texture(plate, fract(tc));
+        vec3 tint = vc.a > 0.5 ? vc.rgb : vec3(1.0);
+        c = vec4(to_display(p.rgb) * tint * l, base.a * p.a);
+    } else if (textured >= 1 && vuv.w > 0.999 && all(greaterThanEqual(tc, vec2(0.0)))
         && all(lessThanEqual(tc, vec2(1.0)))) {
         vec3 p = texture(plate, tc).rgb;
         if (textured == 2) {
@@ -290,6 +295,7 @@ class Renderer:
         self.offscreen = None      # Offscreen, made on first use
         self.vao = GL.glGenVertexArrays(1)
         self.vbo = GL.glGenBuffers(1)
+        self.ebo = GL.glGenBuffers(1)
         self.plate = Texture()     # texture projected onto geometry / shown behind
         self.cur = Texture()       # current plate for the difference compare
         self.lut_tex = GL.glGenTextures(1)
@@ -477,6 +483,31 @@ class Renderer:
         self._state(depth, blend=True)
         GL.glDepthMask(GL.GL_FALSE)      # soft edges must not hide what is drawn later
         GL.glDrawArrays(prim, 0, len(seg))
+        GL.glDepthMask(GL.GL_TRUE)
+
+    def lines_indexed(self, mvp, pts: np.ndarray, edges: np.ndarray, rgba, width: float = 1.0,
+                      valid: np.ndarray | None = None, depth: bool = True) -> None:
+        """lines() for a mesh's edges: the vertices once, the edges as an index
+        buffer (the GPU picks the ends). Vertices with valid False are not drawn,
+        nor are their edges."""
+        if len(pts) == 0 or len(edges) == 0:
+            return
+        col = np.empty((len(pts), 4), np.float32)
+        col[:] = np.asarray(rgba, np.float32)
+        if valid is not None:
+            col[~np.asarray(valid, bool), 3] = -1.0
+        self._upload(np.c_[np.asarray(pts, np.float32), col], [(0, 3), (1, 4)])
+        idx = np.ascontiguousarray(edges, np.uint32).reshape(-1)
+        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.ebo)
+        GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, idx.nbytes, idx, GL.GL_STREAM_DRAW)
+        GL.glUseProgram(self.line)
+        GL.glUniformMatrix4fv(self.u(self.line, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
+        vp = GL.glGetIntegerv(GL.GL_VIEWPORT)
+        GL.glUniform2f(self.u(self.line, "viewport"), float(vp[2]), float(vp[3]))
+        GL.glUniform1f(self.u(self.line, "width"), float(width))
+        self._state(depth, blend=True)
+        GL.glDepthMask(GL.GL_FALSE)
+        GL.glDrawElements(GL.GL_LINES, len(idx), GL.GL_UNSIGNED_INT, None)
         GL.glDepthMask(GL.GL_TRUE)
 
     def points(self, mvp, pts: np.ndarray, rgba: np.ndarray, size: float, depth: bool = True) -> None:

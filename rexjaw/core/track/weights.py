@@ -205,6 +205,16 @@ def frame_weights(point: Point, camera_id: str, frames, xy=None, size=None) -> n
 
 def frame_weight(point: Point, camera_id: str, frame: int, size=None) -> float:
     """Solver weight of a point on one frame (0 when it has no valid position)."""
+    if point.passive:
+        return 0.0
+    t = point.tracks.get(camera_id)
+    if t is None or t.at(int(frame)) is None:
+        return 0.0
+    d = getattr(point, "weighting", {}).get(camera_id)
+    if d is None or not any(d.get(k) for k in ("curve", "timeline", "position", "auto")):
+        # static weight (the views ask this for every point on every frame)
+        w = float(point.weight) if d is None else float(d.get("weight", point.weight))
+        return float(min(MAX_WEIGHT, max(0.0, w)))
     return float(frame_weights(point, camera_id, [int(frame)], None, size)[0])
 
 

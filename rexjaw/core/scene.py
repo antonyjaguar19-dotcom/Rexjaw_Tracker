@@ -48,9 +48,12 @@ STEREO_MODES = ("mono", "primary", "secondary")
 STEREO_POLICIES = ("parallel", "converged", "free")
 STEREO_SIDES = ("left", "right")
 MASK_TYPES = ("auto", "alpha", "luma")
-POINT_3D_COLORS = ("same", "white", "red", "green", "blue", "yellow")
+POINT_3D_COLORS = (
+    "same", "red", "green", "blue", "yellow", "black", "white", "gray",
+    "purple", "cyan", "light_red", "light_green", "light_blue",
+)
 TRIANGULATION = ("default", "strict", "loose")
-POINT_VALID = ("inside_fov", "always")
+POINT_VALID = ("inside_fov", "inside_frame", "always")
 POSTFILTER_MODES = ("off", "smooth", "fourier", "median")
 OVERALL_MOTION = ("off", "three_points")
 MESH_PROXY = ("off", "bounding_box", "points")
@@ -301,7 +304,7 @@ class Camera(Node):
         AttrSpec("layer", "EXR layer", "layer", group="Footage"),
         AttrSpec("first_frame", "First frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
         AttrSpec("last_frame", "Last frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
-        AttrSpec("fps", "Frame rate", "float", "fps", "Footage", minimum=0.1, maximum=1000),
+        AttrSpec("fps", "Frame rate", "float", "", "Footage", minimum=0.1, maximum=1000, decimals=2),
         AttrSpec("frame_offset", "Sync offset", "int", "frames", "Footage", minimum=-1e6, maximum=1e6),
         AttrSpec("sync_rate", "Sync rate", "float", "shot frames/frame", "Footage", minimum=1e-3, maximum=1e3,
                  decimals=4),
@@ -333,14 +336,14 @@ class Camera(Node):
         AttrSpec("ic_chroma_contrast", "Chroma Key Contrast", "float", group="Image controls", minimum=0.0,
                  maximum=1.0, hidden=True),
         AttrSpec("enabled", "Camera Enabled", "bool", group="Camera"),
-        AttrSpec("weight", "Weight", "float", group="Camera", minimum=0.0, maximum=1000.0),
+        AttrSpec("weight", "Weight", "float", group="Camera", minimum=0.0, maximum=1000.0, decimals=4),
         AttrSpec("calc_range_on", "Frame Range Calculation", "bool", group="Camera"),
         AttrSpec("calc_range", "Frame Range", "vec2", group="Camera", decimals=0),
         AttrSpec("proxy", "Proxy Footage", "enum", group="Footage", choices=PROXIES),
         AttrSpec("footage_pattern", "Pattern", "str", group="Footage", readonly=True),
         AttrSpec("frame_step", "Step", "int", group="Footage", minimum=1, maximum=1000),
         AttrSpec("frame_number_base", "First Frame is Frame", "int", group="Footage", minimum=-1e7, maximum=1e7),
-        AttrSpec("shutter_angle", "Shutter Angle", "float", "deg", "Footage", minimum=0.0, maximum=360.0),
+        AttrSpec("shutter_angle", "Shutter Angle", "float", "", "Footage", minimum=0.0, maximum=360.0, decimals=2),
         AttrSpec("image_type", "Image Type", "enum", group="Footage", choices=IMAGE_TYPES),
         AttrSpec("exr_import", "OpenEXR Import", "enum", group="Footage", choices=EXR_IMPORT),
         AttrSpec("sxr_import", "SXR Import", "enum", group="Footage", choices=SXR_IMPORT),
@@ -442,7 +445,7 @@ class Camera(Node):
     enabled: bool = True              # off: left out of the calc
     weight: float = 1.0               # weight of this camera's tracks in the calc
     calc_range_on: bool = False       # calc only calc_range (camera frames)
-    calc_range: tuple[float, float] = (1.0, 100.0)
+    calc_range: tuple[float, float] = (0.0, 0.0)     # (0, 0): the camera's whole range
     proxy: str = "off"                # display at 1:2 / 1:4 / 1:8
     frame_step: int = 1               # playback / tracking step
     frame_number_base: int = 0        # the number the first frame is shown as; 0 = the footage's own numbers
@@ -636,7 +639,7 @@ class Point(Node):
         AttrSpec("mocap_zfilter", "Mocap Z-Depth Filter", "float", group="Solve", minimum=0.0, maximum=1e9),
     )
 
-    color: str = "#ffcc33"
+    color: str = "#ff3333"         # 3DE: new points are Red
     weight: float = 1.0
     passive: bool = False
     survey: str = "free"
@@ -649,12 +652,20 @@ class Point(Node):
     tracks: dict[str, Track2D] = field(default_factory=dict)  # camera id -> track
     errors: dict[str, Curve] = field(default_factory=dict)    # camera id -> per-frame px error
     weighting: dict = field(default_factory=dict)  # camera id -> weight settings (track/weights.py)
-    color3d: str = "same"          # colour of the 3D point in the 3D views
+    color3d: str = "green"         # colour of the 3D point in the 3D views (3DE: Green)
     triangulation: str = "default"  # strict: needs 3 cameras/views far apart; loose: any 2
-    survey_radius: float = 0.0     # approximate survey: how far off the survey position may be
+    survey_radius: float = 10.0    # approximate survey: how far off the survey position may be
     infinite: bool = False         # infinitely distant (stars, horizon): direction only
-    valid_mode: str = "inside_fov"  # always: positions outside the image are used too
-    mocap_zfilter: float = 0.0     # mocap groups: smooth the depth channel (frames), 0 off
+    valid_mode: str = "inside_frame"  # inside_fov: FOV rectangle; always: outside the image too
+    mocap_zfilter: float = 2.0     # mocap groups: smooth the depth channel (frames), 0 off
+
+
+CM_PER_UNIT = {"mm": 0.1, "cm": 1.0, "m": 100.0, "in": 2.54, "ft": 30.48}
+
+
+def cm_to_units(value_cm: float, units: str) -> float:
+    """Project values 3DE keeps in cm (grid size, clipping planes) in scene units."""
+    return float(value_cm) / CM_PER_UNIT.get(units, 1.0)
 
 
 def point_color(pt) -> str:
@@ -817,21 +828,21 @@ class Project(Node):
         _NAME,
         AttrSpec("units", "Scene units", "enum", group="Project", choices=UNITS),
         AttrSpec("notes", "Notes", "str", group="Project"),
-        AttrSpec("point_finetune", "Point Finetuning", "int", group="Calculation Settings", minimum=0, maximum=1000),
-        AttrSpec("min_end_finetune", "Minimum End Finetuning", "int", group="Calculation Settings",
+        AttrSpec("point_finetune", "Point Finetuning", "int", "Passes", group="Calculation Settings", minimum=0, maximum=1000),
+        AttrSpec("min_end_finetune", "Minimum End Finetuning", "int", "Passes", group="Calculation Settings",
                  minimum=0, maximum=10000),
-        AttrSpec("max_end_finetune", "Maximum End Finetuning", "int", group="Calculation Settings",
+        AttrSpec("max_end_finetune", "Maximum End Finetuning", "int", "Passes", group="Calculation Settings",
                  minimum=1, maximum=10000),
-        AttrSpec("zoom_end_finetune", "Max. Zoom Curve End Finetuning", "int", group="Calculation Settings",
+        AttrSpec("zoom_end_finetune", "Max. Zoom Curve End Finetuning", "int", "Passes", group="Calculation Settings",
                  minimum=1, maximum=10000),
-        AttrSpec("grid_size", "Grid Size", "float", group="3D Rendering Settings", minimum=0.0, maximum=1e9),
-        AttrSpec("clip_near_lineup", "Near Clipping Plane (F1/F5)", "float", group="3D Rendering Settings",
+        AttrSpec("grid_size", "Grid Size", "float", "cm", group="3D Rendering Settings", minimum=0.0, maximum=1e9),
+        AttrSpec("clip_near_lineup", "Near Clipping Plane (F1/F5)", "float", "cm", group="3D Rendering Settings",
                  minimum=1e-6, maximum=1e9, decimals=4),
-        AttrSpec("clip_far_lineup", "Far Clipping Plane (F1/F5)", "float", group="3D Rendering Settings",
+        AttrSpec("clip_far_lineup", "Far Clipping Plane (F1/F5)", "float", "cm", group="3D Rendering Settings",
                  minimum=1e-3, maximum=1e12),
-        AttrSpec("clip_near_3d", "Near Clipping Plane (F6)", "float", group="3D Rendering Settings",
+        AttrSpec("clip_near_3d", "Near Clipping Plane (F6)", "float", "cm", group="3D Rendering Settings",
                  minimum=1e-6, maximum=1e9, decimals=4),
-        AttrSpec("clip_far_3d", "Far Clipping Plane (F6)", "float", group="3D Rendering Settings",
+        AttrSpec("clip_far_3d", "Far Clipping Plane (F6)", "float", "cm", group="3D Rendering Settings",
                  minimum=1e-3, maximum=1e12),
         AttrSpec("mblur_samples", "Motionblur Rendering Samples", "int", group="3D Rendering Settings",
                  minimum=2, maximum=64),
@@ -844,19 +855,19 @@ class Project(Node):
     name: str = "Untitled"
     units: str = "cm"
     notes: str = ""
-    point_finetune: int = 0        # extra point-only passes after the calc
+    point_finetune: int = 2        # extra point-only passes after the calc
     min_end_finetune: int = 5      # end bundle: at least this many iterations
-    max_end_finetune: int = 50     # ... and at most this many
-    zoom_end_finetune: int = 50    # end bundle iterations when a zoom curve is solved
-    grid_size: float = 0.0         # 3D grid size in scene units, 0 = automatic
-    clip_near_lineup: float = 0.1
-    clip_far_lineup: float = 1e6
-    clip_near_3d: float = 0.1
-    clip_far_3d: float = 1e6
-    mblur_samples: int = 7
-    line_width: float = 1.0
-    horizon_lines: bool = False
-    horizon_crosses: bool = False
+    max_end_finetune: int = 500    # ... and at most this many
+    zoom_end_finetune: int = 1000   # end bundle iterations when a zoom curve is solved
+    grid_size: float = 10.0        # 3D grid size in scene units, 0 = automatic
+    clip_near_lineup: float = 10.0
+    clip_far_lineup: float = 1e5
+    clip_near_3d: float = 10.0
+    clip_far_3d: float = 1e5
+    mblur_samples: int = 20
+    line_width: float = 1.5
+    horizon_lines: bool = True
+    horizon_crosses: bool = True
     lenses: list[Lens] = field(default_factory=list)
     cameras: list[Camera] = field(default_factory=list)
     groups: list[PointGroup] = field(default_factory=list)
@@ -925,6 +936,13 @@ class Project(Node):
         raise KeyError(f"no node with id {node_id!r}")
 
     def group_of(self, point_id: str) -> PointGroup:
+        where = self.__dict__.get("_where")      # find() remembers each point's place
+        if where is not None and point_id in where:
+            gi, pi = where[point_id]
+            if 0 <= gi < len(self.groups):
+                g = self.groups[gi]
+                if pi < len(g.points) and g.points[pi].id == point_id:
+                    return g
         _, _, parent = self.locate(point_id)
         return self.find(parent)  # type: ignore[return-value]
 
@@ -940,6 +958,28 @@ class Project(Node):
                 if s.kind == "ref" and getattr(n, s.name) == node_id:
                     out.append((n, s.name))
         return out
+
+    def next_point_name(self, group: "PointGroup | None" = None) -> str:
+        """3DE names a new point with the next number in its point group, two
+        digits at least: "01" in an empty group, "151" when it has 150 points."""
+        pts = list(group.points) if group is not None else list(self.points())
+        taken = {n.name for n in pts}
+        i = len(pts) + 1
+        while f"{i:02d}" in taken:
+            i += 1
+        return f"{i:02d}"
+
+    TDE_BASE = {"lens": "lens", "group": "pgroup", "camera": "seq"}
+
+    def tde_name(self, kind: str, base: str = "") -> str:
+        """3DE's name for a new lens / point group / camera: lens#2, pgroup#3,
+        seq#2 (the next number after the ones there are)."""
+        base = base or self.TDE_BASE.get(kind, kind)
+        taken = {n.name for n in self.iter_nodes() if n.KIND == kind}
+        i = len(taken) + 1
+        while f"{base}#{i}" in taken:
+            i += 1
+        return f"{base}#{i}"
 
     def unique_name(self, kind: str, base: str) -> str:
         taken = {n.name for n in self.iter_nodes() if n.KIND == kind}

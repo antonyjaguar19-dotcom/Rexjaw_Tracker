@@ -29,7 +29,7 @@ from rexjaw.ui.view3d.context import get_context
 
 log = logging.getLogger("rexjaw.view3d")
 
-BAR_H = 24
+BAR_H = 28
 
 
 class DragField(QWidget):
@@ -69,21 +69,22 @@ class DragField(QWidget):
             h = 5 if i % 5 == 0 else 3
             p.drawLine(QPointF(x, self.height() - 1), QPointF(x, self.height() - 1 - h))
         enabled = self.value is not None
-        p.setPen(QColor(232, 232, 232) if enabled else QColor(130, 132, 136))
+        # 3DE: a large label and value, centred on the slider's triangle marker
         f = QFont(self.font())
         f.setItalic(True)
+        f.setPixelSize(max(10, self.height() - 5))
         p.setFont(f)
+        fm = p.fontMetrics()
         txt = self.text()
-        tw = p.fontMetrics().horizontalAdvance(txt)
-        tx = 6 if self.key == "roll" else (w - tw) / 2 if self.key == "focal" else w - tw - 6
-        p.drawText(QPointF(tx, self.height() / 2 + 4), txt)
-        # the drag handle (triangle) next to the text
-        hx = tx + tw + 8 if self.key == "roll" else tx - 10
-        tri = QPolygonF([QPointF(hx - 4, self.height() / 2 + 4), QPointF(hx + 4, self.height() / 2 + 4),
-                         QPointF(hx, self.height() / 2 - 4)])
+        tw = fm.horizontalAdvance(txt)
+        h = self.height()
+        hx = w / 2.0                                  # the marker sits in the middle
+        tri = QPolygonF([QPointF(hx - 5, h - 2), QPointF(hx + 5, h - 2), QPointF(hx, h - 10)])
         p.setPen(QPen(QColor(220, 220, 220) if enabled else QColor(120, 120, 120), 1))
         p.setBrush(Qt.NoBrush)
         p.drawPolygon(tri)
+        p.setPen(QColor(232, 232, 232) if enabled else QColor(130, 132, 136))
+        p.drawText(QPointF((w - tw) / 2.0, (h + fm.ascent() - fm.descent()) / 2.0 - 1), txt)
 
     def mousePressEvent(self, e) -> None:
         if e.button() != Qt.LeftButton or self.value is None:
@@ -136,7 +137,7 @@ class LineupBar(QWidget):
         lay.setSpacing(10)
         self.roll_edit = QLineEdit(self)          # 3DE: the roll as a number, left of the sliders
         self.roll_edit.setObjectName("lineupRollField")
-        self.roll_edit.setFixedWidth(80)
+        self.roll_edit.setFixedWidth(120)
         self.roll_edit.setFixedHeight(BAR_H - 4)
         self.roll_edit.setValidator(QDoubleValidator(-360.0, 360.0, 4, self.roll_edit))
         self.roll_edit.setToolTip("Camera roll in degrees: type a value and press Enter")

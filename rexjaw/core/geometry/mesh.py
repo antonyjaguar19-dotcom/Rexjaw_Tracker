@@ -26,6 +26,14 @@ INT_PARAMS = {"divisions", "segments", "rings"}
 
 
 @dataclass
+class Material:
+    name: str = ""
+    kd: tuple[float, float, float] = (0.8, 0.8, 0.8)   # diffuse RGB 0..1
+    alpha: float = 1.0                                 # opacity 0..1 (d / 1-Tr)
+    map_kd: str = ""                                   # resolved diffuse texture file path
+
+
+@dataclass
 class MeshData:
     vertices: np.ndarray                      # (N, 3) float64, mesh-local
     tris: np.ndarray                          # (M, 3) int
@@ -34,6 +42,8 @@ class MeshData:
     uv: np.ndarray | None = None
     parts: list[str] = field(default_factory=list)
     colors: np.ndarray | None = None          # (N, 3) per vertex colours 0..1 (OBJ "v x y z r g b")
+    materials: list[Material] = field(default_factory=list)
+    tri_material: np.ndarray | None = None    # (M,) int index into `materials`, or None
 
     @classmethod
     def from_polygons(cls, vertices, polygons, name: str = "") -> "MeshData":

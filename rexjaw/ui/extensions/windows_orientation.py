@@ -149,7 +149,7 @@ class OrientationWindow(ControlWindow):
         self._add("or.manip_smaller", "Decrease", lambda: self.manip_size(0.8))
         self._add("or.manip_reset", "Reset", lambda: self.manip_size(0.0))
         self._add("or.bake_scene", "Bake Scene", self.bake_scene, **s)
-        self._add("or.to_surveyed", "Convert To Surveyed", self.convert_to_surveyed, **s)
+        self._add("or.to_surveyed", "Convert To Surveyed", self.convert_to_surveyed, key="Alt+Q", **s)
         self._add("or.copy_mocap", "Copy Mocap Animation Data...", self.copy_mocap, **s)
         self._add("or.distance", "Display Distance", self.display_distance, **s)
         self._add("or.dup_survey", "Duplicate Survey Points", self.duplicate_survey, **s)
@@ -159,7 +159,7 @@ class OrientationWindow(ControlWindow):
         self._add("or.cone", "Cone", lambda: self.reg["view3d.add_cone"].trigger())
         self._add("or.skinning", "Advanced Skinning...", self.skinning)
         self._add("or.blocking", "Blocking Objects...", self.blocking)
-        self._add("or.delete_models", "Delete...", self.delete_models)
+        self._add("or.delete_models", "Delete...", self.delete_models, key="Delete")
         self._add("or.snap_to_point", "Snap To Point", self.snap_to_point)
         self._add("or.align_global", "Align To Global Space", self.align_global)
         self._add("or.setup_uv", "Setup UV Coordinates...", self.setup_uv)
@@ -254,12 +254,18 @@ class OrientationWindow(ControlWindow):
             ("Align Multiple Points", [f"or.alignm.{k}" for k, _t in PLANES], True), None,
             "view3d.scale", "view3d.transform",
             ("Align 2 Points To Negative Axis", ["view3d.set_axis_negx", "view3d.set_axis_negy",
-                                                 "view3d.set_axis_negz"])])
+                                                 "view3d.set_axis_negz"]),
+            None, P("Select All", "view3d.select_all"), P("Deselect All", "view3d.deselect_all"),
+            P("Invert Selection", "view3d.invert_selection"), None,
+            "view3d.ground", "view3d.manipulator",
+            ("Scene manipulator tool", ["view3d.scene_move", "view3d.scene_rotate", "view3d.scene_scale"])])
+        from rexjaw.ui.menu_look import orange
+
         plane = P("Plane", "view3d.add_plane")
         lidar = P("Import Raw LIDAR Scan...", "view3d.import_geometry")
         for a in (plane, lidar):
             if a is not None:
-                a.setProperty("orange", True)
+                orange(a)
         models = self._menu("3D Models", [
             ("Create", [P("Import Obj File...", "view3d.import_geometry"), "view3d.add_cube", "or.cone",
                         "view3d.add_cylinder", "view3d.add_sphere", lidar, plane]),
@@ -270,7 +276,13 @@ class OrientationWindow(ControlWindow):
             "or.merge_models", "or.pivot_origin", "or.pivot_point", "or.reload_models", "or.subdivide",
             "lu.toggle_survey", None,
             ("Model Tool", ["model.select", "model.move", "model.rotate", "model.scale", "model.show_hidden"]),
-            ("Snap Points", ["view3d.snap_closest", "view3d.snap_ray"])])
+            ("Snap Points", ["view3d.snap_closest", "view3d.snap_ray"]),
+            ("Project 2D Points", ["lineup.project", "lineup.project_survey", "lineup.show_projected"]),
+            ("Extract", ["lineup.extract_vertex", "lineup.extract_edge", "lineup.extract_face"]),
+            ("Lineup and projection", ["view3d.lineup", "view3d.lineup_align", "view3d.lineup_align_scale",
+                                       "view3d.lineup_undo_point", "view3d.lineup_clear", "view3d.project_plate",
+                                       "view3d.overlay_cycle", "view3d.compare_cycle", "view3d.flicker",
+                                       "view3d.ref_frame"])])
         geo = self._menu("Geo", [
             ("Create", ["or.geo_strip", "or.geo_loop", "or.geo_locators", "or.geo_cross"]),
             "or.geo_delete", "or.geo_select_all", None,
@@ -297,7 +309,16 @@ class OrientationWindow(ControlWindow):
             ("Show 3D Models", ["or.models.none", "or.models.current", "or.models.all"]),
             ("Show Geo", ["or.geo.none", "or.geo.current", "or.geo.all"]),
             "or.constraints", None,
-            "mt.hide_selected", "mt.unhide_all", "mt.unhide_selected"])
+            "mt.hide_selected", "mt.unhide_all", "mt.unhide_selected", None,
+            "view3d.frame_selected", "view3d.frame_all"])
+        views = getattr(getattr(self.w, "view3d", None), "views", None)
+        if views is not None:
+            split_m = view.addMenu("Split and display")
+            def _fill_or_split():
+                split_m.clear()
+                views.fill_view_menu(split_m)
+            split_m.aboutToShow.connect(_fill_or_split)
+            _fill_or_split()
         options = self._menu("Options", [
             P("Allow Selection of Points", "view3d.select_tracks"),
             P("Allow Selection of 3D Models", "view3d.select_geo"), "or.allow_geo", "or.allow_constr"])
@@ -307,7 +328,7 @@ class OrientationWindow(ControlWindow):
         """3DE's order: Edit  3D Models  Geo  Constraints  View  Options  Config."""
         if self._menus is None:
             self._build()
-        cfg = getattr(self.w, "config_menu", None)
+        cfg = getattr(self.w, "view_config_menu", None) or getattr(self.w, "config_menu", None)
         return list(self._menus) + ([cfg] if cfg else [])
 
     # ----------------------------------------------------------- functions
@@ -568,7 +589,10 @@ class OrientationWindow(ControlWindow):
         from rexjaw.core.geometry.loader import geometry_of
         from rexjaw.core.scene import Mesh
 
-        m = Mesh(name=self.project.unique_name("mesh", name), source="inline:", geometry=geometry_of(data))
+        from rexjaw.api import TDE_MODEL_LOOK
+
+        m = Mesh(name=self.project.unique_name("mesh", name), source="inline:", geometry=geometry_of(data),
+                 **TDE_MODEL_LOOK)
         if M is not None:
             m.translate = tuple(float(v) for v in M[:3, 3])
             m.rotate = tuple(float(v) for v in T.matrix_to_euler(M[:3, :3], "ZXY"))

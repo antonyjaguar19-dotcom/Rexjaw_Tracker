@@ -59,7 +59,7 @@ def test_it_is_its_own_panel_in_3de_s_environments(win):
 def test_menus_as_3de(win):
     d = win.curves.dock_deviation
     assert [a.text() for a in d.pane_menu.actions()] == ["Edit", "Options", "Config", "Find"]
-    title = [a.text() for a in d.title_menu.actions() if a.text()]
+    title = [a.text().split("\t")[0] for a in d.title_menu.actions() if a.text()]
     assert title == ["Reset View", "Show Point Deviation Curves", "Show Point Weight Curves",
                      "Show Average Deviation Curve", "Show Deviation Value",
                      "Recalculate Point Deviation...", "Reset Deviation Curves..."]     # + 3DE's scripts
@@ -68,7 +68,7 @@ def test_menus_as_3de(win):
                                                    "Non-Hidden Points Only", "All Points"]
     assert subs["Show Point Weight Curves"] == ["None", "Selected Points Only", "All Points"]
     menus = {a.text(): a.menu() for a in d.pane_menu.actions()}
-    edit = [a.text() for a in menus["Edit"].actions() if a.text()]
+    edit = [a.text().split("\t")[0] for a in menus["Edit"].actions() if a.text()]
     assert edit == ["Delete CVs", "Set CVs to", "Flatten Tangents", "Smooth Tangents", "Edit Curve Keys..."]
     cvs = next(a.menu() for a in menus["Edit"].actions() if a.menu())
     assert [a.text() for a in cvs.actions()] == ["Smooth", "Broken", "Linear"]

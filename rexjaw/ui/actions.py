@@ -85,7 +85,7 @@ class ActionRegistry:
     def alias(self, action_id: str, default: str) -> QAction:
         """A second shortcut for an action, listed on its own in the hotkey editor."""
         act = self.actions[action_id]
-        return self.add(f"{action_id}.2", f"{act.text().replace('&', '')} (Second Shortcut)", act.trigger,
+        return self.add(f"{action_id}.2", f"{self.label(action_id)} (Second Shortcut)", act.trigger,
                         default=default)
 
     def __getitem__(self, action_id: str) -> QAction:
@@ -151,6 +151,18 @@ class ActionRegistry:
         return None
 
     def dispatch(self, key: str) -> None:
+        if key.lower() == "ctrl+a":
+            from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+
+            focus = QApplication.focusWidget()
+            under = QApplication.widgetAt(QCursor.pos())
+            txt = (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)
+            target = focus if isinstance(focus, txt) and (under is None or isinstance(under, txt) or under is focus) else None
+            if isinstance(target, QAbstractSpinBox):
+                target = target.lineEdit()
+            if target is not None and hasattr(target, "selectAll"):
+                target.selectAll()
+                return
         aid = self.pick(key)
         if aid is not None:
             self.actions[aid].trigger()
@@ -163,4 +175,5 @@ class ActionRegistry:
                               + " or the ".join(places), 4000)
 
     def label(self, action_id: str) -> str:
-        return self.actions[action_id].text().replace("&", "")
+        base = self.actions[action_id].text().split("\t", 1)[0]
+        return base.replace("&&", "\0").replace("&", "").replace("\0", "&")

@@ -285,10 +285,15 @@ def test_parameter_adjustment_buttons(shot, monkeypatch):
     w = shot.extensions["adjust_window"]["window"]
     runs = []
     monkeypatch.setattr(w, "start", lambda *a, **k: runs.append((w.mode.currentData(), [r.key for r in w.ranges()])))
-    w.brute_force_all()
-    w.adjust()
+    assert w.table.rowCount() == 0         # only parameters set to Adjust appear
     key = f"{shot.session.project.lenses[0].id}:focal_mm"
-    assert runs == [("brute", [key]), ("straight", [key])]
+    w.set_param(key, True)
+    w.brute_force_all()
+    assert runs == [] and w.ranges()[0].method == "brute"
+    w.adaptive_all()
+    assert runs == [] and w.ranges()[0].method == "adaptive"
+    w.b_start.click()
+    assert runs and runs[0][1] == [key]
     w.tabs.setCurrentIndex(2)
     assert w.table.isRowHidden(w.row_of(key))
     w.close()
@@ -336,10 +341,10 @@ def test_adjust_starts_from_the_project_not_the_unused_search(shot, monkeypatch)
         shown_values = {key: cur + 7.0}
     w.result = type("R", (), {"best": _Best()})()
     starts = []
-    monkeypatch.setattr(w, "start", lambda *a, **k: starts.append(
-        w.table.cellWidget(w.row_of(key), 3).value()))
+    monkeypatch.setattr(w, "start", lambda *a, **k: starts.append(w.ranges()[0].start))
     w.set_param(key, True)
-    w.adjust()
+    w.reload()
+    w.b_start.click()
     assert starts == [pytest.approx(cur)]
     w.result = None
     w.close()
@@ -358,6 +363,8 @@ def test_panels_have_their_own_menus(win):
         spec = [t.lstrip("*") for t, _ in PANE_MENUS[name] if t != "@"]     # "@": the panel name's own menu
         assert titles == spec[:len(titles)] and titles, name
         for m in bar.actions():
+            if m.text() == "Config":
+                continue        # Config actions bind to their own pane/dock target
             for a in m.menu().actions():
                 if not a.isSeparator() and a.menu() is None:
                     assert a in win.reg.actions.values(), (name, a.text())

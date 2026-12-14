@@ -16,8 +16,8 @@ import copy
 import numpy as np
 
 from rexjaw.core.commands import Command, SetAttr, SetCurve, SetData
-from rexjaw.core.lens import focal_at, get_model, lens_params
-from rexjaw.core.lens.dynamic import evaluate_table, new_table
+from rexjaw.core.lens import focal_at, focus_at, get_model, lens_params
+from rexjaw.core.lens.dynamic import BY, evaluate_table, new_table
 from rexjaw.core.scene import Curve, Lens
 
 MODES = ("static", "animated", "dynamic")
@@ -90,7 +90,7 @@ def set_param_commands(lens: Lens, name: str, value: float, frame: int, camera=N
     if mode == "dynamic":
         dyn = copy.deepcopy(lens.dynamic)
         dyn[name] = table_with_value(dyn[name], focal_at(camera, lens, frame),
-                                     float(lens.value("focus_m", frame)), value)
+                                     focus_at(camera, lens, frame), value)
         return [SetData(lens.id, "dynamic", dyn, f"Set {name}")]
     dist = dict(lens.distortion)
     dist[name] = float(value)
@@ -123,7 +123,7 @@ def set_mode_commands(lens: Lens, name: str, mode: str, frame: int, camera=None,
         cmds.append(SetCurve(lens.id, f"dist:{name}", Curve([int(frame)], [value])))
     else:
         dyn = {k: v for k, v in lens.dynamic.items() if k != name}
-        dyn[name] = new_table(by, value, focal_at(camera, lens, frame), float(lens.value("focus_m", frame)))
+        dyn[name] = new_table(by, value, focal_at(camera, lens, frame), focus_at(camera, lens, frame))
         cmds.append(SetData(lens.id, "dynamic", dyn))
         want = _merge_mode(getattr(lens, "dynamic_mode", "off"), by)
         if want != getattr(lens, "dynamic_mode", "off"):       # Dynamic Lens Distortion follows the tables
@@ -184,11 +184,63 @@ def apply_values_commands(lens: Lens, values: dict[str, float], frame: int, came
             cmds.append(SetCurve(lens.id, ch, _key_curve(lens.curves.get(ch), int(frame), float(v))))
         elif mode == "dynamic":
             dyn[name] = table_with_value(dyn[name], focal_at(camera, lens, frame),
-                                         float(lens.value("focus_m", frame)), float(v))
+                                         focus_at(camera, lens, frame), float(v))
         else:
             dist[name] = float(np.float64(v))
     if dist != lens.distortion:
         cmds.append(SetData(lens.id, "distortion", dist))
     if dyn != lens.dynamic:
         cmds.append(SetData(lens.id, "dynamic", dyn))
+    return cmds
+
+
+def _dynamic_key_frames(camera, lens: Lens, frame: int) -> list[int]:
+    frames = {int(frame)}
+    for node, chans in ((camera, ("focal", "focus_m")), (lens, ("focal_mm", "focus_m"))):
+        if node is None:
+            continue
+        for ch in chans:
+            c = node.curves.get(ch)
+            if c is not None and len(c):
+                frames.update(int(f) for f in c.frames)
+    return sorted(frames)
+
+
+def create_dynamic_stop_commands(lens: Lens, names: list[str] | None, frame: int,
+                                 camera=None) -> list[Command]:
+    """Ensure a dynamic distortion table exists for each parameter in `names`
+    (seeded from existing focal/focus keyframes when newly created) and add a
+    stop at `frame`'s current focal / focus distance."""
+    by = getattr(lens, "dynamic_mode", "off")
+    if by not in BY:
+        by = "focal"
+    model = get_model(getattr(lens, "model", "none"))
+    if not names:
+        names = [model.params[0].name] if model.params else []
+    if not names:
+        return []
+    dyn = copy.deepcopy(lens.dynamic)
+    frames = _dynamic_key_frames(camera, lens, frame)
+    for name in names:
+        params = lens_params(lens, frame, camera)
+        val0 = float(params.get(name, lens.distortion.get(name, 0.0)))
+        if name not in dyn:
+            fl0 = focal_at(camera, lens, frames[0])
+            fo0 = focus_at(camera, lens, frames[0])
+            t = new_table(by, val0, fl0, fo0)
+            for f in frames:
+                t = table_with_value(t, focal_at(camera, lens, f), focus_at(camera, lens, f), val0)
+            dyn[name] = t
+        else:
+            t = dyn[name]
+            fl = focal_at(camera, lens, frame)
+            fo = focus_at(camera, lens, frame)
+            val = float(evaluate_table(t, fl, fo))
+            dyn[name] = table_with_value(t, fl, fo, val)
+    if dyn == lens.dynamic:
+        return []
+    cmds: list[Command] = [SetData(lens.id, "dynamic", dyn, "Create dynamic distortion stop")]
+    want = _merge_mode(getattr(lens, "dynamic_mode", "off"), by)
+    if want != getattr(lens, "dynamic_mode", "off"):
+        cmds.append(SetAttr(lens.id, "dynamic_mode", want))
     return cmds

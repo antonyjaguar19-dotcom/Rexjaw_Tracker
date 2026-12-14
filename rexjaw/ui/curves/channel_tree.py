@@ -142,7 +142,7 @@ class ChannelTree(QWidget):
     def _rotpos(self, node, chs: list[str]) -> list[str]:
         from rexjaw.core.curves.channels import GLOBAL, RAW
 
-        motion = ("tx", "ty", "tz", "rx", "ry", "rz")
+        motion = ("tx", "ty", "tz", "rx", "ry", "rz", "focal")
         if self.show_global and node.KIND == "group" and getattr(node, "kind", "") == "object":
             chs = [GLOBAL + c if c in motion else c for c in chs]
         if self.show_raw and self.show_filtered:
@@ -179,7 +179,11 @@ class ChannelTree(QWidget):
             any_lockable = False
             for ch in chs:
                 ref = ChannelRef(node.id, ch)
-                ci = QTreeWidgetItem([channel_name(p, ch), ""])
+                from rexjaw.ui.attribute_editor import channel_display_factor
+
+                _f, unit = channel_display_factor(ch)
+                label = channel_name(p, ch) + (f" ({unit})" if unit else "")
+                ci = QTreeWidgetItem([label, ""])
                 ci.setData(0, REF_ROLE, ref)
                 has = read(p, ref) is not None
                 col = QColor(channel_color(ch))

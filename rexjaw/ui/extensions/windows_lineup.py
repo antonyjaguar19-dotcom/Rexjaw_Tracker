@@ -219,7 +219,8 @@ class LineupWindow(ControlWindow):
             "mt.point_defaults", "mt.distortion_values", "mt.edit_tracks", "lu.objectpg_z", "mt.reel_in_frame",
             "mt.reel_in", "lu.remove_calc_status", "mt.reverse_reel", "lu.rotomation", "mt.set_fov_mask",
             "mt.set_fov", "lu.toggle_survey", "lu.trans_poses", ("Nudge Tool", ["mt.nudge_settings"], True),
-            None, P("Match Current Frame + Focal Length", "lineup.from_survey_focal")])
+            None, P("Match Current Frame + Focal Length", "lineup.from_survey_focal"),
+            None, "mt.select_all", "mt.deselect_all", "mt.invert_selection"])
         geo_over = ("Geometry Over Plate", ["view3d.overlay_cycle", "view3d.compare_cycle", "view3d.flicker",
                                             "view3d.wipe_left", "view3d.wipe_right", "view3d.ref_frame"])
         view = self._menu("View", [
@@ -259,7 +260,7 @@ class LineupWindow(ControlWindow):
         if self._menus is None:
             self._build()
         edit, view, options, calc = self._menus
-        cfg = getattr(self.w, "config_menu", None)
+        cfg = getattr(self.w, "view_config_menu", None) or getattr(self.w, "config_menu", None)
         return [edit, view, options] + ([cfg] if cfg else []) + [calc]
 
     # ----------------------------------------------------------- functions

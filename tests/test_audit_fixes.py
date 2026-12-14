@@ -199,7 +199,7 @@ def test_outliers_drawer_swing_playback_and_timedeck_markers(win):
     strip.reload()
     assert strip.rootframes[0] == win.playback.frame
     assert win.playback.frame in strip.pose_frames
-    assert "[ROOTFRAME A]" in win.status_line.text()
+    assert "(ROOTFRAME A)" in win.status_line.text()
     strip.grab()
 
 

@@ -243,7 +243,8 @@ def proxy(md: MeshData, max_tris: int) -> MeshData:
     V = np.asarray(md.vertices, np.float64)
     if not len(md.tris) and not len(md.edges):            # point cloud: every n-th point
         idx = np.arange(0, len(V), int(np.ceil(len(V) / max_tris)))
-        out = MeshData(V[idx], md.tris[:0], md.edges[:0], md.name)
+        cols = md.colors[idx] if md.colors is not None and len(md.colors) == len(V) else None
+        out = MeshData(V[idx], md.tris[:0], md.edges[:0], md.name, colors=cols)
         c[("proxy", max_tris)] = out
         c[("source", id(out))] = idx
         return out
@@ -272,7 +273,9 @@ def proxy(md: MeshData, max_tris: int) -> MeshData:
     if len(E):
         E = np.sort(E, 1)
         E = np.unique(E[E[:, 0] != E[:, 1]], axis=0)
-    out = MeshData(V[first], T, E, md.name)
+    uv = md.uv[first] if md.uv is not None and len(md.uv) == len(V) else None
+    col = md.colors[first] if md.colors is not None and len(md.colors) == len(V) else None
+    out = MeshData(V[first], T, E, md.name, uv=uv, colors=col)
     c[("proxy", max_tris)] = out
     c[("source", id(out))] = first
     return out

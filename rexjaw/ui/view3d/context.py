@@ -42,11 +42,11 @@ class Settings:
     frame_lines: bool = True       # Lineup (F5): dashed field-of-view lines with size, camera and focal
     lineup_bar: bool = True        # Lineup (F5): Camera Roll / Focal Length / Distortion bar under the plate
     plate_axes: bool = False       # Lineup (F5): world axes drawn over the plate
-    ref_lines: bool = True         # Lineup (F5): world X (red), Y (green), Z (blue) axis lines through the origin
-    horizon: bool = True           # Lineup (F5): green horizon line and the distant lines just below it
-    sky_markers: bool = True       # Lineup (F5): crosses on the sky and dots on the ground, every few degrees
+    ref_lines: bool = False        # Lineup (F5): world X (red), Y (green), Z (blue) axis lines through the origin
+    horizon: bool = False          # Lineup (F5): green horizon line and the distant lines just below it
+    sky_markers: bool = False      # Lineup (F5): crosses on the sky and dots on the ground, every few degrees
     grid_far: bool = True          # Lineup (F5): grid lines out to the horizon (off: end the grid where its lines get closer than 8 px)
-    lineup_hints: bool = True      # Lineup (F5): mouse hint line and drag read-out
+    lineup_hints: bool = False     # Lineup (F5): mouse hint line and drag read-out (RexJaw extra, off as 3DE draws no text there)
     show_tracks: bool = True       # 2D view: track markers
     grid_color: str = "#cd3c3c"    # look of the grid over the plate
     grid_opacity: float = 0.82
@@ -70,10 +70,11 @@ class Settings:
                     setattr(s, f.name, type(getattr(s, f.name))(data["settings"][f.name]))
                 except (TypeError, ValueError):
                     pass
-        if s.overlay_mode not in OVERLAY_MODES:
+        # the plate projection and the compare modes are lineup checks for the moment:
+        # a new session starts as 3DE does, each model drawn by its own settings
+        if s.overlay_mode not in OVERLAY_MODES or s.overlay_mode == "projected":
             s.overlay_mode = "wireframe"
-        if s.compare not in COMPARE_MODES:
-            s.compare = "off"
+        s.compare = "off"
         return s
 
 
@@ -188,13 +189,69 @@ class View3DContext(QObject):
         self.changed.emit()
 
     def browser_selected(self, ids: list[str]) -> None:
-        """A model picked in the Object Browser is the selected model in 3D."""
+        """A model picked in the Object Browser is the selected model in 3D;
+        user-driven selection clears meshes when non-meshes are chosen, whereas
+        programmatic browser.select([pid]) preserves mesh selection for snap."""
         if self._syncing:
             return
         meshes = [m.id for m in self.project.meshes if m.id in set(ids)]
-        if meshes and meshes != self.mesh_selection:
+        prog = getattr(self.window.browser, "_programmatic_select", False)
+        if (meshes or not ids or not prog) and meshes != self.mesh_selection:
             self.mesh_selection = meshes
             self.changed.emit()
+
+    def _selectable_ids(self) -> tuple[list[str], list[str]]:
+        """Visible/selectable (non_mesh_ids, mesh_ids) in the 3D scene."""
+        from rexjaw.core.geometry.geo import is_geo
+
+        s = self.settings
+        p = self.project
+        pts = [q.id for q in p.points() if q.solved] if s.select_tracks else []
+        mids: list[str] = []
+        for m in p.meshes:
+            if m.display == "hidden":
+                continue
+            if is_geo(m):
+                if self.allow_geo:
+                    mids.append(m.id)
+            elif s.select_geo:
+                mids.append(m.id)
+        others = list(pts)
+        if self.allow_constraints:
+            others += [c.id for c in p.constraints]
+        return others, mids
+
+    def select_all(self) -> None:
+        others, mids = self._selectable_ids()
+        self.mesh_selection = list(mids)
+        self._syncing = True
+        try:
+            self.window.browser.select(list(dict.fromkeys(others + mids)))
+        finally:
+            self._syncing = False
+        self.changed.emit()
+
+    def deselect_all(self) -> None:
+        self.mesh_selection = []
+        self._syncing = True
+        try:
+            self.window.browser.select([])
+        finally:
+            self._syncing = False
+        self.changed.emit()
+
+    def invert_selection(self) -> None:
+        others, mids = self._selectable_ids()
+        cur = set(self.window.browser.selected_ids()) | set(self.mesh_selection)
+        new_others = [i for i in others if i not in cur]
+        new_mids = [i for i in mids if i not in cur]
+        self.mesh_selection = new_mids
+        self._syncing = True
+        try:
+            self.window.browser.select(list(dict.fromkeys(new_others + new_mids)))
+        finally:
+            self._syncing = False
+        self.changed.emit()
 
     # ---------------------------------------------------- model tools (Maya keys)
 

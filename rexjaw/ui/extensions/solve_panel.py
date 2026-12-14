@@ -20,7 +20,7 @@ import re
 import time
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QThread, Signal, QPointF
+from PySide6.QtCore import QLineF, QObject, QPointF, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QColor, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
@@ -644,25 +644,37 @@ def _overlay(window, panel: SolverPanel):
         pen_p.setWidthF(1.2)
         pen_e = QPen(QColor("#ff3b30"))
         pen_e.setWidthF(1.0)
-        tv = [None if t is None else vp.plate_to_view(np.array([t], np.float64))[0] for t in tracked]
-        painter.setRenderHint(painter.RenderHint.Antialiasing, True)
-        for (u, v), t, good in zip(uv, tv, ok):
-            if not good or not np.isfinite(u) or not np.isfinite(v):
+        # one call per pen for all points (playback draws this every frame)
+        has = np.array([t is not None for t in tracked])
+        T = np.full((len(tracked), 2), np.nan)
+        if has.any():
+            T[has] = vp.plate_to_view(np.array([t for t in tracked if t is not None], np.float64))
+        good = ok & np.all(np.isfinite(uv), 1)
+        sx, sy = xf.sx, xf.sy
+        W_ = np.c_[xf.ww / 2 + (uv[:, 0] - xf.cx) * sx, xf.wh / 2 + (uv[:, 1] - xf.cy) * sy]
+        Tw = np.c_[xf.ww / 2 + (T[:, 0] - xf.cx) * sx, xf.wh / 2 + (T[:, 1] - xf.cy) * sy]
+        crosses, errs = [], []
+        for (wx, wy), (tx, ty), g in zip(W_.tolist(), Tw.tolist(), good.tolist()):
+            if not g:
                 continue
-            wx, wy = xf.image_to_widget(float(u), float(v))
-            painter.setPen(pen_p)
-            painter.drawLine(QPointF(wx - 4, wy), QPointF(wx + 4, wy))
-            painter.drawLine(QPointF(wx, wy - 4), QPointF(wx, wy + 4))
-            if t is not None and np.all(np.isfinite(t)):
-                tx, ty = xf.image_to_widget(float(t[0]), float(t[1]))
-                painter.setPen(pen_e)
-                painter.drawLine(QPointF(wx, wy), QPointF(tx, ty))
+            crosses.append(QLineF(wx - 4, wy, wx + 4, wy))
+            crosses.append(QLineF(wx, wy - 4, wx, wy + 4))
+            if tx == tx and ty == ty:                 # not NaN
+                errs.append(QLineF(wx, wy, tx, ty))
+        painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+        painter.setPen(pen_p)
+        painter.drawLines(crosses)
+        painter.setPen(pen_e)
+        painter.drawLines(errs)
     return draw
 
 
 def install(window):
     panel = SolverPanel(window)
     outliers = OutlierPanel(window)
+    attrs = getattr(window, "attrs", None)
+    if attrs is not None and hasattr(attrs, "clear_edited"):
+        panel.solve_done.connect(lambda _res: attrs.clear_edited())     # 3DE: a calc clears the " (*)" marks
     window.add_dock(panel, "Calc Settings", "dock.solve", Qt.RightDockWidgetArea, layouts=("Solving",))
     outliers.dock = window.add_dock(outliers, "Outliers", "dock.solve_outliers", Qt.RightDockWidgetArea,
                                     layouts=("Solving",))

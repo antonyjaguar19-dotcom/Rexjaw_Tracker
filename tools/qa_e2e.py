@@ -288,8 +288,11 @@ class E2E:
                 self.feat[p.id] = fid
                 ids.append(p.id)
             pts = [s.project.find(i) for i in ids]
+            # Blurring: 3DE's default (5x5) is meant for full-size plates; on the half-size
+            # QA plates it smears the small dots, so the run tracks unblurred like an artist would
             tr.set_settings(pts, pattern_w=41.0 * self._scale(), pattern_h=41.0 * self._scale(),
-                            search_w=101.0 * self._scale(), search_h=101.0 * self._scale())
+                            search_w=101.0 * self._scale(), search_h=101.0 * self._scale(),
+                            blur="none" if self._scale() < 1.0 else "medium")
             w.browser.select(ids)
             self.H.settle()
             t0 = time.perf_counter()

@@ -149,6 +149,10 @@ def test_gate_mocap_20_points():
     s, truth = sy.build(cams, [sy.SynthGroup("camera", static), sy.SynthGroup("mocap", mocap, name="Mocap")],
                         noise=0.1, seed=9)
     _survey(s, truth)
+    # this gate measures raw triangulation; the Z-Depth Filter (3DE default 2.00)
+    # smooths a fast move and is tested on its own in test_greyed_tools
+    for p in s.project.points():
+        p.mocap_zfilter = 0.0
     res = solve(s.project, SolveOptions())
     s.batch("Solve", res.commands())
     grp = next(g for g in s.project.groups if g.kind == "mocap")

@@ -124,7 +124,11 @@ class Pane(QWidget):
     def _open_title_menu(self) -> None:
         m = self.area.title_menu_of(self.kind)
         if m is not None:
-            m.exec(self.title.mapToGlobal(self.title.rect().bottomLeft()))
+            self.area._title_pane = self.index
+            try:
+                m.exec(self.title.mapToGlobal(self.title.rect().bottomLeft()))
+            finally:
+                self.area._title_pane = None
 
     def hotkey_scope(self) -> str:
         """Hotkeys over the header are those of the view below it (rexjaw.ui.actions)."""
@@ -172,12 +176,20 @@ class Pane(QWidget):
 
                 one = QMenu("Menus", self.menus)
                 for m in ms:
-                    one.addMenu(m)
+                    one.addMenu(self._pane_menu(m))
                 self.menus.addMenu(one)
                 self._collapsed = one
             else:
                 for m in ms:
-                    self.menus.addMenu(m)
+                    self.menus.addMenu(self._pane_menu(m))
+
+    def _pane_menu(self, menu):
+        if menu is not None and menu.title().replace("&", "") == "Config" and self.area.config_menu_for is not None:
+            cfg = getattr(self, "_pane_config_menu", None)
+            if cfg is None:
+                cfg = self._pane_config_menu = self.area.config_menu_for(self)
+            return cfg
+        return menu
 
 
 class ViewArea(QWidget):
@@ -194,6 +206,7 @@ class ViewArea(QWidget):
         self.titles: dict[str, str] = {}     # other view names of the environment (kind -> name)
         self.menus_of = lambda _kind: []    # kind -> QMenus in the pane header (set by the window)
         self.title_menu_of = lambda _kind: None   # kind -> the menu under the view's name (or None)
+        self.config_menu_for = None          # Pane -> QMenu("Config") bound to that pane (set by the window)
         self.menu_version = 0
         self.layout_name = "single"
         self.active = 0
@@ -285,6 +298,40 @@ class ViewArea(QWidget):
         self.active = index
         self.apply()
         self.pane_changed.emit(index, kind)
+
+    def swap_panes(self, i: int, j: int) -> None:
+        """Swap two panes in the view area, keeping each pane's view type and cached 3D camera."""
+        if i == j or not (0 <= i < len(self.panes) and 0 <= j < len(self.panes)):
+            return
+        pa, pb = self.panes[i], self.panes[j]
+        for p in (pa, pb):
+            if p.content is not None:
+                p.body.removeWidget(p.content)
+                if p.content is self.primary:
+                    self.park(p.content)
+                else:
+                    p.content.hide()
+                p.content = None
+        pa.kind, pb.kind = pb.kind, pa.kind
+        pa.widgets, pb.widgets = pb.widgets, pa.widgets
+        if self.active == i:
+            self.active = j
+        elif self.active == j:
+            self.active = i
+        self.apply()
+        self.pane_changed.emit(i, pa.kind)
+        self.pane_changed.emit(j, pb.kind)
+
+    def push_pane(self, pane: Pane, step: int) -> bool:
+        """Swap `pane` with its previous (step < 0) or next (step > 0) visible sibling."""
+        vis = self.visible_indices()
+        if pane.index not in vis:
+            return False
+        pos = vis.index(pane.index) + (1 if step > 0 else -1)
+        if not 0 <= pos < len(vis):
+            return False
+        self.swap_panes(pane.index, vis[pos])
+        return True
 
     def set_active(self, index: int) -> None:
         if index != self.active:

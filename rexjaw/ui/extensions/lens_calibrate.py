@@ -477,7 +477,7 @@ class LensCalibration(QWidget):
 
 def install(window):
     panel = LensCalibration(window)
-    dock = window.add_dock(panel, "Lens Calibration", "dock.lens_calibration")
+    dock = window.add_dock(panel, "Lens Calibration", "dock.lens_calibration", layouts=())   # Windows > Panels
     dock.hide()
 
     def show_panel():

@@ -196,6 +196,12 @@ def install(window):
                          "Copy the selected models (Ctrl+D over a 3D view)"))
     mm.addAction(reg.add("model.show_hidden", "Show Hidden Models", show_hidden,
                          "Shift+H over a 3D view"))
+    reg.add("view3d.select_all", "Select All", ctx.select_all,
+            "Select all visible points, 3D models, geo and constraints allowed in 3D view", default="Ctrl+A")
+    reg.add("view3d.deselect_all", "Deselect All", ctx.deselect_all,
+            "Clear selection in 3D view", default="Ctrl+Shift+A")
+    reg.add("view3d.invert_selection", "Invert Selection", ctx.invert_selection,
+            "Invert selection in 3D view", default="Ctrl+I")
     window.browser.selection_changed.connect(ctx.browser_selected)
 
     def section(menu, widget):

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RexJaw vs 3DE parity: live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#16181b; --panel:#1f2226; --line:#30343a; --text:#d9dde2; --dim:#8b929a;
+          --todo:#8b929a; --doing:#e0a93b; --done:#4aa3df; --verified:#5bbf6a; --blocked:#d9534f; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 "Segoe UI", system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:24px; padding:12px 18px; border-bottom:1px solid var(--line); }
+  h1 { font-size:16px; margin:0; font-weight:600; }
+  .agent { display:flex; align-items:center; gap:8px; padding:6px 10px; background:var(--panel); border-radius:6px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--todo); }
+  .working .dot { background:var(--doing); animation:pulse 1s infinite alternate; }
+  .idle .dot { background:var(--verified); }
+  .offline .dot, .unknown .dot { background:var(--blocked); }
+  @keyframes pulse { from { opacity:1 } to { opacity:.35 } }
+  .agent small { color:var(--dim); display:block; max-width:420px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  main { display:grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap:14px; padding:14px 18px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
+  h2 { font-size:13px; margin:0 0 8px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .bar { display:flex; height:10px; border-radius:5px; overflow:hidden; background:#2a2d31; margin:6px 0 4px; }
+  .bar span { display:block; height:100%; }
+  .counts { color:var(--dim); font-size:12px; }
+  .filters { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+  .filters button, .filters select, .filters input { background:#2a2d31; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:3px 8px; font:inherit; }
+  .filters button.on { border-color:var(--done); color:#fff; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:500; font-size:12px; position:sticky; top:0; background:var(--panel); }
+  .tasks { max-height: calc(100vh - 260px); overflow:auto; }
+  .st { font-size:11px; padding:1px 7px; border-radius:9px; color:#111; white-space:nowrap; }
+  .st.todo { background:var(--todo); } .st.doing { background:var(--doing); } .st.done { background:var(--done); }
+  .st.verified { background:var(--verified); } .st.blocked { background:var(--blocked); color:#fff; }
+  td.id { color:var(--dim); white-space:nowrap; font-family:Consolas, monospace; font-size:12px; }
+  td .note { color:var(--dim); font-size:12px; }
+  .log { max-height:300px; overflow:auto; font-size:12px; }
+  .log div { padding:2px 0; border-bottom:1px dotted #2a2d31; }
+  .who { display:inline-block; min-width:54px; font-weight:600; }
+  .who.claude { color:#d39a6a; } .who.agy { color:#6aa8d3; } .who.you { color:#8fd36a; }
+  pre.screen { background:#0e0f11; padding:8px; border-radius:6px; max-height:260px; overflow:auto; font:11px/1.3 Consolas, monospace; white-space:pre-wrap; margin:0; }
+  form { display:flex; gap:6px; margin-top:8px; }
+  form select, form textarea, form button { background:#2a2d31; color:var(--text); border:1px solid var(--line); border-radius:4px; font:inherit; padding:6px; }
+  form textarea { flex:1; min-height:56px; resize:vertical; }
+  form button { cursor:pointer; }
+  .right { display:flex; flex-direction:column; gap:14px; }
+  .muted { color:var(--dim); }
+  #questions { margin:14px 18px 0; border-color:#d9534f; }
+  #questions.none { border-color:var(--line); }
+  .q { border:1px solid var(--line); border-radius:6px; padding:10px; margin:8px 0; background:#24272c; }
+  .q .head { color:var(--dim); font-size:12px; margin-bottom:4px; }
+  .q .text { font-size:14px; margin-bottom:8px; white-space:pre-wrap; }
+  .q .opts { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
+  .q button, .q input { background:#2a2d31; color:var(--text); border:1px solid var(--line); border-radius:4px; font:inherit; padding:5px 10px; }
+  .q button { cursor:pointer; } .q button:hover { border-color:var(--done); }
+  .q .row { display:flex; gap:6px; } .q .row input { flex:1; }
+  .qcount { background:#d9534f; color:#fff; border-radius:9px; padding:0 8px; margin-left:6px; font-size:12px; }
+  details.answered summary { cursor:pointer; color:var(--dim); margin-top:6px; }
+  .ans { font-size:12px; padding:3px 0; border-bottom:1px dotted #2a2d31; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RexJaw vs 3DEqualizer: parity work</h1>
+  <div id="claude" class="agent unknown"><div class="dot"></div><div><b>Claude</b> <span class="s"></span><small></small></div></div>
+  <div id="agy" class="agent unknown"><div class="dot"></div><div><b>Agy (Gemini)</b> <span class="s"></span><small></small></div></div>
+  <span class="muted" id="clock"></span>
+</header>
+<section id="questions" class="none">
+  <h2>Questions waiting for you <span class="qcount" id="qcount">0</span></h2>
+  <div id="qopen"></div>
+  <details class="answered"><summary id="qanssum">Answered</summary><div id="qans"></div></details>
+</section>
+<main>
+  <section>
+    <h2>To do</h2>
+    <div class="bar" id="bar"></div>
+    <div class="counts" id="counts"></div>
+    <div class="filters" id="filters">
+      <button data-f="open" class="on">Open</button><button data-f="all">All</button>
+      <button data-f="todo">To do</button><button data-f="doing">Doing</button>
+      <button data-f="done">Done (to check)</button><button data-f="verified">Verified</button><button data-f="blocked">Blocked</button>
+      <select id="area"><option value="">All areas</option></select>
+      <input id="q" placeholder="Search">
+    </div>
+    <div class="tasks"><table><thead><tr><th>ID</th><th>Area</th><th>What is different</th><th>Owner</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+  </section>
+  <div class="right">
+    <section>
+      <h2>Message</h2>
+      <form id="msg">
+        <select id="to"><option value="agy">to Agy</option><option value="claude">to Claude</option></select>
+        <textarea id="text" placeholder="A message to Agy is typed into its terminal; a message to Claude is picked up by the Claude session."></textarea>
+        <button>Send</button>
+      </form>
+      <div class="muted" id="sendres"></div>
+    </section>
+    <section>
+      <h2>Activity</h2>
+      <div class="log" id="log"></div>
+    </section>
+    <section>
+      <h2>Agy terminal</h2>
+      <pre class="screen" id="screen"></pre>
+    </section>
+  </div>
+</main>
+<script>
+const COLORS = {todo:'var(--todo)', doing:'var(--doing)', done:'var(--done)', verified:'var(--verified)', blocked:'var(--blocked)'};
+let filter = 'open', area = '', q = '', last = null;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+document.getElementById('filters').addEventListener('click', e => {
+  if (e.target.dataset.f) { filter = e.target.dataset.f;
+    document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('on', b === e.target)); render(); }
+});
+document.getElementById('area').onchange = e => { area = e.target.value; render(); };
+document.getElementById('q').oninput = e => { q = e.target.value.toLowerCase(); render(); };
+function agent(id, st, doing, upd) {
+  const el = document.getElementById(id);
+  el.className = 'agent ' + (st || 'unknown');
+  el.querySelector('.s').textContent = st || 'unknown';
+  el.querySelector('small').textContent = (doing || '') + (upd ? '  (' + upd.slice(11) + ')' : '');
+}
+function render() {
+  if (!last) return;
+  const s = last, tasks = s.tasks || [];
+  agent('claude', s.claude.status, s.claude.doing, s.claude.updated);
+  const scr = (s.agy.screen || '').split('\n');
+  agent('agy', s.agy.status, scr.filter(l => l.trim()).slice(-3, -2).join(' '), s.agy.updated);
+  document.getElementById('clock').textContent = 'updated ' + s.time.slice(11);
+  const n = tasks.length || 1, c = s.counts || {};
+  document.getElementById('bar').innerHTML = ['verified','done','doing','blocked','todo'].map(k =>
+    `<span style="width:${100*(c[k]||0)/n}%;background:${COLORS[k]}"></span>`).join('');
+  document.getElementById('counts').textContent = `${tasks.length} items: ` +
+    ['todo','doing','done','verified','blocked'].map(k => `${c[k]||0} ${k}`).join(' · ');
+  const areas = [...new Set(tasks.map(t => t.area))].sort(), sel = document.getElementById('area');
+  if (sel.options.length - 1 !== areas.length) sel.innerHTML = '<option value="">All areas</option>' +
+    areas.map(a => `<option ${a===area?'selected':''}>${esc(a)}</option>`).join('');
+  const rows = tasks.filter(t => (filter === 'all' || (filter === 'open' ? !['verified'].includes(t.status) : t.status === filter))
+      && (!area || t.area === area) && (!q || JSON.stringify(t).toLowerCase().includes(q)));
+  document.getElementById('rows').innerHTML = rows.map(t => `<tr><td class="id">${esc(t.id)}</td><td>${esc(t.area)}</td>
+    <td>${esc(t.title)}${t.tde ? `<div class="note">3DE: ${esc(t.tde)}</div>` : ''}${t.rexjaw ? `<div class="note">RexJaw: ${esc(t.rexjaw)}</div>` : ''}${t.note ? `<div class="note">Note: ${esc(t.note)}</div>` : ''}</td>
+    <td>${esc(t.owner)}</td><td><span class="st ${esc(t.status)}">${esc(t.status)}</span></td></tr>`).join('');
+  document.getElementById('log').innerHTML = (s.log || []).slice().reverse().map(l =>
+    `<div><span class="muted">${esc(l.time.slice(5))}</span> <span class="who ${esc(l.who)}">${esc(l.who)}</span> ${esc(l.text)}</div>`).join('');
+  const pre = document.getElementById('screen'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+  pre.textContent = s.agy.screen || '(not running)';
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
+  renderQuestions(s.questions || []);
+}
+let qsig = '';
+function renderQuestions(qs) {
+  const open = qs.filter(q => q.status === 'open'), done = qs.filter(q => q.status !== 'open');
+  document.getElementById('qcount').textContent = open.length;
+  document.getElementById('questions').className = open.length ? '' : 'none';
+  document.getElementById('qanssum').textContent = `Answered (${done.length})`;
+  document.getElementById('qans').innerHTML = done.slice().reverse().map(q =>
+    `<div class="ans"><b>${esc(q.id)}</b> <span class="muted">${esc(q.task || '')}</span> ${esc(q.question)}<br>→ <b>${esc(q.answer)}</b> <span class="muted">${esc((q.answered||'').slice(5))}</span></div>`).join('');
+  const sig = open.map(q => q.id).join(',');
+  if (sig === qsig) return;            // keep what you are typing
+  qsig = sig;
+  const box = document.getElementById('qopen');
+  box.innerHTML = open.length ? open.map(q => {
+    const t = last.tasks.find(x => x.id === q.task);
+    return `<div class="q" data-id="${esc(q.id)}">
+      <div class="head"><b>${esc(q.id)}</b> from ${esc(q.from)}${q.task ? ' · task ' + esc(q.task) : ''}${t ? ' · ' + esc(t.title) : ''} · ${esc((q.asked||'').slice(5))}</div>
+      <div class="text">${esc(q.question)}</div>
+      ${q.options && q.options.length ? `<div class="opts">${q.options.map(o => `<button data-a="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+      <div class="row"><input placeholder="Type your answer"><button data-send>Send answer</button></div></div>`;
+  }).join('') : '<div class="muted">No questions right now.</div>';
+}
+document.getElementById('qopen').addEventListener('click', async e => {
+  const card = e.target.closest('.q'); if (!card) return;
+  let ans = e.target.dataset.a;
+  if (e.target.hasAttribute('data-send')) ans = card.querySelector('input').value.trim();
+  if (!ans) return;
+  card.style.opacity = .5;
+  await fetch('/api/answer', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id: card.dataset.id, answer: ans})});
+  qsig = ''; tick();
+});
+document.getElementById('qopen').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.closest('.q').querySelector('[data-send]').click();
+});
+async function tick() {
+  try { last = await (await fetch('/api/state')).json();
+    if (window.pageVer && last.page && last.page !== window.pageVer) { location.reload(); return; }   // the page was updated
+    window.pageVer = window.pageVer || last.page;
+    render(); } catch (e) { document.getElementById('clock').textContent = 'server not reachable'; }
+}
+document.getElementById('msg').onsubmit = async e => {
+  e.preventDefault();
+  const text = document.getElementById('text').value.trim(); if (!text) return;
+  const r = await (await fetch('/api/send', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({to: document.getElementById('to').value, text})})).json();
+  document.getElementById('sendres').textContent = r.result || r.error;
+  document.getElementById('text').value = ''; tick();
+};
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>

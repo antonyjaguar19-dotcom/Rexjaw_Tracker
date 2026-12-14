@@ -237,21 +237,36 @@ def scene_transform_commands(project, S: np.ndarray, report: list[str] | None = 
             cmds.append(SetData(c.id, "extra", ex))
         elif c.kind == "camera_axis":
             rep.append(f"Constraint {c.name}: camera axis value kept")
-    nodal = (project.extra or {}).get("solve", {}).get("nodal")
+    ex = copy.deepcopy(project.extra or {})
+    nodal = ex.get("solve", {}).get("nodal")
     if nodal:
-        ex = copy.deepcopy(project.extra)
         for cid, d in ex["solve"]["nodal"].items():
             if "pivot" in d:
                 d["pivot"] = [float(v) for v in _apply_pts(S, d["pivot"])[0]]
             if "offset" in d:
                 d["offset"] = [float(v) * s for v in np.atleast_1d(d["offset"])]
-        cmds.append(SetData(project.id, "extra", ex))
+    # the scene transformation so far (3DE's Pos / Rot / Scale fields in 3D Orientation)
+    ex["scene_xform"] = (S @ scene_xform(project)).tolist()
+    cmds.append(SetData(project.id, "extra", ex))
     return cmds
+
+
+def scene_xform(project) -> np.ndarray:
+    """All scene transformations applied so far, as one 4x4 matrix (identity at first)."""
+    m = (project.extra or {}).get("scene_xform")
+    try:
+        M = np.asarray(m, np.float64).reshape(4, 4) if m is not None else np.eye(4)
+    except ValueError:
+        M = np.eye(4)
+    return M
 
 
 def apply_scene_transform(session, S: np.ndarray, label: str = "Transform scene") -> list[str]:
     """Run the scene transform as one undo step. Returns notes for the artist."""
     notes: list[str] = []
+    if (session.project.extra or {}).get("scene_locked"):
+        log.info("Scene transformation is locked: %s not done", label)
+        return ["The scene transformation is locked (3D Orientation: Locked)."]
     cmds = scene_transform_commands(session.project, S, notes)
     session.batch(label, cmds)
     for n in notes:

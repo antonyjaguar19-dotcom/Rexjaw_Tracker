@@ -55,6 +55,7 @@ class ParamRange:
     maximum: float
     steps: int = 11
     enabled: bool = True
+    method: str = ""  # "" inherits AdjustSettings.mode; else "brute" | "adaptive"
 
     def grid(self) -> np.ndarray:
         if self.steps <= 1 or self.maximum <= self.minimum:
@@ -74,6 +75,8 @@ class AdjustSettings:
     solve: dict = field(default_factory=dict)   # other SolveOptions fields (cameras, frame_range, ...)
     keep_commands_mb: float = 256.0   # beyond this, the worst trials' commands are re-solved on demand
     max_trials: int = 20000
+    network_calc: bool = False        # run trials on configured network calculation node when available
+    score_groups: list = field(default_factory=list)   # Advanced Options: point groups the deviation is from (all if empty)
 
     def active(self) -> list[ParamRange]:
         return [p for p in self.params if p.enabled]
@@ -188,7 +191,30 @@ def _trial_options(settings: AdjustSettings, stage: str) -> dict[str, Any]:
             o["solve_lens_center"] = False
         if a["rs"]:
             o["solve_rolling_shutter"] = False
+    if settings.network_calc:
+        o["_network_calc"] = True
+    if settings.score_groups:
+        o["_score_groups"] = list(settings.score_groups)
     return o
+
+
+def group_deviation(project, group_ids, camera_ids=None, default: float = math.inf) -> float:
+    """3DE's Advanced Options: the deviation of the chosen point groups (and
+    cameras) alone, from the points' solved errors."""
+    keep_g = set(group_ids)
+    keep_c = set(camera_ids) if camera_ids else None
+    vals = []
+    for g in project.groups:
+        if g.id not in keep_g:
+            continue
+        for pt in g.points:
+            for cid, c in pt.errors.items():
+                if keep_c is not None and cid not in keep_c:
+                    continue
+                v = np.asarray(getattr(c, "values", ()), float)
+                vals.append(v[np.isfinite(v)])
+    allv = np.concatenate(vals) if vals else np.zeros(0)
+    return float(allv.mean()) if len(allv) else default
 
 
 def run_trial(project, index: int, values: dict[str, float], stage: str, options: dict[str, Any],
@@ -206,7 +232,17 @@ def run_trial(project, index: int, values: dict[str, float], stage: str, options
         if start is not None:
             Macro("start", pickle.loads(start)).do(project)
         P.apply_values(project, values)
-        res = mod.solve(project, make_options(mod, **options), cancel=cancel)
+        opts_clean = dict(options)
+        use_net = bool(opts_clean.pop("_network_calc", False))
+        score_groups = opts_clean.pop("_score_groups", None)
+        solve_opts = make_options(mod, **opts_clean)
+        res = None
+        if use_net:
+            from rexjaw.core.netcalc import CLIENT, solve as net_solve
+            if CLIENT.get("enabled") and CLIENT.get("mode") == "send" and CLIENT.get("host"):
+                res = net_solve(project, solve_opts, cancel=cancel)
+        if res is None:
+            res = mod.solve(project, solve_opts, cancel=cancel)
         err = float(res.report.average_px)
         cmds = res.commands()
         if keep_commands:
@@ -214,6 +250,8 @@ def run_trial(project, index: int, values: dict[str, float], stage: str, options
         try:
             Macro("trial", cmds).do(project)
             out["solved"] = {k: P.get_value(project, k) for k in values}
+            if score_groups:
+                err = group_deviation(project, score_groups, opts_clean.get("cameras"), err)
         except Exception:
             out["solved"] = dict(values)
         out["error"] = err if math.isfinite(err) else math.inf
@@ -348,19 +386,34 @@ class _Runner:
                     self.result.messages.append("a filmback cannot be solved; it stays at its start value")
                 self.run_jobs([{p.key: p.start for p in act}], "straight")
             else:
+                methods = [p.method or s.mode for p in act]
+                is_adapt = [m == "adaptive" for m in methods]
+                n_adapt = sum(is_adapt)
                 ranges = [(p.minimum, p.maximum, max(1, int(p.steps))) for p in act]
                 n = int(np.prod([r[2] for r in ranges]))
-                rounds = 1 + (max(0, s.rounds) if s.mode == "adaptive" else 0)
-                n_fine = FINE_STEPS ** len(act) * (rounds - 1)
+                rounds = 1 + (max(0, s.rounds) if n_adapt > 0 else 0)
+                n_fine = (FINE_STEPS ** max(1, n_adapt)) * (rounds - 1) if n_adapt > 0 else 0
                 if n + n_fine > s.max_trials:
                     raise ValueError(f"{n + n_fine} trials is more than the limit of {s.max_trials}")
-                self.total = n + n_fine + (s.polish_iterations * (1 + 2 * len(act))
-                                           if s.polish else 0)
+                polish_keys = act
+                self.total = n + n_fine + (s.polish_iterations * (1 + 2 * len(polish_keys))
+                                           if s.polish and polish_keys else 0)
                 steps = {}
                 for r in range(rounds):
-                    grids = [np.linspace(lo, hi, k) if k > 1 and hi > lo else np.array([p.start])
-                             for (lo, hi, k), p in zip(ranges, act)]
-                    steps = {p.key: (g[1] - g[0]) if len(g) > 1 else 0.0 for p, g in zip(act, grids)}
+                    grids = []
+                    for (lo, hi, k), p in zip(ranges, act):
+                        if k > 1 and hi > lo:
+                            grids.append(np.linspace(lo, hi, k))
+                        elif r > 0 and lo == hi:
+                            grids.append(np.array([lo]))
+                        else:
+                            grids.append(np.array([p.start]))
+                    if r == 0:
+                        steps = {p.key: (g[1] - g[0]) if len(g) > 1 else 0.0 for p, g in zip(act, grids)}
+                    else:
+                        for p, ad, g in zip(act, is_adapt, grids):
+                            if ad and len(g) > 1:
+                                steps[p.key] = g[1] - g[0]
                     sets = [dict(zip([p.key for p in act], map(float, combo)))
                             for combo in itertools.product(*grids)]
                     self.run_jobs(_unseen(sets, self.result.trials), "grid" if r == 0 else f"fine {r}",
@@ -368,12 +421,15 @@ class _Runner:
                     best = self.result.best
                     if best is None or self.result.cancelled:
                         break
-                    ranges = [(max(p.minimum, best.values[p.key] - steps[p.key]),
-                               min(p.maximum, best.values[p.key] + steps[p.key]), FINE_STEPS)
-                              if steps[p.key] > 0 else (lo, hi, k)
-                              for p, (lo, hi, k) in zip(act, ranges)]
-                if s.polish:
-                    self._polish(act, steps)
+                    ranges = [
+                        ((max(p.minimum, best.values[p.key] - steps[p.key]),
+                          min(p.maximum, best.values[p.key] + steps[p.key]), FINE_STEPS)
+                         if ad and steps[p.key] > 0 else
+                         (best.values[p.key], best.values[p.key], 1))
+                        for p, ad, (lo, hi, k) in zip(act, is_adapt, ranges)
+                    ]
+                if s.polish and polish_keys:
+                    self._polish(polish_keys, steps)
         except Exception as exc:
             self.result.messages.append(str(exc))
             if isinstance(exc, ValueError):

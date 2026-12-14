@@ -44,11 +44,11 @@ class Panels(ControlWindow):
         if self.graph is not None:
             self._curve_editor_look()
 
-    def _alias(self, aid: str, text: str, src: str, script: bool = False, checkable: bool = False):
+    def _alias(self, aid: str, text: str, src: str, script: bool = False, checkable: bool = False, key: str = ""):
         """An entry with 3DE's wording that runs an action RexJaw has (greyed when it is missing)."""
         a = self.reg.actions.get(src)
         act = self._add(aid, text, (lambda s=src: self.reg.actions[s].trigger()) if a is not None else None,
-                        script=script)
+                        key=key, script=script)
         if a is not None:
             act.setToolTip(a.toolTip() or a.text().replace("&", ""))
         return act
@@ -66,9 +66,10 @@ class Panels(ControlWindow):
         self._add("ce.reset_view", "Reset View", gfn(lambda: g.view.frame_all()))
         self._alias("ce.undo", "Undo", "edit.undo")
         self._alias("ce.redo", "Redo", "edit.redo")
-        self._add("ce.select_all", "Select All CVs", gfn(self.select_all_cvs))
-        self._add("ce.deselect_all", "Deselect All CVs", gfn(self.deselect_all_cvs))
-        self._add("ce.delete_cvs", "Delete CVs", gfn(lambda: g.delete_keys()))
+        self._add("ce.select_all", "Select All CVs", gfn(self.select_all_cvs), key="Ctrl+A")
+        self._add("ce.deselect_all", "Deselect All CVs", gfn(self.deselect_all_cvs), key="Ctrl+Shift+A")
+        self._add("ce.invert_selection", "Invert CV Selection", gfn(self.invert_cv_selection), key="Ctrl+I")
+        self._add("ce.delete_cvs", "Delete CVs", gfn(lambda: g.delete_keys()), key="Backspace")
         self._add("ce.cv_smooth", "Smooth", gfn(self.cvs_smooth))
         self._add("ce.cv_broken", "Broken", gfn(lambda: g.set_tangent("broken")))
         self._add("ce.cv_linear", "Linear", gfn(lambda: g.set_tangent("linear")))
@@ -79,6 +80,9 @@ class Panels(ControlWindow):
         self._add("ce.copy", "Clipboard - Copy Selected CVs", gfn(lambda: g.copy()), **s)
         self._add("ce.paste", "Clipboard - Paste CVs", gfn(lambda: g.paste_in_place()), **s)
         self._add("ce.dyn_keys", "Create Dynamic Distortion Keys", gfn(self.dynamic_keys), **s)
+        self._add("ce.add_dyn_stop", "Create Dynamic Distortion Stop", gfn(self.add_dynamic_stop), **s)
+        self._add("ce.edit_dynamic", "Edit Dynamic Table...", gfn(self._edit_dynamic))
+        self._add("ce.bake_dynamic", "Bake Dynamic Table to Animated Curve", gfn(self._bake_dynamic))
         self._add("ce.edit_keys", "Edit Curve Keys...", gfn(lambda: g.edit_keys()), **s)
         self._add("ce.euler", "Euler Flipping Filter", gfn(self.euler_filter), **s)
         self._add("ce.filter", "Filter Curves...", gfn(lambda: g.tool_dialog("filter")), **s)
@@ -89,7 +93,7 @@ class Panels(ControlWindow):
         self._add("ce.export", "Export Curves...", gfn(self.export_curves), **s)
         self._add("ce.import_csv", "Import CSV File...", gfn(self.import_csv), **s)
         self._add("ce.import", "Import Curves...", gfn(self.import_curves), **s)
-        self._add("ce.show_list", "Show Curve List", gfn(self.toggle_list), checkable=True).setChecked(True)
+        self._add("ce.show_list", "Show Curve List", gfn(self.toggle_list), checkable=True, key="L").setChecked(True)
         for k, text in (("raw", "Show Raw Curves"), ("filtered", "Show Filtered Curves")):
             a = self._add(f"ce.rotpos_{k}", text, gfn(lambda k=k: self._rotpos(k)), checkable=True)
             a.setChecked(True)
@@ -103,7 +107,7 @@ class Panels(ControlWindow):
         a.setChecked(True)
         sync = self._add("ce.sync", "Synchronize With Other Panes",
                          gfn(lambda: g.tree.follow.setChecked(self.reg.actions["ce.sync"].isChecked())),
-                         checkable=True)
+                         checkable=True, key="S")
         if ok:
             sync.setChecked(g.tree.follow.isChecked())
             g.tree.follow.toggled.connect(lambda on: sync.setChecked(on) if sync.isChecked() != on else None)
@@ -111,7 +115,7 @@ class Panels(ControlWindow):
         self._add("ce.pos_consistent", "Make Position Curves Consistent", self.position_consistent)
         self._alias("ce.postfilter", "Apply Postfilter", "solve.filter_all", **s)
         self._add("ce.zoom_calc", "Calculate Zoom Curve...", self.zoom_calc)
-        self._add("ce.zoom_classic", "Classic 'Frame by Frame' Zoom Curve Fintuning", self.zoom_classic)
+        self._add("ce.zoom_classic", "Classic 'Frame by Frame' Zoom Curve Finetuning", self.zoom_classic)
         self._add("ce.zoom_consistent", "Make 3D Rot/Pos Curves Consistent", self.rotpos_consistent)
         self._add("ce.focus_calc", "Calculate Custom Focus Curve...", self.focus_calc)
         self._add("ce.io_calc", "Calculate Interocular Distance Curve...", self.io_calc)
@@ -135,6 +139,17 @@ class Panels(ControlWindow):
         tl = self.timeline
         self._add("tl.auto_center", "Auto Center", (lambda: self._auto_center()) if tl is not None else None,
                   checkable=True)
+        a_red = self._add("tl.red_markings", "Show Red Frame Markings",
+                          (lambda: self._toggle_red_markings()) if tl is not None else None,
+                          checkable=True)
+        if tl is not None:
+            a_red.setChecked(tl.show_red_markings)
+        self._add("tl.select_all", "Select All Points", (lambda: tl.select_all()) if tl is not None else None,
+                  key="Ctrl+A")
+        self._add("tl.deselect_all", "Deselect All Points", (lambda: tl.deselect_all()) if tl is not None else None,
+                  key="Ctrl+Shift+A")
+        self._add("tl.invert_selection", "Invert Selection",
+                  (lambda: tl.invert_selection()) if tl is not None else None, key="Ctrl+I")
 
         # Object Browser
         self._choice("ob.show.", "browser_show", (
@@ -145,8 +160,8 @@ class Panels(ControlWindow):
         self._alias("ob.add_reference", "Add Reference Camera...", "create.reference")
         self._alias("ob.add_group", "Add Point Group...", "create.group_camera")
         self._alias("ob.add_lens", "Add Lens...", "create.lens")
-        self._alias("ob.delete", "Delete...", "edit.delete")
-        self._alias("ob.to_surveyed", "Convert To Surveyed", "or.to_surveyed", **s)
+        self._alias("ob.delete", "Delete...", "edit.delete", key="Delete")
+        self._alias("ob.to_surveyed", "Convert To Surveyed", "or.to_surveyed", key="Alt+Q", **s)
         self._add("ob.copy_ref", "Copy Current Frame to Reference Frame", self.copy_to_reference, **s)
         for aid, text, slot in (("ob.dup_camera", "Duplicate Camera...", self.dup_camera),
                                 ("ob.dup_lens", "Duplicate Lens", self.dup_lens),
@@ -156,6 +171,9 @@ class Panels(ControlWindow):
                                 ("ob.rename", "Rename Points...", self.rename_points)):
             self._add(aid, text, slot, **s)
         browser = self.w.browser
+        self._add("ob.select_all", "Select All", browser.select_all, key="Ctrl+A")
+        self._add("ob.deselect_all", "Deselect All", browser.deselect_all, key="Ctrl+Shift+A")
+        self._add("ob.invert_selection", "Invert Selection", browser.invert_selection, key="Ctrl+I")
         for k, text in (("calc", "Show Calculation Mode"), ("survey", "Show Survey Mode"),
                         ("tracking", "Show Tracking Modes"), ("weight", "Show Weighting"),
                         ("lock", "Show Locking Status"), ("infinite", "Show Infinite Distant Flag"),
@@ -218,10 +236,12 @@ class Panels(ControlWindow):
             ("Edit", ("ce.undo", "ce.redo", None, "ce.select_all", "ce.deselect_all", "ce.delete_cvs",
                       ("Set CVs to", ("ce.cv_smooth", "ce.cv_broken", "ce.cv_linear")), "ce.flatten",
                       "ce.smooth_tangents", "ce.fix_v", "ce.unfix_v", None,
-                      "*ce.copy", "*ce.paste", "*ce.dyn_keys", "*ce.edit_keys", "*ce.euler", "*ce.filter",
+                      "*ce.copy", "*ce.paste", "*ce.dyn_keys", "*ce.add_dyn_stop", "*ce.edit_keys", "*ce.euler",
+                      "*ce.filter",
                       "*ce.patch", "*ce.resample", "*ce.reverse", "*ce.transform",
                       ("*File", ("*ce.export", "*ce.import_csv", "*ce.import")), None,
-                      "curves.insert_key", "curves.smooth", "curves.lock", "curves.unlock")),
+                      "curves.insert_key", "curves.smooth", "curves.lock", "curves.unlock",
+                      "ce.edit_dynamic", "ce.bake_dynamic", None, "ce.invert_selection")),
             ("View", ("ce.show_list", ("3D Rot/Pos Curves", ("ce.rotpos_raw", "ce.rotpos_filtered",
                                                              "ce.rotpos_global")),
                       "ce.show_value", "ce.show_tangents", ("View All", ("ce.va_grid", "ce.va_cvs")), None,
@@ -234,9 +254,11 @@ class Panels(ControlWindow):
             ("Config", "@config"),
         )
         pane_menus.PANE_MENUS["dock.timeline"] = (
-            ("@", ("timeline.reset_view", None, "tl.hide_selected", "tl.show_selected", "tl.show_all")),
+            ("@", ("timeline.reset_view", None, "tl.hide_selected", "tl.show_selected", "tl.show_all",
+                   None, "tl.red_markings")),
             ("Edit", ("tl.undo", "tl.redo", None, "tl.delete", "tl.merge", "tl.split", "tl.spline", "tl.delete_segs",
-                      "tl.set_tracked", "tl.remove_keys", "tl.toggle_end", None, "*tl.shift")),
+                      "tl.set_tracked", "tl.remove_keys", "tl.toggle_end", None, "*tl.shift", None,
+                      "tl.select_all", "tl.deselect_all", "tl.invert_selection")),
             ("Options", ("tl.auto_center",)),
             ("Config", "@config"),
         )
@@ -245,7 +267,8 @@ class Panels(ControlWindow):
             ("Edit", ("ob.add_camera", "ob.add_reference", "ob.add_group", "ob.add_lens", "ob.delete", None,
                       "*ob.to_surveyed", "*ob.copy_ref", "*or.copy_mocap", "*ob.dup_camera", "*ob.dup_lens",
                       "*ob.dup_group", "*ob.dup_point", "*ob.move_points", "*ob.rename", None,
-                      ("Add", ("create.group_object", "create.group_mocap", "create.point")))),
+                      ("Add", ("create.group_object", "create.group_mocap", "create.point")), None,
+                      "ob.select_all", "ob.deselect_all", "ob.invert_selection")),
             ("View", (("Configure Point Infos", tuple(f"ob.info.{k}" for k in (
                 "calc", "survey", "tracking", "weight", "lock", "infinite", "fov", "blend", "autotrack"))), None,
                       "*mt.hide_selected", "*mt.toggle_hide", "*mt.unhide_all", "*mt.unhide_selected", None,
@@ -268,13 +291,13 @@ class Panels(ControlWindow):
     # ----------------------------------------------------------- functions
 
     def select_all_cvs(self) -> None:
-        v = self.graph.view
-        v.selected = {r: set(range(len(d.frames))) for r, d in v.data.items() if r in v.refs}
-        v.update()
+        self.graph.view.select_all()
 
     def deselect_all_cvs(self) -> None:
-        self.graph.view.selected = {}
-        self.graph.view.update()
+        self.graph.view.clear_selection()
+
+    def invert_cv_selection(self) -> None:
+        self.graph.view.invert_selection()
 
     def cvs_smooth(self) -> None:
         from rexjaw.ui.curves.deviation_browser import _join_tangents
@@ -457,61 +480,152 @@ class Panels(ControlWindow):
         sel = set(self.w.browser.selected_ids())
         return [n for n in p.iter_nodes() if n.KIND == kind and n.id in sel]
 
+    def _dyn_refs(self):
+        from rexjaw.core.curves.channels import DYNAMIC
+
+        return [r for r in self.graph.tree.selected_refs(expand_nodes=False) if r.channel.startswith(DYNAMIC)]
+
+    def _edit_dynamic(self) -> None:
+        dyn = self._dyn_refs()
+        if dyn:
+            self.graph.edit_dynamic(dyn[0])
+        else:
+            self.graph.status_label.setText("Edit dynamic table: select a dynamic lens channel first")
+
+    def _bake_dynamic(self) -> None:
+        dyn = self._dyn_refs()
+        if dyn:
+            self.graph.bake_dynamic(dyn)
+        else:
+            self.graph.status_label.setText("Bake dynamic table: select a dynamic lens channel first")
+
     def _auto_center(self) -> None:
         on = self.reg["tl.auto_center"].isChecked()
         self.timeline.auto_center = on
         if on:
             self.timeline.center_on(self.w.playback.frame)
 
+    def _toggle_red_markings(self) -> None:
+        self.timeline.set_red_markings(self.reg["tl.red_markings"].isChecked())
+
+    def _dyn_param_selection(self, lens) -> list[str]:
+        if self.graph is not None:
+            sel = self.graph.tree.selected_refs()
+            got = [
+                r.channel.split(":", 1)[1]
+                for r in sel
+                if r.node_id == lens.id and (r.channel.startswith("dist:") or r.channel.startswith("dyn:"))
+            ]
+            if got:
+                return list(dict.fromkeys(got))
+        return list(lens.dynamic)
+
+    def add_dynamic_stop(self):
+        """Add or initialize dynamic distortion lookup stop(s) at the current frame."""
+        from rexjaw.core.lens.editing import create_dynamic_stop_commands
+
+        cam = self.w.active_camera()
+        lens = self.w.session.project.try_find(cam.lens_id) if cam is not None else None
+        if lens is None:
+            return None
+        names = self._dyn_param_selection(lens)
+        frame = int(self.w.playback.frame) if getattr(self.w, "playback", None) is not None else int(
+            getattr(cam, "first_frame", 1))
+        cmds = create_dynamic_stop_commands(lens, names or None, frame, cam)
+        if not cmds:
+            self.w.statusBar().showMessage("Create Dynamic Distortion Stop: lens has no distortion parameters", 4000)
+            return None
+        self.w.session.batch("Create dynamic distortion stop", cmds)
+        return cmds
+
     def dynamic_keys(self):
-        """Create Dynamic Distortion Keys: each dynamic (focal / focus driven)
-        distortion table of the current camera's lens baked into per-frame
-        keys of its distortion curve."""
+        """Create Dynamic Distortion Keys: bake existing dynamic distortion tables
+        into per-frame curves, or initialize tables from focal/focus keyframes when
+        Dynamic Lens Distortion is enabled."""
         from rexjaw.core.curves.channels import DYNAMIC, ChannelRef
 
         cam = self.w.active_camera()
         lens = self.w.session.project.try_find(cam.lens_id) if cam is not None else None
-        if lens is None or not getattr(lens, "dynamic", None):
+        if lens is None:
             self.w.statusBar().showMessage("Create Dynamic Distortion Keys: the lens has no dynamic distortion", 4000)
             return None
-        return self.graph.bake_dynamic([ChannelRef(lens.id, DYNAMIC + k) for k in sorted(lens.dynamic)])
+        if getattr(lens, "dynamic", None):
+            return self.graph.bake_dynamic([ChannelRef(lens.id, DYNAMIC + k) for k in sorted(lens.dynamic)])
+        if getattr(lens, "dynamic_mode", "off") != "off":
+            return self.add_dynamic_stop()
+        self.w.statusBar().showMessage("Create Dynamic Distortion Keys: the lens has no dynamic distortion", 4000)
+        return None
 
     def _solve_panel(self):
         ext = getattr(self.w, "extensions", {}).get("solve_panel")
         return ext.get("panel") if ext else None
 
-    def zoom_calc(self, smoothness: float | None = None, wait: bool = False) -> bool:
-        """Calculate Zoom Curve...: a refining Calc of the current camera with
-        the focal length solved on every frame (a smooth zoom curve)."""
-        panel = self._solve_panel()
-        if panel is None or self.w.active_camera() is None:
-            return False
-        if smoothness is None:
-            from PySide6.QtWidgets import QInputDialog
+    def _ensure_zoom_mode(self, cam) -> None:
+        if getattr(cam, "focal_mode", "fixed") != "animated":
+            from rexjaw.core.commands import SetAttr
 
-            v, ok = QInputDialog.getDouble(self.w, "Calculate Zoom Curve", "Curve Smoothness",
-                                           float(panel.smooth.value()), 0.0, 1e6, 3)
-            if not ok:
+            self.w.session.run(SetAttr(cam.id, "focal_mode", "animated"))
+
+    def zoom_calc(self, smoothness: float | None = None, refine: bool | None = None, wait: bool = False) -> bool:
+        """Calculate Zoom Curve...: solve the active camera's zoom curve
+        (switches Focal Length to Dynamic if needed; solves from scratch when
+        the camera has no motion yet, or refines when it already does)."""
+        from rexjaw.core.geometry import xform
+
+        panel = self._solve_panel()
+        cam = self.w.active_camera()
+        if panel is None or cam is None:
+            return False
+        has_motion = xform.has_motion(cam)
+        if smoothness is None:
+            from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout
+
+            dlg = QDialog(self.w)
+            dlg.setWindowTitle("Calculate Zoom Curve")
+            form = QFormLayout(dlg)
+            sp = QDoubleSpinBox()
+            sp.setRange(0.0, 1e6)
+            sp.setDecimals(3)
+            sp.setValue(float(panel.smooth.value()))
+            chk_refine = QCheckBox("Refine existing camera motion")
+            chk_refine.setChecked(has_motion)
+            chk_refine.setEnabled(has_motion)
+            form.addRow("Curve Smoothness", sp)
+            form.addRow("", chk_refine)
+            btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            btns.accepted.connect(dlg.accept)
+            btns.rejected.connect(dlg.reject)
+            form.addRow(btns)
+            if dlg.exec() != QDialog.Accepted:
                 return False
-            smoothness = v
+            smoothness = sp.value()
+            if refine is None:
+                refine = chk_refine.isChecked()
+        self._ensure_zoom_mode(cam)
         panel.c_zoom.setChecked(True)
+        panel.c_focal.setChecked(True)
         panel.smooth.setValue(float(smoothness))
-        panel.start(refine=True, wait=wait)
+        panel.start(refine=(has_motion if refine is None else bool(refine)), wait=wait)
         return True
 
     def zoom_classic(self, wait: bool = False) -> bool:
         """Classic 'Frame by Frame' Zoom Curve Finetuning: the focal length of
-        each frame refined on its own (points and smoothing held)."""
+        each frame calculated on its own (points and smoothing held)."""
+        from rexjaw.core.geometry import xform
+
         panel = self._solve_panel()
-        if panel is None or self.w.active_camera() is None:
+        cam = self.w.active_camera()
+        if panel is None or cam is None:
             return False
+        self._ensure_zoom_mode(cam)
         points = panel.c_points.isChecked()
         smooth = panel.smooth.value()
         panel.c_zoom.setChecked(True)
+        panel.c_focal.setChecked(True)
         panel.c_points.setChecked(False)
         panel.smooth.setValue(0.0)
         try:
-            panel.start(refine=True, wait=wait)
+            panel.start(refine=xform.has_motion(cam), wait=wait)
         finally:
             panel.c_points.setChecked(points)
             panel.smooth.setValue(smooth)

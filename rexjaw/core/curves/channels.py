@@ -56,7 +56,7 @@ RAW = "raw:"
 GLOBAL = "global:"
 TRACK_LOCK = "track2d"
 READONLY_KINDS = ("error", "quality", "dynamic", "weight", "raw", "global")
-CAMERA_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz", "focal")
+CAMERA_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz", "focal", "focus_m")
 GROUP_CHANNELS = ("tx", "ty", "tz", "rx", "ry", "rz")
 LENS_CHANNELS = ("focal_mm", "focus_m")
 NEW_CURVE_INTERP = "spline"  # a curve created by inserting the first key
@@ -124,6 +124,8 @@ def channel_color(channel: str) -> str:
         return "#f47067"
     if channel.startswith(QUALITY):
         return "#8ddb8c"
+    if channel.startswith(RAW):
+        return "#8e9196"
     h = sum(ord(c) * (i + 1) for i, c in enumerate(channel))
     return OTHER_COLORS[h % len(OTHER_COLORS)]
 
@@ -363,7 +365,7 @@ def lens_frame_range(project: Project, lens: Node) -> tuple[Camera | None, int, 
 def _dynamic_data(project: Project, lens: Node, param: str) -> ChannelData | None:
     if not isinstance(lens, Lens) or param not in lens.dynamic:
         return None
-    from rexjaw.core.lens import focal_at
+    from rexjaw.core.lens import focal_at, focus_at
     from rexjaw.core.lens.dynamic import evaluate_table
 
     cam, first, last = lens_frame_range(project, lens)
@@ -371,7 +373,7 @@ def _dynamic_data(project: Project, lens: Node, param: str) -> ChannelData | Non
     vals = np.empty(len(frames))
     for i, f in enumerate(frames):
         try:
-            vals[i] = evaluate_table(lens.dynamic[param], focal_at(cam, lens, f), lens.value("focus_m", f))
+            vals[i] = evaluate_table(lens.dynamic[param], focal_at(cam, lens, f), focus_at(cam, lens, f))
         except (KeyError, ValueError, TypeError):
             vals[i] = np.nan
     ok = np.isfinite(vals)
@@ -395,6 +397,9 @@ def static_value(project: Project, ref: ChannelRef, frame: float) -> float:
     if ch == "focal" and isinstance(node, Camera):
         lens = project.try_find(node.lens_id)
         return float(lens.value("focal_mm", frame)) if isinstance(lens, Lens) else 35.0
+    if ch == "focus_m" and isinstance(node, Camera):
+        lens = project.try_find(node.lens_id)
+        return float(lens.value("focus_m", frame)) if isinstance(lens, Lens) else 10.0
     if ch.startswith(WKEY) and isinstance(node, Point):
         from rexjaw.core.track.weights import static_weight
 

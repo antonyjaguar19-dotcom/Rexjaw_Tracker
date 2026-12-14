@@ -543,7 +543,7 @@ def test_rolling_shutter_projection_and_lineup_overlays():
         assert len(a) and not np.allclose(a, b)
         w.reg["lu.mblur_toggle"].trigger()
         assert lu.o.mblur and lu.overlay.mblur_hook() and w.reg["lu.mblur"].isChecked()
-        assert len(lu.overlay.blur_views(cam, f)) == lu.overlay.MBLUR_SAMPLES
+        assert len(lu.overlay.blur_views(cam, f)) == w.session.project.mblur_samples
         assert lu.move_to_poses() >= 1 and cam.id in lu.nav.poses
     finally:
         w.session.undo_stack.set_clean()

@@ -425,7 +425,7 @@ class AutotrackingWindow(ControlWindow):
         """3DE's order: Edit  View  Options  Config."""
         if self._menus is None:
             self._build()
-        cfg = getattr(self.w, "config_menu", None)
+        cfg = getattr(self.w, "view_config_menu", None) or getattr(self.w, "config_menu", None)
         return list(self._menus) + ([cfg] if cfg else [])
 
 

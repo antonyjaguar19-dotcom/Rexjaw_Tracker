@@ -25,9 +25,10 @@ def test_adjust_window_search_apply_undo(app):
     p = win.session.project
     lens = p.lenses[0]
     fk, dk = f"{lens.id}:focal_mm", f"{lens.id}:dist:{DIST}"
-    assert aw.table.rowCount() == len(aw.defs) and any(d.key == dk for d in aw.defs)
+    assert aw.table.rowCount() == len(aw.defs) == 0
     aw.set_param(fk, True, 30.0, 25.0, 45.0, 6)
     aw.set_param(dk, True, 0.0, 0.0, 0.08, 5)
+    assert aw.table.rowCount() == len(aw.defs) == 2 and any(d.key == dk for d in aw.defs)
     assert aw.estimate.text().startswith("30 trials")
     aw.mode.setCurrentIndex(aw.mode.findData("brute"))
     before = p.to_dict()

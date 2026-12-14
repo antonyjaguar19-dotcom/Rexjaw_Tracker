@@ -1,0 +1,55 @@
+You are working on RexJaw Tracker (E:\CHAT_GPT\RexJaw_Tracker, branch
+3de-ui-replication, Python 3.11 + PySide6, venv at .venv). RexJaw replicates
+3DEqualizer4 R8's UI and behaviour 1:1. 3DE is installed at
+C:\Program Files (x86)\3DEqualizer4 for reference.
+
+Read docs/QC_WORKFLOW_DIFFS_FOR_AGY.md first. Fix, in this order:
+
+1. User-reported bug B: selection and deselection don't work. Reproduce it
+   in every place listed in the file, by actually clicking (real mouse
+   events in tests, not direct method calls). Fix the root cause. Add a
+   pytest for each place, simulating clicks, Ctrl/Shift clicks, rubber band,
+   click on empty space and the Edit menu entries and hotkeys.
+2. User-reported bug A: 3D model materials don't work. Import an OBJ that has
+   a .mtl file (Kd colour and a map_Kd texture), and check colour,
+   transparency, per-vertex colours and both texture-mapping modes in Lineup
+   (F5) and 3D Orientation (F6). Fix them, and add tests.
+3. The Parameter Adjustment Window table (12 rows) in the same file. Make
+   RexJaw behave like 3DE:
+   - a "use the result?" prompt when a run finishes;
+   - Adjust... doubles as stop;
+   - the other windows are disabled while a run is going;
+   - + All / - All change ranges by 10 %;
+   - Remove All;
+   - a per-parameter method column; Brute Force All / Adaptive All only set
+     the method;
+   - Range menu per row;
+   - a 3D sample browser with Alt + left click to apply a sample;
+   - Show All, Auto and Dev. Max;
+   - Network Calc toggle and its statistics field;
+   - the list shows only parameters set to "Adjust";
+   - RexJaw-only controls moved to the bottom.
+4. Items 1 to 8 under "Step-level differences" in the same file, starting
+   with the rolling-shutter unit (show seconds like 3DE).
+
+Rules:
+- Never decompile, disassemble or reverse engineer 3DE4.exe (EULA).
+- Never copy 3DE's help text, icons, images, fonts or bundled script code
+  into RexJaw. Names and behaviour only.
+- No SDV trademarks. Keep the RexJaw name and logo.
+- 3DE script entries are orange (script=True); RexJaw-only entries go at the
+  bottom of menus and windows.
+- Scripts that open MainWindow must set a temporary REXJAW_CONFIG_DIR.
+- Hotkeys resolve by the area under the mouse.
+- Never commit UI_SCs/, Test/ or docs/RexJaw_Tracker_User_Manual.pdf. Stage
+  with:
+    git add -A -- . ':!Test' ':!UI_SCs' ':!docs/RexJaw_Tracker_User_Manual.pdf'
+- Run the full suite before you commit:
+    QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q -p no:cacheprovider tests
+  (about 35 minutes; the last run was 1574 passed, 0 failed). All must pass.
+- For screenshots, use app.primaryScreen().grabWindow(win.winId()).
+  QWidget.grab() misses the GL overlay.
+
+When done, update docs/QC_WORKFLOW_DIFFS_FOR_AGY.md: mark each item fixed,
+with the test that covers it, or say why it is not fixed. Report what you
+could not reproduce.

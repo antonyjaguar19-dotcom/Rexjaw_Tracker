@@ -21,6 +21,21 @@ def _poly(w: np.ndarray) -> QPolygonF:
     return QPolygonF([QPointF(float(x), float(y)) for x, y in w])
 
 
+def splined_at(t, frame: int):
+    """Where 3DE shows a point on a frame its track has no entry for: between
+    two entries, on the line between them; after the last one, held there.
+    Only for tracks made of hand keys alone (a tracked or ended track shows
+    nothing outside its frames)."""
+    if t is None or not len(t.frames) or not bool(np.all(t.keyed)) or frame < int(t.frames[0]):
+        return None
+    i = int(np.searchsorted(t.frames, frame))
+    if i >= len(t.frames):
+        return tuple(float(v) for v in t.xy[-1])
+    a, b = int(t.frames[i - 1]), int(t.frames[i])
+    u = (frame - a) / max(1, b - a)
+    return tuple(float(v) for v in (1 - u) * t.xy[i - 1] + u * t.xy[i])
+
+
 class TrackOverlay(_Geo):
     def __init__(self, ctl):
         super().__init__(ctl)
@@ -57,6 +72,7 @@ class TrackOverlay(_Geo):
             return
         group = ctl.target_group() if o is not None and o.show_points == "current" else None
         rows = []   # (point, xy, valid, keyed)
+        splined: set[str] = set()
         for pt in proj.points():
             if D.is_hidden(proj, pt.id):
                 continue
@@ -76,6 +92,11 @@ class TrackOverlay(_Geo):
             i = int(np.searchsorted(t.frames, frame))
             if i < len(t.frames) and t.frames[i] == frame:
                 rows.append((pt, tuple(t.xy[i]), bool(t.valid[i]), bool(t.keyed[i])))
+            else:
+                xy = splined_at(t, frame)
+                if xy is not None:              # 3DE: between / after hand keys the point is splined
+                    splined.add(pt.id)
+                    rows.append((pt, xy, True, False))
         if not rows:
             return
         size = (cam.width, cam.height) if cam.width and cam.height else None
@@ -122,8 +143,38 @@ class TrackOverlay(_Geo):
             if label:
                 p.setPen(col if sel else col.darker(115))
                 p.drawText(QPointF(wx + r + 4, wy - r - 2), label)
+            if sel and mt is not None:
+                self._status(p, pt, cam_id, frame, wx, wy, col, pt.id in splined)
 
     # ---------------------------------------------------------- pieces
+
+    def _status(self, p, pt, cam_id, frame, wx, wy, col, splined) -> None:
+        """3DE: under the selected point, in its colour and in italics, its name
+        in quotes and, on the next line, what the frame is for the point."""
+        t = pt.tracks.get(cam_id)
+        state = "(Splined)" if splined else ""
+        if not state and t is not None and len(t.frames):
+            i = int(np.searchsorted(t.frames, frame))
+            if i < len(t.frames) and t.frames[i] == frame:
+                if not t.valid[i]:
+                    state = "(Invalid)"
+                elif t.keyed[i]:
+                    state = "(Startframe)" if i == 0 else "(Keyframe)"
+                else:
+                    state = "(Tracked)"
+        f = QFont(self.font)
+        f.setItalic(True)
+        p.save()
+        p.setFont(f)
+        p.setPen(col)
+        fm = p.fontMetrics()
+        s = D.settings_for(self.ctl.project, pt.id)
+        below = self.to_widget([(0.0, 0.0), (0.0, s.search_h / 2.0)])
+        dy = abs(float(below[1][1] - below[0][1])) + fm.height() + 4
+        for k, text in enumerate((f'"{pt.name}"', state)):
+            if text:
+                p.drawText(QPointF(wx - fm.horizontalAdvance(text) / 2, wy + dy + k * fm.height()), text)
+        p.restore()
 
     def _label(self, pt, cam_id, frame, sel) -> str:
         mt = getattr(self.ctl, "mt", None)
@@ -185,12 +236,14 @@ class TrackOverlay(_Geo):
         pw, ph, sw, sh, ang = s.pattern_w, s.pattern_h, s.search_w, s.search_h, s.angle
         if pv is not None and pv["id"] == pt.id:
             (pw, ph), (sw, sh), ang = pv["pattern"], pv["search"], pv["angle"]
-        col = QColor(90, 200, 250) if sel else QColor(90, 200, 250, 110)
+        col = QColor(point_color(pt))             # 3DE: the boxes in the point's colour
+        if not sel:
+            col.setAlpha(110)
         p.setBrush(Qt.NoBrush)
         draw = _spline_box if getattr(s, "spline_boxes", False) else (lambda pp, c: pp.drawPolygon(_poly(c)))
         p.setPen(QPen(col, 1.0))
         draw(p, self.to_widget(box_corners(*xy, pw, ph, ang)))
-        p.setPen(QPen(col, 1.0, Qt.DashLine))
+        p.setPen(QPen(col, 1.0, Qt.DotLine))      # 3DE: the search box dotted
         draw(p, self.to_widget(box_corners(*xy, sw, sh, ang)))
         if sel:
             top = np.array(xy) + box_matrix(ang) @ [0.0, -ph / 2]
@@ -203,6 +256,35 @@ class TrackOverlay(_Geo):
             p.setBrush(Qt.NoBrush)
             for c in self.to_widget(np.vstack([box_corners(*xy, pw, ph, ang), box_corners(*xy, sw, sh, ang)])):
                 p.drawRect(QRectF(c[0] - 2.5, c[1] - 2.5, 5, 5))
+            self._handle_glyphs(p, col, self.to_widget(box_corners(*xy, sw, sh, ang)))
+
+    @staticmethod
+    def _handle_glyphs(p, col, corners) -> None:
+        """3DE's handle marks: a curved double arrow at the search box's top-right
+        corner (turn / size) and a four-way arrow cross below-left of it (move)."""
+        c = np.asarray(corners, float)
+        tr = c[np.argmax(c[:, 0] - c[:, 1])]          # top right on screen
+        bl = c[np.argmax(c[:, 1] - c[:, 0])]          # bottom left on screen
+        p.setPen(QPen(col, 1.2))
+        p.setBrush(Qt.NoBrush)
+        r = 9.0
+        cx, cy = tr[0] + 4.0, tr[1] - 4.0
+        p.drawArc(QRectF(cx - r, cy - r, 2 * r, 2 * r), -30 * 16, 150 * 16)
+        for deg in (-30.0, 120.0):                    # arrow heads at both ends of the arc
+            t = np.radians(deg)
+            e = np.array([cx + r * np.cos(t), cy - r * np.sin(t)])
+            tang = np.array([-np.sin(t), -np.cos(t)]) * (1 if deg > 0 else -1)
+            nrm = np.array([np.cos(t), -np.sin(t)])
+            for side in (1, -1):
+                q = e + 4.0 * tang + side * 3.0 * nrm
+                p.drawLine(QPointF(*e), QPointF(*q))
+        mx, my, a = bl[0] - 10.0, bl[1] + 10.0, 6.0
+        p.drawLine(QPointF(mx - a, my), QPointF(mx + a, my))
+        p.drawLine(QPointF(mx, my - a), QPointF(mx, my + a))
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            tip = QPointF(mx + dx * a, my + dy * a)
+            for side in (1, -1):
+                p.drawLine(tip, QPointF(mx + dx * (a - 2.5) + side * 2.5 * dy, my + dy * (a - 2.5) + side * 2.5 * dx))
 
     def _trail(self, p, pt, cam_id, frame, col) -> None:
         t = pt.tracks.get(cam_id)

@@ -127,7 +127,7 @@ class PointTool(_Geo):
     def press(self, e, ix, iy) -> bool:
         ctrl = bool(e.modifiers() & Qt.ControlModifier)
         shift = bool(e.modifiers() & Qt.ShiftModifier)
-        if e.button() != Qt.LeftButton or (shift and not ctrl):
+        if e.button() != Qt.LeftButton:
             return False
         ctl = self.ctl
         if ctl.camera() is None:
@@ -138,6 +138,13 @@ class PointTool(_Geo):
         if ctl.manual_mode and cur is not None:
             ctl.place(px, py)
             ctl.window.playback.step(1)
+            return True
+        if shift and not ctrl:
+            hit = self._hit_point(wx, wy)
+            if hit is None:
+                return False
+            have = [p.id for p in ctl.selected_points()]
+            ctl.select([i for i in have if i != hit.id] if hit.id in have else have + [hit.id])
             return True
         if ctrl:      # always a new point, however close to another one
             ctl.place(px, py, new_point=True)
@@ -160,7 +167,8 @@ class PointTool(_Geo):
         if hit is not None:
             ctl.select([hit.id])
             return True
-        ctl.message("Ctrl+click makes a point. Alt+drag selects points.", 3000)
+        self.band = (wx, wy, wx, wy)
+        self._band_add = False
         return True
 
     # Alt+left selects (the viewport calls these; other tools leave Alt+left to pan)
@@ -169,7 +177,7 @@ class PointTool(_Geo):
             return False
         x, y = _pos(e)
         self.band = (x, y, x, y)
-        self._band_add = bool(e.modifiers() & Qt.ShiftModifier)
+        self._band_add = bool(e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))
         return True
 
     def alt_move(self, e) -> None:
@@ -182,13 +190,19 @@ class PointTool(_Geo):
         x0, y0 = self.band[:2]
         x1, y1 = _pos(e)
         self.band = None
+        have = [p.id for p in self.ctl.selected_points()]
         if math.hypot(x1 - x0, y1 - y0) < 4:
             hit = self._hit_point(x1, y1)
-            ids = [] if hit is None else [hit.id]
-        else:
-            ids = self._points_in(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            if self._band_add:
+                if hit is None:
+                    return
+                ids = [i for i in have if i != hit.id] if hit.id in have else have + [hit.id]
+            else:
+                ids = [] if hit is None else [hit.id]
+            self.ctl.select(ids)
+            return
+        ids = self._points_in(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
         if self._band_add:
-            have = [p.id for p in self.ctl.selected_points()]
             ids = have + [i for i in ids if i not in have]
         self.ctl.select(ids)
 
@@ -201,6 +215,9 @@ class PointTool(_Geo):
         return [p.id for (p, _xy), (a, b) in zip(pts, w) if x0 <= a <= x1 and y0 <= b <= y1]
 
     def move(self, e, ix, iy) -> bool:
+        if self.band is not None:
+            self.alt_move(e)
+            return True
         if self.drag is None:
             return False
         px, py = self.to_plate(ix, iy)
@@ -223,6 +240,9 @@ class PointTool(_Geo):
         return True
 
     def release(self, e, ix, iy) -> bool:
+        if self.band is not None:
+            self.alt_release(e)
+            return True
         if self.drag is None:
             return False
         ctl, pv, kind = self.ctl, self.preview, self.drag["kind"]
@@ -295,21 +315,30 @@ class MaskTool(_Geo):
         return None
 
     def press(self, e, ix, iy) -> bool:
-        if e.button() != Qt.LeftButton or e.modifiers() & Qt.ShiftModifier or self.ctl.camera() is None:
+        if e.button() != Qt.LeftButton or self.ctl.camera() is None:
             return False
+        toggle = bool(e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
         wx, wy = _pos(e)
         hit = None if self.pending else self._hit_vertex(wx, wy)
         if hit is not None:
             mid, k, poly = hit
-            if not e.modifiers() & Qt.ControlModifier:
+            if toggle and (mid, k) in self.cv_sel:
+                self.cv_sel.discard((mid, k))
+                return True
+            if not toggle:
                 self.cv_sel = set()
             self.cv_sel.add((mid, k))
             self.selected.add(mid)
             self.drag = {"kind": "vertex", "id": mid, "index": k}
             self.edit = (mid, poly.copy())
             return True
+        if e.modifiers() & Qt.ShiftModifier:
+            px, py = self.to_plate(ix, iy)
+            inside_mid = None if self.pending else self._hit_inside(px, py)
+            if inside_mid is None:
+                return False
         self.drag = {"kind": "new", "start": self.to_plate(ix, iy), "wstart": (wx, wy), "rect": False,
-                     "add": bool(e.modifiers() & Qt.ControlModifier)}
+                     "add": toggle}
         return True
 
     def move(self, e, ix, iy) -> bool:
@@ -349,9 +378,13 @@ class MaskTool(_Geo):
         px, py = self.to_plate(ix, iy)
         inside_mid = None if self.pending else self._hit_inside(px, py)
         if inside_mid is not None:
-            if not drag.get("add"):
-                self.selected, self.cv_sel = set(), set()
-            self.selected.add(inside_mid)
+            if drag.get("add") and inside_mid in self.selected:
+                self.selected.discard(inside_mid)
+                self.cv_sel = {(m, k) for (m, k) in self.cv_sel if m != inside_mid}
+            else:
+                if not drag.get("add"):
+                    self.selected, self.cv_sel = set(), set()
+                self.selected.add(inside_mid)
             ctl.state_changed.emit()
             return True
         if not self.pending and not drag.get("add"):

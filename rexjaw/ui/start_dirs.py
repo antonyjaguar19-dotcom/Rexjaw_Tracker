@@ -8,7 +8,7 @@ TEXTEDITOR = {"command": ""}
 # Look And Feel switches other parts of the interface read
 FLAGS: dict[str, bool] = {"collapse_menus": False, "auto_close_progress": True, "latest_scripts_only": False,
                           "switch_attr_tab": True}
-UNITS: dict[str, str] = {"filmback": "mm", "focal": "mm", "focus": "m"}
+UNITS: dict[str, str] = {"filmback": "mm", "focal": "mm", "focus": "cm"}
 NUMBERS: dict[str, float] = {"anaglyph_correction": 0.0}
 
 

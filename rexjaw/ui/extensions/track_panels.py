@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from rexjaw.core.commands import AddNode, Macro, RemoveNode
-from rexjaw.core.scene import LINEUP_COLOR, point_color
+from rexjaw.core.scene import LINEUP_COLOR, Point, point_color
 from rexjaw.core.track import data as D
 from rexjaw.core.track import masks as Mk
 from rexjaw.core.track import weights as W
@@ -438,6 +438,8 @@ class PointsPanel(QWidget):
         super().__init__()
         self.ctl = ctl
         self._syncing = False
+        self.show_only: str = "points"
+        self.sort_by_name: bool = False
         lay = QVBoxLayout(self)
 
         flt = QHBoxLayout()
@@ -457,7 +459,6 @@ class PointsPanel(QWidget):
         self.f_max.setPrefix("frames <= ")
         for w in (self.f_name, self.f_set):
             flt.addWidget(w, 1)
-        lay.addLayout(flt)
         self.b_filter = QToolButton()
         icons.put(self.b_filter, "filter")
         self.b_filter.setFixedSize(26, 22)
@@ -474,7 +475,6 @@ class PointsPanel(QWidget):
         flt2.setContentsMargins(0, 0, 0, 0)
         self.filter_box.setLayout(flt2)
         self.filter_box.hide()
-        lay.addWidget(self.filter_box)
         self.f_name.textChanged.connect(lambda _t: self.refresh())
         self.f_set.activated.connect(lambda _i: self.refresh())
         for w in (self.f_err, self.f_frames, self.f_max):
@@ -505,11 +505,15 @@ class PointsPanel(QWidget):
         self.table.setIconSize(QSize(8, 8))
         for visual, name in enumerate(_SHOWN):   # 3DE's order: name, status, survey, mode, weight, frame, calc
             hh.moveSection(hh.visualIndex(COLUMNS.index(name)), visual)
-        self.table.setSortingEnabled(True)
-        self.table.sortByColumn(0, Qt.AscendingOrder)
+        # 3DE: no header row, the points in the order they were made
+        hh.hide()
+        self.table.setSortingEnabled(False)
         self.table.itemSelectionChanged.connect(self._table_selected)
         self.table.itemChanged.connect(self._item_changed)
         lay.addWidget(self.table, 1)
+        # RexJaw's filters, below 3DE's list
+        lay.addLayout(flt)
+        lay.addWidget(self.filter_box)
         self.count = QLabel("")
         lay.addWidget(self.count)
 
@@ -626,6 +630,8 @@ class PointsPanel(QWidget):
         ctl.state_changed.connect(self._sync_selection)
         ctl.window.playback.range_changed.connect(self._range)
         ctl.window.playback.frame_changed.connect(lambda _f: self._update_in_frame())
+        ctl.window.playback.playing_changed.connect(lambda on: None if on else self._restore_column_modes())
+        self._frozen_modes: list | None = None
         self._range(*ctl.frame_range())
         self.refresh()
 
@@ -633,30 +639,36 @@ class PointsPanel(QWidget):
         from PySide6.QtWidgets import QMenu
 
         m = QMenu(self)
+        self._fill_columns(m)
+        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _fill_columns(self, m) -> None:
         for col in range(1, len(COLUMNS)):
             a = m.addAction(COLUMNS[col])
             a.setCheckable(True)
             a.setChecked(not self.table.isColumnHidden(col))
             a.toggled.connect(lambda on, col=col: self.table.setColumnHidden(col, not on))
-        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
 
     def _menu(self, pos) -> None:
-        from PySide6.QtWidgets import QMenu
+        from rexjaw.ui import browser_menus
 
-        reg = self.ctl.window.reg
-        m = QMenu(self)
-        m.addAction(reg["track.run"])
-        m.addAction(reg["track.end_here"])
-        mod = m.addMenu("Modify")
-        mod.addAction(reg["track.hide"])
-        mod.addAction(reg["track.show_hidden"])
-        mod.addAction("Passive On/Off", self.toggle_passive)
-        mod.addAction("Colour...", self.pick_colour)
-        cut = m.addMenu("Delete Curve")
-        for aid in ("track.delete_curve", "track.cut_after", "track.cut_before"):
-            cut.addAction(reg[aid])
-        m.addSeparator()
-        m.addAction(reg["edit.delete"])
+        it = self.table.itemAt(pos)
+        nid = it.data(ID_ROLE) if it is not None else None
+        if nid and nid not in self.selected_ids():
+            self.ctl.select([nid])
+        node = self.ctl.project.try_find(nid) if nid else None
+        if node is None:
+            pts = self.ctl.selected_points()
+            node = pts[0] if pts else None
+        if node is not None and not isinstance(node, Point):
+            m = browser_menus.object_context_menu(self.ctl.window, node, self)
+            if m is not None:
+                m.addSeparator()
+                self._fill_columns(m.addMenu("Columns"))
+                m.exec(self.table.viewport().mapToGlobal(pos))
+                return
+        m = browser_menus.point_menu(self.ctl.window, node if isinstance(node, Point) else None, self,
+                                   points_panel=self)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def _range(self, first: int, last: int) -> None:
@@ -665,14 +677,27 @@ class PointsPanel(QWidget):
 
     # ------------------------------------------------------------- listing
 
+    def set_show_only(self, what: str) -> None:
+        self.show_only = what
+        self.refresh()
+
+    def set_sort_by_name(self, on: bool = True) -> None:
+        self.sort_by_name = bool(on)
+        self.refresh()
+
     def visible_points(self):
+        if self.show_only in ("cameras", "groups", "lenses"):
+            return []
         proj, cam_id = self.ctl.project, self.ctl.camera_id
         pat = self.f_name.text().strip().lower()
         sets = D.point_sets(proj)
         sname = self.f_set.currentData()
         in_set = set(sets.get(sname, [])) if sname else None
+        w = getattr(self.ctl, "window", None)
+        cur_gid = w._current_of_kind("group") if (w is not None and hasattr(w, "_current_of_kind")) else None
+        groups = [g for g in proj.groups if g.id == cur_gid] if self.show_only == "points" else proj.groups
         out = []
-        for g in proj.groups:
+        for g in groups:
             for p in g.points:
                 t = p.tracks.get(cam_id)
                 n = int(t.valid.sum()) if t is not None else 0
@@ -685,6 +710,8 @@ class PointsPanel(QWidget):
                 if self.f_max.value() and n > self.f_max.value():
                     continue
                 out.append((p, g, n))
+        if self.sort_by_name:
+            out.sort(key=lambda row: row[0].name.casefold())
         return out
 
     def refresh(self) -> None:
@@ -712,6 +739,15 @@ class PointsPanel(QWidget):
         self.group_combo.setCurrentIndex(max(0, self.group_combo.findData(gcur)))
 
         rows = self.visible_points()
+        extra_nodes = []
+        if self.show_only == "cameras":
+            extra_nodes = list(proj.cameras)
+        elif self.show_only == "groups":
+            extra_nodes = list(proj.groups)
+        elif self.show_only == "lenses":
+            extra_nodes = list(proj.lenses)
+        elif self.show_only == "all":
+            extra_nodes = list(proj.cameras) + list(proj.groups) + list(proj.lenses)
         self._syncing = True
         self.table.setSortingEnabled(False)
         self.table.blockSignals(True)
@@ -722,13 +758,14 @@ class PointsPanel(QWidget):
         for c in range(self.table.columnCount()):
             head.setSectionResizeMode(c, QHeaderView.Fixed)
         self.table.setUpdatesEnabled(False)
-        self.table.setRowCount(len(rows))
+        self.table.setRowCount(len(rows) + len(extra_nodes))
         cam_id = self.ctl.camera_id
         frame = int(self.ctl.window.playback.frame)
         for r, (p, g, n) in enumerate(rows):
             st = D.settings_for(proj, p.id)
             ws = W.settings(p, cam_id)
-            vals = (p.name, g.name, n, round(p.error_px, 3), round(ws.weight, 3), track_mode_text(p, cam_id, st))
+            vals = (f'"{p.name}":', g.name, n, round(p.error_px, 3), round(ws.weight, 3),
+                    track_mode_text(p, cam_id, st))                       # 3DE: "s242":
             for c, v in enumerate(vals):
                 it = _TableItem()
                 it.setData(Qt.DisplayRole, v)
@@ -765,11 +802,19 @@ class PointsPanel(QWidget):
                 it.setCheckState(Qt.Checked if on else Qt.Unchecked)
                 it.setData(ID_ROLE, p.id)
                 self.table.setItem(r, c, it)
+        for r, node in enumerate(extra_nodes, start=len(rows)):
+            it = _TableItem()
+            it.setData(Qt.DisplayRole, f'"{node.name}":')
+            it.setData(ID_ROLE, node.id)
+            self.table.setItem(r, 0, it)
+            for c in range(1, self.table.columnCount()):
+                blank = _TableItem()
+                blank.setData(ID_ROLE, node.id)
+                self.table.setItem(r, c, blank)
         for c, m in enumerate(modes):
             head.setSectionResizeMode(c, m)
         self.table.setUpdatesEnabled(True)
         self.table.blockSignals(False)
-        self.table.setSortingEnabled(True)
         self._syncing = False
         self.count.setText(f"{len(rows)} of {sum(1 for _ in proj.points())} points")
         self._sync_selection()
@@ -795,18 +840,44 @@ class PointsPanel(QWidget):
             return
         proj, cam_id = self.ctl.project, self.ctl.camera_id
         frame = int(self.ctl.window.playback.frame)
-        self.table.setSortingEnabled(False)
+        # only the sort column re-sorts the table: leave sorting on unless In Frame is it,
+        # and only touch the cells whose text changes (playback calls this every frame)
+        head = self.table.horizontalHeader()
+        resort = self.table.isSortingEnabled() and head.sortIndicatorSection() == C_INFRAME
+        if resort:
+            self.table.setSortingEnabled(False)
+        # A column that fits its contents measures every row again for each cell set:
+        # keep the widths fixed while the frame moves, fit them again when playback stops.
+        if self._frozen_modes is None:
+            self._frozen_modes = [head.sectionResizeMode(c) for c in range(self.table.columnCount())]
+            for c in range(self.table.columnCount()):
+                head.setSectionResizeMode(c, QHeaderView.Fixed)
         self.table.blockSignals(True)
+        find = proj.try_find
         for r in range(self.table.rowCount()):
             it = self.table.item(r, C_INFRAME)
-            p = proj.try_find(it.data(ID_ROLE)) if it is not None else None
-            if p is not None:
-                it.setData(Qt.DisplayRole, in_frame_text(p, cam_id, frame))
+            p = find(it.data(ID_ROLE)) if it is not None else None
+            if isinstance(p, Point):
+                text = in_frame_text(p, cam_id, frame)
+                if it.text() != text:
+                    it.setData(Qt.DisplayRole, text)
         self.table.blockSignals(False)
-        self.table.setSortingEnabled(True)
+        if resort:
+            self.table.setSortingEnabled(True)
+        if not self.ctl.window.playback.playing:
+            self._restore_column_modes()
+
+    def _restore_column_modes(self) -> None:
+        modes, self._frozen_modes = self._frozen_modes, None
+        if modes:
+            head = self.table.horizontalHeader()
+            for c, m in enumerate(modes):
+                head.setSectionResizeMode(c, m)
 
     def _sync_selection(self) -> None:
-        want = {p.id for p in self.ctl.selected_points()}
+        w = getattr(self.ctl, "window", None)
+        b = getattr(w, "browser", None) if w is not None else None
+        want = set(b.selected_ids()) if b is not None else {p.id for p in self.ctl.selected_points()}
         self._syncing = True
         self.table.blockSignals(True)
         self.table.clearSelection()
@@ -837,7 +908,7 @@ class PointsPanel(QWidget):
             except (TypeError, ValueError):
                 v = None
             cam_id = self.ctl.camera_id
-            if p is not None and v is not None and cam_id and abs(v - W.static_weight(p, cam_id)) > 1e-12:
+            if isinstance(p, Point) and v is not None and cam_id and abs(v - W.static_weight(p, cam_id)) > 1e-12:
                 cmds = W.settings_cmds(p, [cam_id], weight=v)
                 if cmds:
                     QTimer.singleShot(0, lambda: self.ctl.batch("Set weight", cmds))
@@ -847,7 +918,7 @@ class PointsPanel(QWidget):
         pid = it.data(ID_ROLE)
         p = self.ctl.project.try_find(pid)
         on = it.checkState() == Qt.Checked
-        if p is None:
+        if not isinstance(p, Point):
             return
         if it.column() == 6:
             self.ctl.session.set_locked(pid, [D.LOCK_CHANNEL], on)
@@ -899,6 +970,24 @@ class PointsPanel(QWidget):
         a, b = sorted((self.d_first.value(), self.d_last.value()))
         self.ctl.delete_range(a, b, self.d_keys.isChecked())
 
+    def _row_id(self, row: int) -> str:
+        it = self.table.item(row, 0)
+        return it.data(ID_ROLE) if it is not None else ""
+
+    def visible_point_ids(self) -> list[str]:
+        return [self._row_id(r) for r in range(self.table.rowCount())
+                if not self.table.isRowHidden(r) and self._row_id(r)]
+
+    def select_all(self) -> None:
+        self.ctl.select(self.visible_point_ids())
+
+    def deselect_all(self) -> None:
+        self.ctl.select([])
+
+    def invert_selection(self) -> None:
+        cur = set(self.selected_ids())
+        self.ctl.select([i for i in self.visible_point_ids() if i not in cur])
+
     def set_weight(self) -> None:
         pts = self._points()
         cam_id = self.ctl.camera_id
@@ -946,6 +1035,7 @@ def install_panels(window, ctl) -> None:
 
     ctl.tracking_panel = TrackingPanel(ctl)
     ctl.points_panel = PointsPanel(ctl)
+    ctl.points_panel.setProperty("hotkey_scope", "points")
     ctl.zoom = ZoomView(ctl)
     ctl.strip = FrameStrip(ctl)
     ctl.dock_tracking = window.add_dock(ctl.tracking_panel, "Manual Tracking Controls", "dock.track_settings",
@@ -965,3 +1055,25 @@ def install_panels(window, ctl) -> None:
     window.track_menu.addSeparator()
     window.track_menu.addAction(a)
     ctl.actions["zoom"] = a
+    window.reg.add("ptb.select_all", "Select All", ctl.points_panel.select_all,
+                   "Select all listed points in the Point Browser", default="Ctrl+A")
+    window.reg.add("ptb.deselect_all", "Deselect All", ctl.points_panel.deselect_all,
+                   "Clear the Point Browser selection", default="Ctrl+Shift+A")
+    window.reg.add("ptb.invert_selection", "Invert Selection", ctl.points_panel.invert_selection,
+                   "Invert the Point Browser selection", default="Ctrl+I")
+    from PySide6.QtGui import QActionGroup
+
+    ptb_show = QActionGroup(window)
+    ptb_show.setExclusive(True)
+    for k, text in (
+        ("all", "Show All"),
+        ("points", "Show Points of Current Pointgroup Only"),
+        ("cameras", "Show Cameras Only"),
+        ("groups", "Show Point Groups Only"),
+        ("lenses", "Show Lens Objects Only"),
+    ):
+        a = window.reg.add(f"ptb.show.{k}", text, lambda _=False, what=k: ctl.points_panel.set_show_only(what))
+        a.setCheckable(True)
+        ptb_show.addAction(a)
+        if k == "points":
+            a.setChecked(True)

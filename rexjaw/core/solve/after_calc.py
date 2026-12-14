@@ -57,8 +57,15 @@ def infinite_cmds(project) -> list[Command]:
 
 
 def finetune_cmds(project, passes: int) -> list[Command]:
-    ids = [p.id for p in project.points() if p.solved and p.survey != "exact" and not p.passive
-           and not getattr(p, "infinite", False)]
+    # Point Finetuning refits free static points with the cameras held. Points whose position
+    # the calc ties to something else keep the calc's result: mocap points (they move),
+    # surveyed points (pulled towards their survey) and points in constraints (plane, line ...).
+    tied = set()
+    for c in getattr(project, "constraints", []) or []:
+        tied.update(getattr(c, "point_ids", []) or [])
+    ids = [p.id for g in project.groups if g.kind != "mocap" for p in g.points
+           if p.solved and p.survey == "free" and not p.passive and not getattr(p, "infinite", False)
+           and p.id not in tied]
     cmds: list[Command] = []
     for _ in range(max(0, int(passes))):
         got, _done, _failed = triangulate_cmds(project, ids)

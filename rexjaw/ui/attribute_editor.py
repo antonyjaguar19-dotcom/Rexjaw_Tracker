@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTabBar,
@@ -83,16 +85,18 @@ NAMES_3DE: dict[str, dict[str, tuple[str, str]]] = {
 CHOICES_3DE: dict[str, dict[str, str]] = {
     "survey": {"free": "Survey Free", "approximate": "Approximately Surveyed", "exact": "Exactly Surveyed",
                "lineup": "Lineup Only"},
-    "kind": {"camera": "Camera", "object": "Object", "mocap": "Mocap"},
+    "kind": {"camera": "Camera", "object": "Object", "mocap": "Mocap", "sequence": "Sequence",
+             "reference": "Reference"},
     "display": {"wireframe": "Wireframe", "shaded": "Shaded", "transparent": "Transparent", "hidden": "Hidden"},
+    "camera.proxy": {"off": "Main", "1:2": "Proxy 1:2", "1:4": "Proxy 1:4", "1:8": "Proxy 1:8"},
     "proxy": {"off": "Off", "1:2": "Proxy 1:2", "1:4": "Proxy 1:4", "1:8": "Proxy 1:8",
               "bounding_box": "Bounding Box", "points": "Points Only"},
-    "image_type": {"auto": "Automatic", "openexr": "OpenEXR", "dpx": "DPX", "cineon": "Cineon", "tiff": "TIFF",
+    "image_type": {"auto": "Noninterlace", "openexr": "OpenEXR", "dpx": "DPX", "cineon": "Cineon", "tiff": "TIFF",
                    "jpeg": "JPEG", "png": "PNG", "sxr": "SXR"},
     "exr_import": {"display_window": "Display Window", "data_window": "Data Window"},
     "sxr_import": {"left": "Left Eye", "right": "Right Eye"},
-    "focal_mode": {"fixed": "Fixed", "animated": "Animated (Zoom)", "from_lens": "From Lens"},
-    "focus_mode": {"fixed": "Fixed", "animated": "Animated", "from_lens": "From Lens"},
+    "focal_mode": {"from_lens": "Use From Lens", "fixed": "Fixed", "animated": "Dynamic"},
+    "focus_mode": {"from_lens": "Use From Lens", "fixed": "Fixed", "animated": "Dynamic"},
     "snap_mode": {"corner": "Corner Snapping", "edge": "Edge Snapping", "off": "No Snapping"},
     "pos_constraint": {"none": "No Constraint", "fixed": "Fixed Camera Position", "nodal": "Nodal Pan",
                        "line": "Camera on Line", "plane": "Camera on Plane"},
@@ -104,23 +108,24 @@ CHOICES_3DE: dict[str, dict[str, str]] = {
     "stereo_policy": {"parallel": "Parallel", "converged": "Converged", "free": "Free"},
     "stereo_side": {"left": "Left", "right": "Right"},
     "mask_type": {"auto": "Automatic", "alpha": "Alpha Channel", "luma": "Luminance"},
-    "ic_enabled": {"on": "Enabled", "off": "Disabled"},
+    "ic_enabled": {"on": "Enabled", "off": "As Is"},
     "color3d": {"same": "Same as 2D Color", "white": "White", "red": "Red", "green": "Green", "blue": "Blue",
                 "yellow": "Yellow"},
-    "triangulation": {"default": "Default", "strict": "Strict", "loose": "Loose"},
-    "valid_mode": {"inside_fov": "Inside FOV Only", "always": "Valid Outside FOV"},
-    "~w_mode": {"static": "Static", "quality": "Tracking Quality"},
-    "overall_motion": {"off": "Off", "three_points": "Three Points"},
+    "triangulation": {"default": "Allow Point to be Triangulated Only", "loose": "Force Full Point Calculation",
+                      "strict": "Strict (RexJaw)"},
+    "valid_mode": {"inside_fov": "Inside FOV Only", "inside_frame": "Inside Frame Only", "always": "Always"},
+    "~w_mode": {"static": "Static", "quality": "Calc Automatic"},
+    "overall_motion": {"off": "Don't Extract Overall Motion", "three_points": "Extract Overall Motion Manually"},
     "texture_mapping": {"none": "None", "uv": "UV Coordinates", "camera_projection": "Camera Projection"},
     "culling": {"off": "Off", "back": "Back Faces", "front": "Front Faces"},
     "dynamic_mode": {"off": "Off", "focal": "Focal Length", "focus": "Focus Distance",
                      "focal_focus": "Focal Length & Focus"},
     "grid_color": {c: c.title() for c in ("white", "red", "green", "blue", "yellow", "black")},
     "~ts_mode": {"pattern": "Pattern", "marker": "Marker", "corner": "Corner"},
-    "~ts_direction": {"forward": "Forward", "backward": "Backward", "both": "Both Ways"},
-    "~ts_blur": {"none": "No Blurring", "low": "Low", "medium": "Medium", "high": "High"},
-    "~ts_template": {"fixed": "Keyframe", "every": "Previous Frame", "drift": "Automatic Refresh"},
-    "~pf_mode": {"off": "Off", "smooth": "Smooth", "fourier": "Fourier", "median": "Median"},
+    "~ts_direction": {"forward": "Forward Only", "backward": "Backward Only", "both": "Forward & Backward"},
+    "~ts_blur": {"none": "Disabled", "low": "3x3 Pixel", "medium": "5x5 Pixel", "high": "7x7 Pixel (RexJaw)"},
+    "~ts_template": {"every": "Previous Frame", "fixed": "Previous Keyframe", "drift": "Automatic Refresh (RexJaw)"},
+    "~pf_mode": {"off": "Off", "smooth": "Smoothing", "fourier": "Smoothing-Fourier", "median": "Median (RexJaw)"},
 }
 # on/off attributes 3DE shows as a two-entry menu: (off text, on text)
 BOOL_MENUS = {("point", "passive"): ("Active - Calculate All", "Passive - Don't Calculate")}
@@ -149,20 +154,19 @@ LAYOUT_3DE: dict[str, tuple] = {
     "camera": (
         ("Camera", (("Camera Enabled", "enabled", _C), ("Identifier", "name"), ("Camera Type", "kind"),
                     ("Weight", "weight"), ("Frame Range Calculation", "calc_range_on", _C),
-                    ("Frame Range", "calc_range"), "-", (None, "rotation_order"))),
+                    ("Frame Range", "~calc_range"))),
         ("Live Action Footage", (("Proxy Footage", "proxy", _M), ("Browse...", "footage"),
-                                 ("Pattern", "footage_pattern"), ("Start", "first_frame"), ("End", "last_frame"),
-                                 ("Step", "frame_step"), ("First Frame is Frame", "frame_number_base"),
+                                 ("Pattern", "footage_pattern"), ("Start", ("first_frame", "last_frame", "frame_step")),
+                                 ("First Frame is Frame", "~first_is"),
                                  ("Rate FPS", "fps"), ("Shutter Angle", "shutter_angle"),
                                  ("Image Type", "image_type", _M), ("OpenEXR Import", "exr_import", _M),
                                  ("SXR Import", "sxr_import", _M),
-                                 ("Resolution", ("width", "height")), "-", (None, "layer"))),
-        ("8 Bit Color Conversion", (("Black/White", "bw_points"), ("Gamma", "gamma_8bit"), ("Softclip", "softclip"),
-                                    "-", (None, "input_colorspace"))),
+                                 ("Resolution", "~resolution"))),
+        ("8 Bit Color Conversion", (("Black/White", "bw_points"), ("Gamma", "gamma_8bit"), ("Softclip", "softclip"))),
         ("Long-Lat Conversion", (("Long-Lat Conversion", "llc_enabled", _C), ("Resolution", "llc_resolution"),
                                  ("Horizontal Angle (Focal Length)", "llc_hangle"))),
-        ("Lens", (("Lens...", "lens_id"), ("Focal Length", "focal_mode", _M), ("Focus Distance", "focus_mode", _M),
-                  "-", (None, "filmback"), (None, "pixel_aspect"))),
+        ("Lens", (("Lens...", "lens_id"), ("Focal Length", ("focal_mode", "~focal_now"), _M),
+                  ("Focus Distance", ("focus_mode", "~focus_now"), _M))),
         ("Distortion Grid", (("Grid Color", "grid_color", _M), ("Number of Columns", "grid_columns"),
                              ("Number of Rows", "grid_rows"), ("Matrix Snapping Mode", "snap_mode", _M),
                              ("Snapping Noise Limit", "snap_noise"))),
@@ -183,30 +187,33 @@ LAYOUT_3DE: dict[str, tuple] = {
                                 ("Image Mask Enabled", "image_mask_on", _C),
                                 ("Invert Image Mask", "image_mask_invert", _C),
                                 ("Browse...", "@browse_mask", _B), ("Pattern", "mask_footage"),
-                                ("Start", "mask_start"), ("End", "mask_end"),
-                                ("Step", "mask_step"), ("Image Type", "mask_type", _M))),
+                                ("Start", ("mask_start", "mask_end", "mask_step")), ("Image Type", "mask_type", _M))),
         ("Synchronization", (("Camera is", "sync_mode", _M), ("Constraints", "sync_constraints", _M),
                              ("Mirror Points", "mirror_points", _C),
-                             ("Adjust Timeshift", "adjust_timeshift", _C), ("Timeshift", "frame_offset"), "-",
-                             (None, "sync_rate"))),
+                             ("Adjust Timeshift", "adjust_timeshift", _C), ("Timeshift", "frame_offset"))),
         ("Stereoscopic", (("Camera is", "stereo_mode", _M), ("Rotation Policy", "stereo_policy", _M),
                           ("Orientation", "stereo_side", _M),
                           ("Interocular Distance", "interocular"), ("Vertical Shift", "vertical_shift"),
-                          ("Depth Shift", "depth_shift"), "-", (None, "stereo_partner_id"), (None, "convergence"))),
+                          ("Depth Shift", "depth_shift"))),
         ("Rolling Shutter Compensation", (("Rolling Shutter Enabled", "rolling_shutter"),
                                           ("Framewise Time Shift", "rs_readout"), ("Adjust", "rs_adjust", _C),
                                           ("(Visualisation Only) Content Distance", "rs_content_distance"))),
         ("Image Controls", (("Image Controls", "ic_enabled", _M),)),
+        # RexJaw's own camera settings, below 3DE's sections
+        ("RexJaw", ((None, "rotation_order"), (None, "layer"), (None, "width"), (None, "height"),
+                    (None, "input_colorspace"), (None, "filmback"), (None, "pixel_aspect"), (None, "sync_rate"),
+                    (None, "stereo_partner_id"), (None, "convergence"))),
     ),
     "group": (
         ("Point Group", (("Point Group Enabled", "enabled", _C), ("Identifier", "name"), ("Point Group Type", "kind"),
                          ("Autom. Determine Rootframes", "auto_rootframes", _C),
-                         ("Affect Calculation of Synced Cameras", "affect_synced", _C), "-", (None, "camera_id"))),
+                         ("Affect Calculation of Synced Cameras", "affect_synced", _C))),
         ("Postfilter", (("Postfilter Mode", "~pf_mode", _M), ("Position", "~pf_value"))),
         ("Invert Point Cloud", (("Invert Point Cloud Hint Enabled", "invert_hint", _C),
                                 ("Near Point...", "@pick_near", _B), ("Far Point...", "@pick_far", _B))),
         ("Motion Capturing", (("Overall Motion Extraction", "overall_motion", _M), ("Point #1...", "@pick_motion1", _B),
                               ("Point #2...", "@pick_motion2", _B), ("Point #3...", "@pick_motion3", _B))),
+        ("RexJaw", ((None, "camera_id"),)),
     ),
     "point": (
         ("Point", (("Identifier", "name"), ("Color", "color"), ("3D Point Color", "color3d", _M),
@@ -256,6 +263,45 @@ LAYOUT_3DE: dict[str, tuple] = {
                              ("Anamorphic Squeeze", "squeeze"))),
     ),
 }
+# sections 3DE shows folded until the artist opens them
+FOLDED_3DE = {("camera", s) for s in ("8 Bit Color Conversion", "Long-Lat Conversion", "Distortion Grid",
+                                      "Camera Constraints", "Autotracking Settings", "Autotracking Masks",
+                                      "Synchronization", "Stereoscopic", "Rolling Shutter Compensation")} | {
+    ("lens", "Angle of View")}
+# 3DE draws these on/off attributes as a toggle button with the label on it
+TOGGLE_BUTTONS = {("camera", "enabled"), ("group", "enabled")}
+# button rows that show what they picked in a read-only field: key -> (attribute, index in a list or None, gate)
+PICK_ROWS = {"pick_near": ("invert_near_id", None, "invert_hint"), "pick_far": ("invert_far_id", None, "invert_hint"),
+             "pick_motion1": ("motion_point_ids", 0, "overall_motion"),
+             "pick_motion2": ("motion_point_ids", 1, "overall_motion"),
+             "pick_motion3": ("motion_point_ids", 2, "overall_motion")}
+# labels 3DE writes between the fields of a one-line multi-field row
+# rows 3DE shows as a slider with the value written on it ("2 Passes", "2.00")
+SLIDER_ONLY = {("project", "point_finetune"), ("project", "min_end_finetune"), ("project", "max_end_finetune"),
+               ("project", "zoom_end_finetune"), ("group", "~pf_value")}
+# rows 3DE shows as a value field with a slider beside it
+SLIDER_FIELD = {("project", "clip_near_lineup"), ("project", "clip_far_lineup"), ("project", "clip_near_3d"),
+                ("project", "clip_far_3d")}
+
+
+def _footage_is(node, ext: str) -> bool:
+    f = str(getattr(node, "footage", "") or "").lower()
+    return f.endswith(ext) or getattr(node, "image_type", "") == ext.lstrip(".")
+
+
+def _synced(project, node) -> bool:
+    return any(getattr(c, "sync_mode", "independent") != "independent" for c in project.cameras)
+
+
+# rows greyed unless the test passes, as in 3DE: (tab, attribute) -> fn(project, node)
+GATES = {
+    ("camera", "exr_import"): lambda pj, n: _footage_is(n, ".exr"),
+    ("camera", "sxr_import"): lambda pj, n: _footage_is(n, ".sxr"),
+    ("group", "affect_synced"): _synced,
+}
+
+INLINE_LABELS = {"last_frame": "End", "frame_step": "Step", "mask_end": "End", "mask_step": "Step"}
+
 # where RexJaw keeps what 3DE has in another place (the greyed row's tooltip)
 ELSEWHERE = {("lens", "Filmback Width"): "camera", ("lens", "Filmback Height"): "camera",
              ("lens", "Pixel Aspect"): "camera"}
@@ -287,6 +333,41 @@ def display_factor(name: str) -> tuple[float, str]:
     return (f, u) if f is not None and f != 1.0 else (1.0, "")
 
 
+def channel_display_factor(channel: str) -> tuple[float, str]:
+    """(stored value * factor = UI display value, display unit) for a Curve Editor channel."""
+    from rexjaw.core.curves.channels import RAW
+    from rexjaw.ui.start_dirs import UNITS
+
+    ch = channel[len(RAW):] if channel.startswith(RAW) else channel
+    if ch == "focus_m":
+        f, u = display_factor("focus_m")
+        return f, u or UNITS.get("focus", "m")
+    return 1.0, ""
+
+
+# lens rows where 3DE has a Fixed / Adjust / Passive menu instead of an Adjust switch
+ADJUST_MENU_ROWS = {("lens", "focal_mm"), ("lens", "~fb_w"), ("lens", "~fb_h"), ("lens", "~film_aspect"),
+                    ("lens", "~pixel_aspect")}
+
+
+class _AdjustMenu(QComboBox):
+    """3DE's Fixed / Adjust / Passive menu. Adjust puts the value in the
+    Parameter Adjustment window; Fixed and Passive leave it out (RexJaw has no
+    separate passive calculation: Passive is kept as Fixed)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        for name in ("Fixed", "Adjust", "Passive"):
+            self.addItem(name)
+        self.setToolTip("Adjust: include this value in the Parameter Adjustment window")
+
+    def setChecked(self, on: bool) -> None:  # noqa: N802  (same call as the checkboxes)
+        if on:
+            self.setCurrentIndex(1)
+        elif self.currentIndex() == 1:
+            self.setCurrentIndex(0)
+
+
 class _Field:
     """One attribute row: a widget plus how to read and write its value."""
 
@@ -308,6 +389,7 @@ class _Field:
 class AttributeEditor(QWidget):
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
+        self.setContextMenuPolicy(Qt.NoContextMenu)
         self.session = session
         # kind -> function(node) returning [(label, value)] for combo-box kinds
         # such as "colorspace" and "layer"; set by the main window.
@@ -325,7 +407,11 @@ class AttributeEditor(QWidget):
         self._seen_sections: set[tuple[str, str]] = set()
         self.section_heads: dict[str, QPushButton] = {}
         self.fields: dict[str, _Field] = {}
+        self._edited: set[tuple[str, str]] = set()
+        self._row_labels: dict = {}
+        self.adjust_checks: list[tuple[QCheckBox, list[str]]] = []
         self._scale: dict[str, float] = {}       # rows shown in other units (Preferences)
+        self._model_shown: tuple | None = None
         # kind -> ids last selected of that kind, for the tabs
         self.remembered: dict[str, list[str]] = {}
         # kind -> id of the node a tab shows when nothing of that kind was
@@ -333,6 +419,8 @@ class AttributeEditor(QWidget):
         self.current_of: Callable[[str], str | None] | None = None
         self.title = QLabel("Nothing selected")
         self.title.setObjectName("nodeTitle")
+        self.title.setWordWrap(True)
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.body = QWidget()
         self.body.setObjectName("attrBody")          # 3DE's lighter grey ground
         self.body_layout = QVBoxLayout(self.body)
@@ -452,18 +540,22 @@ class AttributeEditor(QWidget):
                 w.hide()           # it is only deleted later
                 w.deleteLater()
         self.fields.clear()
+        self.adjust_checks = []
+        self._row_labels = {}
         self._scale.clear()
         self.section_heads = {}
         self.extra_widgets = []
         nodes = self._nodes()
         if not nodes:
             self._kind = ""
+            self._model_shown = None
             self.notes_box.hide()
             self._name_shown = None
             self._say("Nothing selected")
             return
         n0 = nodes[0]
         self._kind = n0.KIND
+        self._model_shown = (n0.KIND, n0.id, getattr(n0, "model", ""), getattr(n0, "dynamic_mode", ""))
         if n0.KIND == "project" and self.notes_box.isHidden():
             self.notes_box.show()
             h = max(200, self.split.height())
@@ -546,15 +638,80 @@ class AttributeEditor(QWidget):
         lab.setWordWrap(True)
         return lab
 
+    def _adjust_specs(self, kind: str, attr: str, nodes: list[Node]) -> list[tuple[str, list[str]]]:
+        """Parameter Adjustment toggles attached to Attribute Editor rows."""
+        p = self.session.project
+        if kind == "lens":
+            if attr in ("focal_mm", "focus_m"):
+                return [("Adjust", [f"{n.id}:{attr}" for n in nodes])]
+            if attr == "center_offset":
+                return [("Adjust X", [f"{n.id}:center_x" for n in nodes]),
+                        ("Adjust Y", [f"{n.id}:center_y" for n in nodes])]
+            cam_map = {"~fb_w": "filmback_w", "~fb_h": "filmback_h", "~pixel_aspect": "pixel_aspect"}
+            if attr in cam_map:
+                fld = cam_map[attr]
+                keys = [f"{c.id}:{fld}" for n in nodes for c in p.cameras if c.lens_id == n.id]
+                return [("Adjust", keys)]
+            if attr.startswith("~dist:"):
+                name = attr[6:]
+                return [("Adjust", [f"{n.id}:dist:{name}" for n in nodes])]
+        elif kind == "camera" and attr in ("interocular", "vertical_shift", "depth_shift"):
+            return [("Adjust", [f"{n.id}:{attr}" for n in nodes])]
+        return []
+
+    def _toggle_adjust(self, keys: list[str], on: bool) -> None:
+        from rexjaw.core.adjust import params as P
+
+        if not keys:
+            return
+        cmds = P.set_adjusted_commands(self.session.project, keys, bool(on))
+        if cmds:
+            self.session.batch("Toggle Adjust", cmds)
+
+    def _wrap_adjust(self, widget: QWidget, specs_list: list[tuple[str, list[str]]], menu: bool = False) -> QWidget:
+        if not specs_list:
+            return widget
+        holder = QWidget()
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(4)
+        if menu:
+            m = _AdjustMenu()
+            keys = [k for _l, ks in specs_list for k in ks]
+            m.setEnabled(bool(keys))
+            m.setFocusPolicy(Qt.NoFocus)
+            m.activated.connect(lambda i, ks=list(keys): self._toggle_adjust(ks, i == 1))
+            hl.addWidget(m)                      # 3DE: the menu left of the value
+            hl.addWidget(widget, 1)
+            self.adjust_checks.append((m, list(keys)))
+            return holder
+        hl.addWidget(widget, 1)
+        for label, keys in specs_list:
+            chk = QCheckBox(label)
+            chk.setFocusPolicy(Qt.NoFocus)
+            chk.setEnabled(bool(keys))
+            chk.setToolTip("Include this parameter in the Parameter Adjustment window")
+            chk.toggled.connect(lambda v, ks=list(keys): self._toggle_adjust(ks, v))
+            hl.addWidget(chk)
+            self.adjust_checks.append((chk, list(keys)))
+        return holder
+
     def _row(self, form: QFormLayout, label: str, spec: AttrSpec, in_value: bool = False) -> None:
         """One attribute row. ``in_value``: the unit goes in the value ("30.0000 mm",
         as 3DE writes it), not in the label."""
         f, u = display_factor(spec.name)
+        decimals = max(spec.decimals, 4)
+        if self._kind == "camera" and spec.name == "rs_readout":
+            nodes = self._nodes()
+            fps = max(1e-6, float(getattr(nodes[0], "fps", 24.0))) if nodes else 24.0
+            f, u = 1.0 / fps, "s"
+            decimals = max(spec.decimals, 6)
+            self._rs_fps = float(fps)
         if f != 1.0:
             import dataclasses
 
             spec = dataclasses.replace(
-                spec, unit=u, decimals=max(spec.decimals, 4),
+                spec, unit=u, decimals=decimals,
                 minimum=None if spec.minimum is None else spec.minimum * f,
                 maximum=None if spec.maximum is None else spec.maximum * f)
             self._scale[spec.name] = f
@@ -563,12 +720,16 @@ class AttributeEditor(QWidget):
             raw = fld.setter
             fld.setter = (lambda v, raw=raw, f=f: raw(tuple(float(x) * f for x in v)
                                                       if isinstance(v, (tuple, list)) else float(v) * f))
-        spins = [w for w in fld.signals if isinstance(w, (QSpinBox, QDoubleSpinBox))] if in_value else []
+        spins = [w for w in fld.signals if isinstance(w, (QSpinBox, QDoubleSpinBox))] if in_value and spec.unit else []
         for w in spins:
             w.setSuffix(f" {spec.unit}")
-        unit = f" ({spec.unit})" if spec.unit and not spins else ""
-        form.addRow(self._label(label + unit), fld.widget)
+        unit = f" ({spec.unit})" if spec.unit and not spins and (self._kind, spec.name) not in SLIDER_ONLY else ""
+        row_widget = self._wrap_adjust(fld.widget, self._adjust_specs(self._kind, spec.name, self._nodes()),
+                                       menu=(self._kind, spec.name) in ADJUST_MENU_ROWS)
+        lab = self._label(label + unit)
+        form.addRow(lab, row_widget)
         self.fields[spec.name] = fld
+        self._row_labels[spec.name] = (lab, label + unit)
 
     def _pending(self, form: QFormLayout, kind: str, label: str, look: str = "") -> None:
         """A 3DE row RexJaw has not got: in place, greyed, saying so."""
@@ -592,24 +753,88 @@ class AttributeEditor(QWidget):
         form.addRow(lab, w)
 
     def _action_row(self, form: QFormLayout, label: str, key: str) -> None:
-        """A 3DE button row: runs row_actions[key] on the shown nodes."""
+        """A 3DE button row: runs row_actions[key] on the shown nodes. Pick rows
+        (Near Point..., Point #1...) show the picked point's name, or <undefined>,
+        in a read-only field, and are greyed until their switch is on."""
         b = QPushButton(label)
         b.setFocusPolicy(Qt.NoFocus)
         fn = self.row_actions.get(key)
-        b.setEnabled(fn is not None and bool(self.ids))
+        ok = fn is not None and bool(self.ids)
         if fn is not None:
             b.clicked.connect(lambda _c=False, fn=fn: (fn(list(self.ids)), self.refresh()))
+        pick = PICK_ROWS.get(key)
+        nodes = self._nodes()
+        if pick is None or not nodes:
+            b.setEnabled(ok)
+            form.addRow(self._label(""), b)
+            return
+        attr, idx, gate = pick
+        node = nodes[0]
+        g = getattr(node, gate, None)
+        ok = ok and bool(g) and g != "off"
+        raw = str(getattr(node, attr, "") or "")
+        pid = (raw.split()[idx] if idx is not None and len(raw.split()) > idx else "") if idx is not None else raw
+        pt = self.session.project.try_find(pid) if pid else None
+        field = QLineEdit(f'"{pt.name}"' if pt is not None else "<undefined>")
+        field.setReadOnly(True)
+        b.setFixedWidth(LABEL_WIDTH)
+        for w in (b, field):
+            w.setEnabled(ok)
+        form.addRow(b, field)
+
+    def _lens_row(self, form: QFormLayout, label: str) -> None:
+        """3DE's camera Lens row: a "Lens..." button (a menu of the project's
+        lenses) left of a read-only field with the lens name."""
+        b = QPushButton(label)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setFixedWidth(LABEL_WIDTH)
+        field = QLineEdit()
+        field.setReadOnly(True)
+        menu = QMenu(b)
+
+        def fill() -> None:
+            menu.clear()
+            for lens in self.session.project.lenses:
+                act = menu.addAction(lens.name)
+                act.triggered.connect(lambda _c=False, i=lens.id: self._commit("lens_id", i))
+            if menu.isEmpty():
+                menu.addAction("(no lens)").setEnabled(False)
+
+        menu.aboutToShow.connect(fill)
+        b.setMenu(menu)
+
+        def show(lens_id) -> None:
+            lens = self.session.project.try_find(lens_id) if lens_id else None
+            field.setText(f'"{lens.name}"' if lens is not None else "<undefined>")
+
+        form.addRow(b, field)
+        self.fields["lens_id"] = _Field(field, show, [field])
+
+    def _toggle_row(self, form: QFormLayout, label: str, spec: AttrSpec) -> None:
+        """3DE's on/off button with its label on it ("Camera Enabled")."""
+        b = QPushButton(label)
+        b.setCheckable(True)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setObjectName("toggleRow")
+        b.setFixedWidth(LABEL_WIDTH)
+        b.setEnabled(not spec.readonly)
+        b.toggled.connect(lambda v, n=spec.name: self._commit(n, bool(v)))
         form.addRow(self._label(""), b)
+        self.fields[spec.name] = _Field(b, b.setChecked, [b])
 
     def _layout_3de(self, kind: str, specs: dict, boxes: dict) -> set[str]:
         """3DE's sections and rows (LAYOUT_3DE); returns the attributes placed."""
         placed: set[str] = set()
         self._virtual = {}
         for section, rows in LAYOUT_3DE.get(kind, ()):
+            from rexjaw.ui.attr_virtual import VIRTUAL
+
+            known = set(specs) | set(VIRTUAL.get(kind, {}))
             has = any(isinstance(r, tuple) and isinstance(r[1], (str, tuple)) and
-                      all(a in specs for a in ((r[1],) if isinstance(r[1], str) else r[1]))
+                      all(a in known for a in ((r[1],) if isinstance(r[1], str) else r[1]))
                       for r in rows)
-            form = boxes[section] = self._section(kind, section, section, folded=not has)
+            form = boxes[section] = self._section(kind, section, section,
+                                                  folded=not has or (kind, section) in FOLDED_3DE)
             extra = False
             for r in rows:
                 if r == "-":
@@ -650,6 +875,18 @@ class AttributeEditor(QWidget):
                         continue
                     self._virtual[attr] = v
                     specs = {**specs, attr: v.spec}
+                if isinstance(attr, tuple):
+                    from rexjaw.ui.attr_virtual import VIRTUAL
+
+                    for a in attr:
+                        v = VIRTUAL.get(kind, {}).get(a) if a.startswith("~") else None
+                        if v is not None and not (v.spec.readonly and len(self.ids) > 1):
+                            self._virtual[a] = v
+                            specs = {**specs, a: v.spec}
+                if kind == "camera" and attr == "lens_id" and "lens_id" in specs:
+                    self._lens_row(form, label)
+                    placed.add("lens_id")
+                    continue
                 attrs = (attr,) if isinstance(attr, str) else tuple(attr or ())
                 got = [specs[a] for a in attrs if a in specs]
                 if not attrs or (not got and not extra):
@@ -657,7 +894,9 @@ class AttributeEditor(QWidget):
                     continue
                 if not got:
                     continue
-                if len(got) == 1:
+                if len(got) == 1 and (kind, got[0].name) in TOGGLE_BUTTONS:
+                    self._toggle_row(form, label, got[0])
+                elif len(got) == 1:
                     sp = got[0]
                     self._row(form, label or sp.label, sp, in_value=bool(label))
                 else:
@@ -666,11 +905,129 @@ class AttributeEditor(QWidget):
                     hl.setContentsMargins(0, 0, 0, 0)
                     for sp in got:
                         fld = self._make_field(sp)
+                        if sp.name in INLINE_LABELS:
+                            hl.addWidget(self._label(INLINE_LABELS[sp.name]))
                         hl.addWidget(fld.widget)
                         self.fields[sp.name] = fld
                     form.addRow(self._label(label), holder)
                 placed.update(sp.name for sp in got)
+            if kind == "lens" and section == "Lens Distortion" and len(self._nodes()) == 1:
+                self._add_lens_distortion_rows(form, self._nodes()[0])
         return placed
+
+    def _add_lens_distortion_rows(self, form: QFormLayout, lens: Node) -> None:
+        """Append active lens model parameters (slider + Adjust toggle) into Lens Distortion section."""
+        from rexjaw.core.commands import SetData
+        from rexjaw.core.lens import focal_at, focus_at, get_model, lens_params
+        from rexjaw.core.lens.editing import create_dynamic_stop_commands, param_mode, set_param_commands
+        from rexjaw.ui.attr_virtual import Virtual
+
+        model = get_model(getattr(lens, "model", "none"))
+
+        def _cam_and_frame(proj, lnode):
+            cam = next((c for c in proj.cameras if c.lens_id == lnode.id), None)
+            win = self.window()
+            pb = getattr(win, "playback", None)
+            frame = int(pb.frame) if pb is not None else int(getattr(cam, "first_frame", 1) if cam else 1)
+            return cam, frame
+
+        for dp in model.params:
+            vname = f"~dist:{dp.name}"
+            d_default = float(dp.default)
+
+            def _get(proj, node, n=dp.name, df=d_default):
+                cam, frame = _cam_and_frame(proj, node)
+                if param_mode(node, n) == "dynamic":
+                    return float(lens_params(node, frame, cam).get(n, df))
+                return float(node.distortion.get(n, df))
+
+            def _set(proj, nodes, val, n=dp.name):
+                cmds = []
+                for node in nodes:
+                    cam, frame = _cam_and_frame(proj, node)
+                    if param_mode(node, n) != "static":
+                        cmds.extend(set_param_commands(node, n, float(val), frame, cam))
+                    else:
+                        cmds.append(SetData(node.id, "distortion", dict(node.distortion) | {n: float(val)}, f"Set {n}"))
+                return cmds
+
+            v = Virtual(
+                AttrSpec(vname, dp.label, "float", unit=dp.unit, decimals=max(4, dp.decimals),
+                         minimum=dp.minimum, maximum=dp.maximum),
+                _get,
+                _set,
+            )
+            self._virtual[vname] = v
+            self._row(form, dp.label, v.spec)
+        if getattr(lens, "dynamic_mode", "off") != "off" and model.params:
+            holder = QWidget()
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(4)
+            b_stop = QPushButton("Create Dynamic Stop")
+            b_stop.setFocusPolicy(Qt.NoFocus)
+            b_stop.setToolTip("Add/initialize dynamic distortion lookup stop at current frame focal/focus")
+            b_stop.clicked.connect(lambda _c=False: self._create_dyn_stop(model.params[0].name))
+            b_edit = QPushButton("Edit Dynamic Table...")
+            b_edit.setFocusPolicy(Qt.NoFocus)
+            b_edit.setToolTip("Edit dynamic distortion focal/focus table")
+            b_edit.clicked.connect(lambda _c=False: self._edit_dyn_table(model.params[0].name))
+            hl.addWidget(b_stop)
+            hl.addWidget(b_edit)
+            form.addRow(self._label("Dynamic Keys"), holder)
+
+    def _create_dyn_stop(self, default_param: str) -> None:
+        from rexjaw.core.lens.editing import create_dynamic_stop_commands
+
+        nodes = self._nodes()
+        if not nodes or nodes[0].KIND != "lens":
+            return
+        lens = nodes[0]
+        proj = self.session.project
+        cam = next((c for c in proj.cameras if c.lens_id == lens.id), None)
+        win = self.window()
+        pb = getattr(win, "playback", None)
+        frame = int(pb.frame) if pb is not None else int(getattr(cam, "first_frame", 1) if cam else 1)
+        names = list(lens.dynamic) or [default_param]
+        cmds = create_dynamic_stop_commands(lens, names, frame, cam)
+        if cmds:
+            self.session.batch("Create dynamic distortion stop", cmds)
+        self.refresh()
+
+    def _edit_dyn_table(self, default_param: str) -> None:
+        from PySide6.QtWidgets import QDialog
+        from rexjaw.core.commands import SetData
+        from rexjaw.core.lens import focal_at, focus_at, lens_params
+        from rexjaw.core.lens.dynamic import validate_table
+        from rexjaw.core.lens.editing import create_dynamic_stop_commands
+        from rexjaw.ui.extensions.lens_editor import DynamicTableDialog
+
+        nodes = self._nodes()
+        if not nodes or nodes[0].KIND != "lens":
+            return
+        lens = nodes[0]
+        proj = self.session.project
+        cam = next((c for c in proj.cameras if c.lens_id == lens.id), None)
+        win = self.window()
+        pb = getattr(win, "playback", None)
+        frame = int(pb.frame) if pb is not None else int(getattr(cam, "first_frame", 1) if cam else 1)
+        if not lens.dynamic:
+            cmds = create_dynamic_stop_commands(lens, [default_param], frame, cam)
+            if cmds:
+                self.session.batch("Initialize dynamic table", cmds)
+            lens = self.session.project.try_find(lens.id)
+        if lens is None or not lens.dynamic:
+            return
+        name = default_param if default_param in lens.dynamic else next(iter(lens.dynamic))
+        cur = float(lens_params(lens, frame, cam).get(name, 0.0))
+        dlg = DynamicTableDialog(lens.dynamic[name], name, focal_at(cam, lens, frame),
+                                 focus_at(cam, lens, frame), cur, self)
+        if dlg.exec() == QDialog.Accepted:
+            table = dlg.result_table()
+            validate_table(table)
+            dyn = dict(lens.dynamic) | {name: table}
+            self.session.batch(f"Dynamic table {name}", [SetData(lens.id, "dynamic", dyn)])
+            self.refresh()
 
     def _fit_height(self) -> None:
         """Never squeeze rows below their natural height (the scroll area
@@ -716,6 +1073,15 @@ class AttributeEditor(QWidget):
                 self._build()
             return
         n0 = nodes[0]
+        if getattr(self, "_model_shown", None) != (n0.KIND, n0.id, getattr(n0, "model", ""),
+                                                 getattr(n0, "dynamic_mode", "")):
+            self._build()
+            return
+        if n0.KIND == "camera" and "rs_readout" in self.fields:
+            cur_fps = max(1e-6, float(getattr(n0, "fps", 24.0)))
+            if abs(cur_fps - float(getattr(self, "_rs_fps", 0.0))) > 1e-6:
+                self._build()
+                return
         if len(nodes) == 1:
             self._name_shown = n0.name
             self._say(n0.name)
@@ -730,6 +1096,23 @@ class AttributeEditor(QWidget):
                     log.exception("attribute row %s", name)
                 continue
             fld.show(getattr(n0, name))
+        self._show_edited()
+        for (kind, attr), test in GATES.items():
+            fld = self.fields.get(attr)
+            if fld is None or kind != n0.KIND:
+                continue
+            try:
+                ok = bool(test(self.session.project, n0))
+            except Exception:
+                ok = True
+            for w in fld.signals:
+                w.setEnabled(ok)
+        from rexjaw.core.adjust import params as P
+        adjusted = P.adjusted_keys(self.session.project)
+        for chk, keys in self.adjust_checks:
+            chk.blockSignals(True)
+            chk.setChecked(bool(keys) and all(k in adjusted for k in keys))
+            chk.blockSignals(False)
         for w in self.extra_widgets:
             fn = getattr(w, "refresh", None)
             if fn is not None:
@@ -737,7 +1120,27 @@ class AttributeEditor(QWidget):
 
     # ------------------------------------------------------------------ commit
 
+    def mark_edited(self, attr: str) -> None:
+        """3DE: a row edited since the last calc shows " (*)" after its label."""
+        for n in self._nodes():
+            self._edited.add((n.id, attr))
+        self._show_edited()
+
+    def clear_edited(self) -> None:
+        """A calc ran: the " (*)" marks go."""
+        self._edited.clear()
+        self._show_edited()
+
+    def _show_edited(self) -> None:
+        ids = {n.id for n in self._nodes()}
+        for attr, (lab, text) in getattr(self, "_row_labels", {}).items():
+            try:
+                lab.setText(text + (" (*)" if any((i, attr) in self._edited for i in ids) else ""))
+            except RuntimeError:            # label already deleted
+                pass
+
     def _commit(self, attr: str, value: Any) -> None:
+        self.mark_edited(attr)
         f = self._scale.get(attr, 1.0)
         if f != 1.0:                                   # shown in the preferences' units: back to stored ones
             value = tuple(float(x) / f for x in value) if isinstance(value, (tuple, list)) else float(value) / f
@@ -765,6 +1168,13 @@ class AttributeEditor(QWidget):
 
     def _make_field(self, spec: AttrSpec) -> _Field:
         k = spec.kind
+        key = (getattr(self, "_kind", ""), spec.name)
+        if k in ("float", "int") and key in SLIDER_ONLY and not spec.readonly:
+            return self._slider_only(spec)
+        if k == "float" and key in SLIDER_FIELD and not spec.readonly:
+            w = self._spin(spec)
+            w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
+            return self._slider_field(spec, w)
         if k == "float":
             w = self._spin(spec)
             w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
@@ -796,7 +1206,7 @@ class AttributeEditor(QWidget):
             return _Field(w, w.setChecked, [w])
         if k == "enum":
             w = QComboBox()
-            names = CHOICES_3DE.get(spec.name, {})
+            names = CHOICES_3DE.get(f"{getattr(self, '_kind', '')}.{spec.name}") or CHOICES_3DE.get(spec.name, {})
             for c in spec.choices:
                 w.addItem(names.get(c, c), c)
             w.setMaximumWidth(COMBO_WIDTH)          # 3DE's menus are short
@@ -877,6 +1287,19 @@ class AttributeEditor(QWidget):
 
         w.activated.connect(picked)
         return _Field(w, show, [w])
+
+    def _slider_only(self, spec: AttrSpec) -> _Field:
+        """3DE's slider row: the value (and unit word) written on the slider."""
+        from rexjaw.ui.delta_slider import DeltaSlider
+
+        dec = 0 if spec.kind == "int" else min(spec.decimals, 4)
+        suffix = f" {spec.unit}" if spec.unit else ""
+        sl = DeltaSlider(spec.minimum, None, dec, suffix=suffix, step=1.0 if dec == 0 else 10.0 ** -dec)
+        sl.setToolTip(f"{spec.label}: drag left / right (Shift fine, Ctrl coarse), double-click to type")
+        sl.setAccessibleName(spec.label)
+        conv = int if spec.kind == "int" else float
+        sl.committed.connect(lambda v: self._commit(spec.name, conv(v)))
+        return _Field(sl, lambda v: sl.setValue(float(v)), [sl])
 
     def _slider_field(self, spec: AttrSpec, spin: QDoubleSpinBox) -> _Field:
         """A lens value as 3DE shows it: the field, and a slider beside it to drag

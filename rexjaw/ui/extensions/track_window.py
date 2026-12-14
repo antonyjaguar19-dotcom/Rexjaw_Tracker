@@ -20,7 +20,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QActionGroup, QColor, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
                                QInputDialog, QLineEdit, QMenu, QMessageBox, QVBoxLayout)
@@ -209,7 +209,7 @@ class ManualTracking(ControlWindow):
         self.controls = QActionGroup(self)
         for key, text, env in CONTROL_SETS:
             act = self._add(f"mt.controls.{key}", text,
-                            (lambda e=env: self.reg.actions[e].trigger()) if env in self.reg.actions else None,
+                            lambda _=False, k=key, e=env: self._activate_control(k, e),
                             checkable=True)
             self.controls.addAction(act)
         self.reg.actions["mt.controls.manual_tracking"].setChecked(True)
@@ -250,6 +250,9 @@ class ManualTracking(ControlWindow):
         self._add("mt.set_fov", "Set FOV...", lambda: self.edit_fov("fov"), **s)
         self._add("mt.set_fov_mask", "Set FOV Crop Mask...", lambda: self.edit_fov("fov_mask"), **s)
         self._add("mt.transform_tracks", "Transform 2D Tracks...", self.transform_tracks, **s)
+        self._add("mt.select_all", "Select All", lambda: self.select_plate("all"), key="Ctrl+A")
+        self._add("mt.deselect_all", "Deselect All", lambda: self.select_plate("none"), key="Ctrl+Shift+A")
+        self._add("mt.invert_selection", "Invert Selection", lambda: self.select_plate("invert"), key="Ctrl+I")
 
         # View
         self._toggle("mt.show_fov", "Show FOV", "show_fov")
@@ -345,7 +348,8 @@ class ManualTracking(ControlWindow):
             ("Lock 2D Curve", ["mt.toggle_lock", "mt.unlock_all"], True),
             ("Nudge Tool", ["mt.nudge_settings", None] + [f"mt.nudge.{k}" for k, _t, _d in NUDGE], True),
             "mt.push_points", "mt.reel_in", "mt.reel_in_frame", "mt.reverse_reel", "mt.reverse_curves",
-            "mt.set_fov", "mt.set_fov_mask", "mt.transform_tracks"])
+            "mt.set_fov", "mt.set_fov_mask", "mt.transform_tracks", None,
+            "mt.select_all", "mt.deselect_all", "mt.invert_selection"])
         view = self._menu("View", [
             "mt.show_fov", "mt.show_fov_mask",
             ("Show Tracking Curves", ["mt.curves.none", "mt.curves.short", "mt.curves.long"]),
@@ -373,12 +377,32 @@ class ManualTracking(ControlWindow):
         self.edit_menu, self.view_menu, self.options_menu, self.tracking_menu = edit, view, options, tracking
         return [edit, view, options, tracking]
 
+    def _activate_control(self, key: str, env: str) -> None:
+        target_kind = "perspective" if key == "orientation" else "2d"
+        area = getattr(self.w, "view_area", None)
+        idx = getattr(area, "_title_pane", None) if area is not None else None
+        act = self.reg.actions.get(env)
+        if area is not None and area.layout_name != "single" and idx is not None:
+            prev_layout = area.layout_name
+            prev_kinds = [p.kind for p in area.panes]
+            if act is not None:
+                act.trigger()
+            area.set_layout(prev_layout)
+            for i, k in enumerate(prev_kinds):
+                area.panes[i].kind = target_kind if i == idx else k
+            area.active = idx
+            area.apply()
+            area.pane_changed.emit(idx, target_kind)
+            return
+        if act is not None:
+            act.trigger()
+
     def _build_title_menu(self) -> QMenu:
         return self._menu("Manual Tracking", [f"mt.controls.{k}" for k, _t, _e in CONTROL_SETS])
 
     def header_menus(self) -> list[QMenu]:
         """3DE's order: Edit  View  Options  Config  Tracking (orange)."""
-        cfg = getattr(self.w, "config_menu", None)
+        cfg = getattr(self.w, "view_config_menu", None) or getattr(self.w, "config_menu", None)
         return [self.edit_menu, self.view_menu, self.options_menu] + ([cfg] if cfg else []) + [self.tracking_menu]
 
     def _environment_changed(self, name: str) -> None:
@@ -391,6 +415,29 @@ class ManualTracking(ControlWindow):
         self._apply_curves()
 
     # ------------------------------------------------------------- Edit menu
+
+    def select_plate(self, mode: str) -> None:
+        ctl = self.ctl
+        if self.w.viewport.tool is ctl.mask_tool:
+            mt = ctl.mask_tool
+            all_ids = list(mt.masks())
+            if mode == "all":
+                mt.selected = set(all_ids)
+            elif mode == "none":
+                mt.selected, mt.cv_sel = set(), set()
+            else:
+                mt.selected = {i for i in all_ids if i not in mt.selected}
+                mt.cv_sel = {(m, k) for (m, k) in mt.cv_sel if m in mt.selected}
+            ctl.state_changed.emit()
+            return
+        all_pts = [p.id for p in self.project.points() if not D.is_hidden(self.project, p.id)]
+        if mode == "all":
+            ctl.select(all_pts)
+        elif mode == "none":
+            ctl.select([])
+        else:
+            cur = {p.id for p in ctl.selected_points()}
+            ctl.select([i for i in all_pts if i not in cur])
 
     def set_curve(self, obsolete: bool) -> None:
         pts = self._need(1, "Set Curve")
@@ -1529,11 +1576,13 @@ class ManualTracking(ControlWindow):
             return
         ref = float(np.median(depth[ok]))
         W = self._to_widget(uv[ok])
-        for q, (wx, wy), dz in zip([q for q, k in zip(pts, ok) if k], W, depth[ok]):
+        lines = []
+        for (wx, wy), dz in zip(np.asarray(W, float).tolist(), depth[ok].tolist()):
             r = 4.0 if not o.perspective3d else float(np.clip(4.0 * ref / max(dz, 1e-9), 1.5, 12.0))
-            p.setPen(QPen(QColor(80, 230, 90), 1.2))          # 3DE: green crosses
-            p.drawLine(QPointF(wx - r, wy - r), QPointF(wx + r, wy + r))
-            p.drawLine(QPointF(wx - r, wy + r), QPointF(wx + r, wy - r))
+            lines.append(QLineF(wx - r, wy - r, wx + r, wy + r))
+            lines.append(QLineF(wx - r, wy + r, wx + r, wy - r))
+        p.setPen(QPen(QColor(80, 230, 90), 1.2))              # 3DE: green crosses
+        p.drawLines(lines)
 
     def _draw_vectors(self, p, cam, frame, o=None) -> None:
         for q in self._shown_points(cam.id, o):
@@ -1741,8 +1790,12 @@ class ImageControlsAnimDialog(QDialog):
             self.mt.w.playback.seek(cand[0] if direction > 0 else cand[-1])
 
     def sync(self) -> None:
+        from shiboken6 import isValid
+
         from rexjaw.core import image_controls as IC
 
+        if not isValid(self) or any(not isValid(sp) for sp in self.spins.values()):
+            return        # the tool window is gone; the frame and session signals still call here
         cam = self.mt.w.active_camera()
         f = int(self.mt.w.playback.frame)
         vals = IC.at_frame(cam, f) if cam is not None else IC.NEUTRAL

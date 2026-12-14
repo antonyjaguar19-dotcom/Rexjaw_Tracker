@@ -59,8 +59,8 @@ class Toast(QLabel):
         width = min(max(260, area.width() // 2), 720)
         self.setFixedWidth(width)
         self.adjustSize()
-        bottom = area.bottom() - 28
-        self.move(area.center().x() - width // 2, max(area.top() + 8, bottom - self.height()))
+        # top centre, under the pane's menu bar: never over the view's button rows
+        self.move(area.center().x() - width // 2, area.top() + 36)
 
     def _fade_out(self) -> None:
         self.fade.setStartValue(self.effect.opacity())

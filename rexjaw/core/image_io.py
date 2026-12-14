@@ -28,6 +28,7 @@ class ImageInfo:
     layers: list[Layer] = field(default_factory=list)
     format: str = ""
     colorspace_hint: str = ""
+    bit_depth: str = ""      # as 3DE shows it: "8-bit int (unsigned)", "16-bit float", ...
 
 
 def _layers_of(inp: "oiio.ImageInput") -> list[Layer]:
@@ -52,6 +53,11 @@ def _layers_of(inp: "oiio.ImageInput") -> list[Layer]:
     return layers
 
 
+_DEPTHS = {"uint8": "8-bit int (unsigned)", "int8": "8-bit int (signed)", "uint16": "16-bit int (unsigned)",
+           "int16": "16-bit int (signed)", "uint32": "32-bit int (unsigned)", "half": "16-bit float",
+           "float": "32-bit float", "double": "64-bit float"}
+
+
 def probe(path: str) -> ImageInfo:
     inp = oiio.ImageInput.open(path)
     if inp is None:
@@ -66,6 +72,7 @@ def probe(path: str) -> ImageInfo:
                             spec.full_height or spec.height),
             format=inp.format_name(),
             colorspace_hint=spec.get_string_attribute("oiio:ColorSpace"),
+            bit_depth=_DEPTHS.get(str(spec.format), str(spec.format)),
         )
         info.layers = _layers_of(inp)
         return info

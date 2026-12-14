@@ -35,6 +35,7 @@ import os
 import re
 import struct
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -223,12 +224,27 @@ class BufferFile:
 # ----------------------------------------------------------------- buffers
 
 
+STAT_TTL = 2.0              # seconds a file's stat is trusted (playback asks for every frame, often)
+_stat_cache: dict[str, tuple[float, tuple[int, int] | None]] = {}
+
+
 def source_stat(path: str) -> tuple[int, int] | None:
+    """(mtime ns, size) of a source frame; None when it is missing. Looked up
+    at most every STAT_TTL seconds per file: buffering checks the whole range
+    many times a second, and a stat over a network share is slow."""
+    now = time.monotonic()
+    hit = _stat_cache.get(path)
+    if hit is not None and now - hit[0] < STAT_TTL:
+        return hit[1]
     try:
         st = os.stat(path)
+        val = (int(st.st_mtime_ns), int(st.st_size))
     except OSError:
-        return None
-    return int(st.st_mtime_ns), int(st.st_size)
+        val = None
+    if len(_stat_cache) > 200_000:
+        _stat_cache.clear()
+    _stat_cache[path] = (now, val)
+    return val
 
 
 class ImageBuffers:

@@ -53,6 +53,11 @@ __all__ = ["Session", "Project", "Camera", "Lens", "PointGroup", "Point", "Const
 _GROUP_BASE = {"camera": "Camera Group", "object": "Object Group", "mocap": "Mocap Group"}
 
 
+# How 3DE draws a new or imported 3D model: Show Lines and Show Polygons on, colour
+# (0.22, 0.45, 0.65) at alpha 0.32, so it reads as lines over a faint fill.
+TDE_MODEL_LOOK = {"display": "transparent", "alpha": 0.32, "color": "#3873a6"}
+
+
 class Session:
     """One open project with its undo history and file path."""
 
@@ -74,9 +79,20 @@ class Session:
         """Call fn after every change (edit, undo, redo, new, open, save)."""
         self._listeners.append(fn)
 
+    def unsubscribe(self, fn: Callable[[], None]) -> None:
+        """Remove a previously registered change listener."""
+        self._listeners = [f for f in self._listeners if f != fn]
+
     def _notify(self) -> None:
         for fn in list(self._listeners):
-            fn()
+            try:
+                fn()
+            except RuntimeError as e:
+                # a listener on a window that has been closed and deleted (Qt says
+                # "already deleted"): drop it instead of failing every later change
+                if "already deleted" not in str(e):
+                    raise
+                self._listeners = [f for f in self._listeners if f is not fn]
 
     def run(self, cmd: Command) -> Command:
         """Run one Command as an undo step and return it."""
@@ -121,13 +137,13 @@ class Session:
 
     def add_lens(self, name: str = "", **attrs: Any) -> Lens:
         """Add a Lens. `attrs` are Lens attributes (focal_mm=35, model=...). Undoable."""
-        lens = Lens(name=name or self.project.unique_name("lens", "Lens"))
+        lens = Lens(name=name or self.project.tde_name("lens"))
         self._add(lens, "", attrs)
         return lens
 
     def add_camera(self, name: str = "", **attrs: Any) -> Camera:
         """Add a Camera. `attrs` are Camera attributes (lens_id, first_frame, width...). Undoable."""
-        cam = Camera(name=name or self.project.unique_name("camera", "Camera"))
+        cam = Camera(name=name or self.project.tde_name("camera", "ref" if attrs.get("kind") == "reference" else "seq"))
         self._add(cam, "", attrs)
         return cam
 
@@ -135,13 +151,13 @@ class Session:
         """Add a point group of `kind` camera, object or mocap. Undoable."""
         if kind not in GROUP_KINDS:
             raise ValueError(f"group kind must be one of {GROUP_KINDS}")
-        grp = PointGroup(kind=kind, name=name or self.project.unique_name("group", _GROUP_BASE[kind]))
+        grp = PointGroup(kind=kind, name=name or self.project.tde_name("group"))
         self._add(grp, "", attrs)
         return grp
 
     def add_point(self, group_id: str, name: str = "", **attrs: Any) -> Point:
         """Add a Point to the group `group_id`. Undoable."""
-        pt = Point(name=name or self.project.unique_name("point", "Point"))
+        pt = Point(name=name or self.project.next_point_name(self.project.try_find(group_id)))
         self._add(pt, group_id, attrs)
         return pt
 
@@ -173,6 +189,8 @@ class Session:
         """Add a Mesh from a file path or "primitive:<cube|plane|...>". Undoable."""
         base = Path(source).stem if not source.startswith("primitive:") else source.split(":", 1)[1].title()
         m = Mesh(source=source, name=name or self.project.unique_name("mesh", base))
+        for k, v in TDE_MODEL_LOOK.items():       # 3DE's new model: lines over a faint blue fill
+            attrs.setdefault(k, v)
         self._add(m, "", attrs)
         return m
 

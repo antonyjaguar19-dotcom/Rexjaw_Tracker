@@ -46,7 +46,7 @@ def test_columns_and_statuses():
             stack += [it.child(i) for i in range(it.childCount())]
         assert texts[q.name].startswith("active, survey exact (projected), CALC")
         assert "1 survey (1 projected)" in texts[p.groups[0].name]
-        assert "frames" in texts[p.cameras[0].name] and "mm" in texts[p.lenses[0].name]
+        assert "Frames" in texts[p.cameras[0].name] and "mm" in texts[p.lenses[0].name]
         # typing a survey position by hand: no longer "projected"
         w.session.set_attr(q.id, "survey_pos", (1.0, 2.0, 3.0))
         assert q.survey_source == ""

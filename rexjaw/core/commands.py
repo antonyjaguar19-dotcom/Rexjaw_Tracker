@@ -257,7 +257,14 @@ class UndoStack:
 
     def _notify(self) -> None:
         for fn in list(self._listeners):
-            fn()
+            try:
+                fn()
+            except RuntimeError as e:
+                # a listener on a window that has been closed and deleted (Qt says
+                # "already deleted"): drop it instead of failing every later change
+                if "already deleted" not in str(e):
+                    raise
+                self._listeners = [f for f in self._listeners if f is not fn]
 
     # ------------------------------------------------------------------- stack
 

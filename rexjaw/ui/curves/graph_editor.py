@@ -65,8 +65,7 @@ class GraphEditor(QWidget):
         self.tree.channels_changed.connect(self._channels_from_tree)
         self.view.edited.connect(self._report)
         self.view.context_menu_requested.connect(self._view_menu)
-        self.tree.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tree.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.tree.tree.setContextMenuPolicy(Qt.NoContextMenu)
         self._preview_on = False
 
         # ---- top bar: view, tools, tangents
@@ -395,23 +394,26 @@ class GraphEditor(QWidget):
         p = self.session.project
         if values is None:
             from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QVBoxLayout
+            from rexjaw.ui.attribute_editor import channel_display_factor
 
             rows = []
             for r, frames in sel.items():
                 d = read(p, r)
                 if d is None:
                     continue
+                s, u = channel_display_factor(r.channel)
                 for f in sorted(frames):
                     v = d.evaluate([f])[0]
-                    rows.append((r, int(f), float(v)))
+                    rows.append((r, int(f), float(v) * s, s, u))
             dlg = QDialog(self)
             dlg.setWindowTitle("Edit Curve Keys")
             lay = QVBoxLayout(dlg)
             tab = QTableWidget(len(rows), 3)
             tab.setHorizontalHeaderLabels(["Curve", "Frame", "Value"])
-            for i, (r, f, v) in enumerate(rows):
+            for i, (r, f, v, _s, u) in enumerate(rows):
                 node = p.try_find(r.node_id)
-                for j, text in enumerate((f"{getattr(node, 'name', r.node_id)}.{r.channel}", str(f), f"{v:.6g}")):
+                cname = f"{getattr(node, 'name', r.node_id)}.{r.channel}" + (f" ({u})" if u else "")
+                for j, text in enumerate((cname, str(f), f"{v:.6g}")):
                     it = QTableWidgetItem(text)
                     if j < 2:
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable)
@@ -424,9 +426,9 @@ class GraphEditor(QWidget):
             if dlg.exec() != QDialog.Accepted:
                 return CommitResult()
             values = {}
-            for i, (r, f, _v) in enumerate(rows):
+            for i, (r, f, _v, s, _u) in enumerate(rows):
                 try:
-                    values.setdefault(r, {})[f] = float(tab.item(i, 2).text())
+                    values.setdefault(r, {})[f] = float(tab.item(i, 2).text()) / s
                 except ValueError:
                     pass
         res = edit.run(self.session, list(values), lambda r, d: K.set_key_values(d, values[r]), "Edit curve keys")
@@ -624,18 +626,6 @@ class GraphEditor(QWidget):
         m.addAction("Frame selection", self.frame_selected)
         m.exec(gpos)
 
-    def _tree_menu(self, pos) -> None:
-        m = QMenu(self)
-        m.addAction("Lock", lambda: self.lock_targets(True))
-        m.addAction("Unlock", lambda: self.lock_targets(False))
-        m.addAction("Isolate / show all", self.tree.toggle_isolate)
-        dyn = [r for r in self.tree.selected_refs(expand_nodes=False) if r.channel.startswith(DYNAMIC)]
-        if dyn:
-            m.addSeparator()
-            m.addAction("Edit dynamic table...", lambda: self.edit_dynamic(dyn[0]))
-            m.addAction("Bake dynamic table to animated curve", lambda: self.bake_dynamic(dyn))
-        m.exec(self.tree.tree.viewport().mapToGlobal(pos))
-
     # ------------------------------------------------------------ lens tables
 
     def bake_dynamic(self, refs: list[ChannelRef]) -> CommitResult:
@@ -670,12 +660,14 @@ class GraphEditor(QWidget):
             return False
         from rexjaw.core.curves.channels import lens_frame_range
 
+        from rexjaw.core.lens import focal_at, focus_at
+
         cam, _a, _b = lens_frame_range(p, lens)
         f = int(self.frame_source())
         d = read(p, ref)
         cur = float(d.evaluate([f])[0]) if d is not None and len(d) else 0.0
         dlg = DynamicTableDialog(lens.dynamic[param], param, focal_at(cam, lens, f),
-                                 float(lens.value("focus_m", f)), cur if np.isfinite(cur) else 0.0, self)
+                                 focus_at(cam, lens, f), cur if np.isfinite(cur) else 0.0, self)
         if dlg.exec() != QDialog.Accepted:
             return False
         table = dlg.result_table()

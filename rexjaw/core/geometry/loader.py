@@ -63,7 +63,8 @@ def _disk_read(f: Path, name: str) -> MeshData | None:
     try:
         with np.load(f, allow_pickle=False) as z:
             uv = z["uv"] if "uv" in z.files else None
-            return MeshData(z["vertices"], z["tris"], z["edges"], name, uv=uv)
+            col = z["colors"] if "colors" in z.files else None
+            return MeshData(z["vertices"], z["tris"], z["edges"], name, uv=uv, colors=col)
     except (OSError, ValueError, KeyError):
         return None
 
@@ -75,6 +76,8 @@ def _disk_write(f: Path, m: MeshData) -> None:
         arrays = {"vertices": m.vertices, "tris": m.tris, "edges": m.edges}
         if m.uv is not None:
             arrays["uv"] = m.uv
+        if m.colors is not None:
+            arrays["colors"] = m.colors
         np.savez(tmp, **arrays)
         os.replace(tmp, f)
         old = sorted(f.parent.glob("*.npz"), key=lambda q: q.stat().st_mtime, reverse=True)
@@ -95,7 +98,7 @@ def load_file(path) -> MeshData:
         m = _disk_read(f, Path(p).stem) if f is not None and f.exists() else None
         if m is None:
             m = read_file(p)
-            if f is not None and not m.parts:
+            if f is not None and not m.parts and not m.materials:
                 _disk_write(f, m)
         for k in [k for k in _cache if k[0] == p]:      # an older version of the file
             del _cache[k]
@@ -156,7 +159,8 @@ def mesh_data(project, mesh, frame: float = 0.0) -> MeshData:
         if hit is None:
             import weakref
 
-            hit = MeshData(m.vertices * s, m.tris, m.edges, m.name, uv=m.uv, parts=list(m.parts))
+            hit = MeshData(m.vertices * s, m.tris, m.edges, m.name, uv=m.uv, parts=list(m.parts),
+                           colors=m.colors, materials=list(m.materials), tri_material=m.tri_material)
             _scaled[key] = hit
             weakref.finalize(m, _scaled.pop, key, None)
         m = hit
@@ -176,7 +180,9 @@ def inline_data(mesh) -> MeshData:
     t = np.asarray(g.get("t", []), np.int64).reshape(-1, 3)
     e = np.asarray(g.get("e", []), np.int64).reshape(-1, 2)
     uv = np.asarray(g["uv"], np.float64).reshape(-1, 2) if g.get("uv") else None
-    m = MeshData(v, t, e, mesh.name, uv=uv if uv is not None and len(uv) == len(v) else None)
+    col = np.asarray(g["c"], np.float64).reshape(-1, 3) if g.get("c") else None
+    m = MeshData(v, t, e, mesh.name, uv=uv if uv is not None and len(uv) == len(v) else None,
+                 colors=col if col is not None and len(col) == len(v) else None)
     if len(_inline) > 256:
         _inline.clear()
     _inline[id(g)] = (g, m)
@@ -189,6 +195,8 @@ def geometry_of(data: MeshData) -> dict:
          "t": np.asarray(data.tris, int).tolist(), "e": np.asarray(data.edges, int).tolist()}
     if data.uv is not None and len(data.uv) == len(data.vertices):
         g["uv"] = np.asarray(data.uv, float).round(7).tolist()
+    if data.colors is not None and len(data.colors) == len(data.vertices):
+        g["c"] = np.asarray(data.colors, float).round(5).tolist()
     return g
 
 
