@@ -581,3 +581,76 @@ tracked past a grazing angle, minor; m9 rolling-shutter readout on a constant pa
 
 Not a defect, but still required before release beyond the beta (from `docs/BETA_NOTES.md`): file Science-D-Visions'
 written confirmation of the LDPK licence in `docs/THIRD_PARTY.md`.
+
+## Production hardening, 15 December 2026
+
+After the new look (`1dd690e`) the full test suite sometimes died with Windows heap corruption. Looking
+for the cause turned into a check of everything that could cost an artist work. The bugs below were in
+the published version; most are older than the new look.
+
+### The crash
+
+`1dd690e` blamed `QMainWindow.setMenuWidget`. That was wrong, and the crash was still there. The cause,
+reproduced and then fixed:
+
+- `QApplication.topLevelWidgets()` hands Python a list of raw Qt pointers, wrapped one after the other.
+  Wrapping allocates memory, so Python's garbage collector can start halfway and delete a widget that is
+  still on the list. Wrapping that one then uses freed memory, and it is deleted twice.
+- This needs widgets that nobody owns. Every main window left seven of them behind.
+
+Every widget now has a parent, and top-level widgets are listed, and the application is restyled, only
+while the collector is held (`rexjaw/ui/qt_safe.py`). `tests/test_widget_ownership.py` fails when a window
+leaves a widget without an owner or when anything lists top-level widgets on its own.
+
+### Work that was lost or changed without a word
+
+| What happened | Now |
+| --- | --- |
+| File > New, Open or a 3DE scene import in a second window dropped unsaved work without asking | asks, from every window |
+| Autosave stopped for good at the undo limit (1000 steps), and skipped an undo followed by another edit | saves every change; a failed autosave is shown |
+| "Save Backups" copied only the `.rjt`, so no backup could be opened | the track data is kept too, and Open... reads backups |
+| A save that failed halfway could leave a `.rjt` and a `.npz` that do not belong together | both files are replaced together or not at all |
+| Notes typed in the project were not in the saved file, and closing did not ask, while the cursor was still in them | what is typed counts before a save, a close, a button or a hotkey |
+| Leaving a field rounded the value to the decimals shown: focal length, camera roll, scene position ... | a field writes only what was typed |
+| Leaving a field with several cameras selected gave all of them the first one's value | only a typed value or Enter does |
+| A field that still had the focus wrote into the object selected next: its name, number or footage path | typed text goes to the object it was typed for |
+| Typing X for several points also overwrote their Y and Z | only the typed number changes |
+| Scrolling a panel with the mouse wheel changed the numbers and menus under the mouse | the wheel scrolls |
+| Keypad arrows (Num Lock off) nudged the selected points while a path was typed | text fields keep their keys |
+| A panel that went behind another one of its tab group kept the keyboard: the hotkeys 5 and 1 then turned an outlier limit of 2 px, out of sight, into 51 px | the view gets the keyboard |
+| In Motion Curves and Orientation, and after Hide Panes in other places, the letter hotkeys were typed into the frame number or another field nobody had clicked | the view gets the keyboard |
+| Tab from field to field stopped at the first menu of a panel, and the next Tab hid all panels | Tab goes from field to field |
+| Switching the look in the Preferences left the colours of the look before | follows the look |
+
+A damaged project, preferences, layout or hotkey file is reported in plain words and no longer stops the
+start. Errors go to a log file per session, and a crash leaves a report beside it (README, "When something
+goes wrong").
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `pytest -q` with `tests/qa`, in one process, three times side by side, each in its own clone | each run: 1,814 passed, 0 failed, 8 skipped, 3 expected failures, exit code 0, no crash, no hidden error in a Qt callback; 68 to 80 minutes |
+| Exports opened in Maya 2022, Blender 4.2 and Nuke 15.0v4 (`REXJAW_DCC_TESTS=1`, 5 of the 8 skipped tests) | 5 of 5 pass |
+| Setup on an empty folder: clone, `setup_rexjaw.bat`, `run_rexjaw.bat` | 2 min 20 s with all four C++ modules built; RexJaw opens a project, responds and closes |
+| Starting and closing RexJaw in seven situations (footage, playback, a second window, floating panels, look switch), without and with a display | exit code 0 in 14 of 14 |
+| Changing the footage while it loads (`tools/qa_b1_stress.py`, 1280x720 EXR) | 10 of 10 runs of 60 changes and 2 of 2 runs of 200 survive |
+| Damaged project and track data files | 9 of 9 kinds are reported in plain words |
+| Going through the fields without typing: all workspaces, all other windows | 252 fields visited, 0 changes to the project |
+| Speed, medians on the real display; in brackets `b1d96e8`, before the new look | frame change 17.2 ms (18.1), edit 21.2 ms (39.4), workspace switch 77 ms (83), window start 2.0 s (2.2); slower: mouse move 82 us (79), full repaint 13.2 ms (11.6) |
+
+All on `abeed69`, except the setup: that was `c2911f7`, and nothing it uses has changed since.
+
+Earlier rounds of the three runs each stopped at something, and none of it was pushed: hotkeys typed into
+fields nobody had clicked (one test, in all three runs), a test that allowed 15 seconds for starting worker
+processes on a busy machine, and an error in the log when the Lens Editor took the keyboard, in the first
+version of the keyboard fix. All three are corrected.
+
+### Open
+
+- The three accepted limits of the beta stand (`docs/BETA_NOTES.md`): zoom without lens data, a marker
+  turning edge-on, rolling shutter on a constant pan.
+- Houdini, Flame, FBX, USD, Alembic and After Effects exports have not been opened in those applications.
+- Tested on one machine: Windows 11, NVIDIA graphics, Python 3.11.
+- The licence remark that closes the section above no longer applies: RexJaw has its own lens models and
+  contains nothing of the LDPK (`docs/THIRD_PARTY.md`). RexJaw itself still needs a licence of its own.
