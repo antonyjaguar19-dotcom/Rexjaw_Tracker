@@ -175,9 +175,10 @@ class FrameBox(QSpinBox):
 
     def valueFromText(self, text: str) -> int:
         try:
-            return int(text.strip()) - self.offset
+            v = int(text.strip()) - self.offset
         except ValueError:
             return self.value()
+        return min(max(v, self.minimum()), self.maximum())      # Qt counts in 32 bits
 
     def validate(self, text, pos):
         from PySide6.QtGui import QValidator

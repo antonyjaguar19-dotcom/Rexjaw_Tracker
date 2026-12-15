@@ -33,6 +33,11 @@ Read this before using the beta on a production shot.
   value shown.
 - The mouse wheel scrolls a panel. It turns a number only after a click into its field,
   and never a menu.
+- The keyboard is with a view, or with the field you clicked. Changing the workspace,
+  Hide Panes, and closing a panel or bringing another one of its tab group to the front
+  give it back to the view, so the hotkeys work at once.
+- Tab goes from field to field of a panel, past the menus and check boxes. Anywhere else
+  it is Hide Panes.
 
 ## Before shipping beyond the beta
 

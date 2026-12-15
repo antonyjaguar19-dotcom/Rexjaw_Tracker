@@ -91,7 +91,10 @@ def _show_tool_tips(on: bool) -> None:
             app.installEventFilter(_TIPS)
 
 
-_TEXT_FIELDS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
+def _is_field(w: QWidget | None) -> bool:
+    """Something is typed in it: a line, a number, notes, or a menu that takes new names."""
+    return isinstance(w, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)) \
+        or (isinstance(w, QComboBox) and w.isEditable())
 
 
 class _KeysOfTextFields(QObject):
@@ -104,24 +107,66 @@ class _KeysOfTextFields(QObject):
 
     def eventFilter(self, obj, ev):  # noqa: N802
         if ev.type() == QEvent.ShortcutOverride and ev.key() in self.KEYS \
-                and not ev.modifiers() & ~(Qt.ShiftModifier | Qt.KeypadModifier) and isinstance(obj, _TEXT_FIELDS):
+                and not ev.modifiers() & ~(Qt.ShiftModifier | Qt.KeypadModifier) and _is_field(obj):
             ev.accept()          # the field takes the key; no shortcut fires
+            if ev.key() in (Qt.Key_Tab, Qt.Key_Backtab):
+                _tab_goes_to_fields(obj)
         return False
+
+
+def _tab_goes_to_fields(box: QWidget) -> None:
+    """Tab in a panel goes from field to field. Qt would also stop at each menu, check box
+    and list, where the next Tab is Hide Panes: in a panel those take clicks only."""
+    panel = box
+    while panel is not None and not isinstance(panel, QDockWidget):
+        panel = panel.parentWidget()
+    for w in panel.findChildren(QWidget) if panel is not None else ():
+        if w.focusPolicy() & Qt.TabFocus and not _is_field(w):
+            w.setFocusPolicy(Qt.ClickFocus)
 
 
 _FIELD_KEYS = _KeysOfTextFields()
 
 
 def _keep_keys_in_fields(_old, new) -> None:
-    if isinstance(new, _TEXT_FIELDS):
+    if _is_field(new):
         new.installEventFilter(_FIELD_KEYS)      # Qt keeps one, however often it is installed
 
 
+def _usable(w: QWidget | None) -> bool:
+    return w is not None and w.isVisible() and w.isEnabled()
+
+
+class _KeyboardOwner:
+    """When the widget with the keyboard is hidden or switched off, Qt gives the keyboard
+    to the next field in the tab order. Nobody chose that field, and the next hotkeys
+    would be typed into it: a view gets the keyboard instead."""
+
+    usable = False      # the widget with the keyboard was on show when it got it
+
+    def moved(self, old, new) -> None:
+        was_usable, self.usable = self.usable, _usable(new)
+        if not was_usable or old is None or new is None:
+            return
+        try:
+            win = QWidget.window(new)      # (a panel's own `window` is the main window, not Qt's function)
+            if not isinstance(win, MainWindow) or QWidget.window(old) is not win or _usable(old):
+                return             # clicked, or reached with Tab
+        except RuntimeError:       # the old widget is already gone
+            return
+        # once whatever hides it is done: a new workspace changes many panels and the views
+        QTimer.singleShot(0, win, lambda: win.keys_to_view() if win.focusWidget() is new else None)
+
+
+_KEYBOARD = _KeyboardOwner()
+
+
 def _watch_focus(app: QApplication) -> None:
-    """Connect the focus watcher once per application, whatever number of windows."""
+    """Connect the focus watchers once per application, whatever number of windows."""
     if not app.property("rexjaw_watches_focus"):
         app.setProperty("rexjaw_watches_focus", True)
         app.focusChanged.connect(_keep_keys_in_fields)
+        app.focusChanged.connect(_KEYBOARD.moved)
 
 
 def _keep_backups(path: Path, keep: int) -> None:
@@ -804,7 +849,30 @@ class MainWindow(QMainWindow):
         d.setWidget(widget)
         d.setAllowedAreas(Qt.AllDockWidgetAreas)
         d.setTitleBarWidget(DockTitle(d))
+        d.visibilityChanged.connect(lambda shows, d=d: shows or self._panel_gone(d))
         return d
+
+    def _panel_gone(self, d: QDockWidget) -> None:
+        """A panel was closed or went behind another one of its tab group. Qt leaves the
+        keyboard in a panel behind: what is typed next would go into a field out of sight."""
+        box = self.focusWidget()
+        if box is not None and d.isAncestorOf(box) and self.isVisible() and not self.isMinimized():
+            self.keys_to_view()
+
+    def keys_to_view(self) -> None:
+        """Give the keyboard to the active view, or to another one that shows: every hotkey works there."""
+        area = self.view_area
+        views = [self.viewport] if area is None else \
+            [area.panes[i].content for i in (area.active, *area.visible_indices())]
+        for v in views:
+            if v is not None and v.isVisibleTo(self):
+                v.setFocus(Qt.OtherFocusReason)
+                return
+
+    def changeEvent(self, e) -> None:  # noqa: N802
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow() and not _usable(self.focusWidget()):
+            self.keys_to_view()        # the first start, or its panel is gone: Qt would take the first field
 
     def _build_actions(self) -> None:
         a = self.reg.add
@@ -2378,6 +2446,7 @@ class MainWindow(QMainWindow):
         self._set_environment_views(name)
         self._show_environment(name)
         self.layout_combo.setCurrentText(name)
+        self.keys_to_view()
 
     def configure_environments(self) -> None:
         from rexjaw.ui.env_config import EnvironmentsDialog
@@ -2392,6 +2461,7 @@ class MainWindow(QMainWindow):
         self._arrange_builtin(name)
         self._set_environment_views(name)
         self._show_environment(name)
+        self.keys_to_view()
         self.statusBar().showMessage(f"Environment '{name}' reset to defaults", 4000)
 
     def _refresh_layout_combo(self) -> None:
