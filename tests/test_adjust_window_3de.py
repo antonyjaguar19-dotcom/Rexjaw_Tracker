@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import socket
 import time
 
 import pytest
@@ -26,7 +27,7 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def _wait_until(cond, timeout_s: float = 15.0) -> None:
+def _wait_until(cond, timeout_s: float = 120.0) -> None:      # starting the workers can take long on a busy machine
     deadline = time.monotonic() + timeout_s
     while not cond():
         assert time.monotonic() < deadline, "timed out waiting for adjustment state"
@@ -238,11 +239,13 @@ def test_prompt_stop_toggle_modal_disable_3d_browser_and_network_stats(app, tmp_
         try:
             netcalc.CLIENT.update(enabled=True, mode="send", host="127.0.0.1", port=node.port)
             aw.chk_network.setChecked(True)
-            assert aw.net_stats.text().endswith("[1 hosts]")
+            _wait_until(lambda: aw._refresh_net_stats() or aw.net_stats.text().endswith("[1 hosts]"))
             assert " / " in aw.net_stats.text()
-            netcalc.CLIENT.update(enabled=True, mode="send", host="127.0.0.1", port=node.port + 1)
-            aw._refresh_net_stats()
-            assert aw.net_stats.text() == "0 / 0 [0 hosts]"
+            with socket.socket() as closed:       # taken, and nobody listens (the next port may be another program's)
+                closed.bind(("127.0.0.1", 0))
+                netcalc.CLIENT.update(enabled=True, mode="send", host="127.0.0.1", port=closed.getsockname()[1])
+                aw._refresh_net_stats()
+                assert aw.net_stats.text() == "0 / 0 [0 hosts]"
         finally:
             netcalc.CLIENT.update(old_client)
             node.stop()

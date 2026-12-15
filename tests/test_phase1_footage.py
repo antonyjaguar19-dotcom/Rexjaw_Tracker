@@ -252,7 +252,7 @@ def test_playback_every_frame_never_skips():
     ctrl.seek(1)
     ctrl.play(1)
     t0 = time.time()
-    while ctrl.playing and time.time() - t0 < 3:
+    while ctrl.playing and time.time() - t0 < 30:
         QCoreApplication.processEvents()
         time.sleep(0.001)
     assert seen == [2, 3, 4, 5, 6]

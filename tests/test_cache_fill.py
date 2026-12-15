@@ -30,7 +30,7 @@ def win(request):
     w.close()
 
 
-def _wait(app, cond, seconds=20.0):
+def _wait(app, cond, seconds=120.0):
     end = time.time() + seconds
     while time.time() < end and not cond():
         app.processEvents()

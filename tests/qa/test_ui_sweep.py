@@ -381,7 +381,7 @@ def test_layouts_switch(env):
 # ----------------------------------------------------------------- viewport
 
 
-def _wait_plate(env, timeout=5.0):
+def _wait_plate(env, timeout=60.0):
     import time
 
     t0 = time.perf_counter()

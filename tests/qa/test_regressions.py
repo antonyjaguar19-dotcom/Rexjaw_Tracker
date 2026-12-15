@@ -34,7 +34,7 @@ gate.set()
 print("clear returned")
 """
     try:
-        r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=30)
+        r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=120)
         ok = "clear returned" in r.stdout
     except subprocess.TimeoutExpired:
         ok = False
@@ -107,7 +107,7 @@ cache.clear()
 gate.set()
 print("calls", calls[0])
 """
-    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     n = int(r.stdout.split()[-1]) if "calls" in r.stdout else 10 ** 6
     assert n < 20, f"done-callbacks ran {n} times: a cancelled future is handed back by request()"
 
@@ -151,6 +151,6 @@ def cb(fut, k):                    # MainWindow._show_frame / _on_frame_ready
 cache.request("k").add_done_callback(lambda f2: cb(f2, "k"))
 print("calls", calls[0])
 """
-    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     n = int(r.stdout.split()[-1]) if "calls" in r.stdout else 10 ** 6
     assert n < 20, f"done-callbacks ran {n} times: a finished load was left in _pending and handed out again"

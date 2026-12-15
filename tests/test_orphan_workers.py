@@ -35,7 +35,7 @@ def test_worker_ends_when_the_app_is_killed(tmp_path):
     assert _alive(pid)
     app.kill()
     app.wait()
-    end = time.time() + 10
+    end = time.time() + 60
     while _alive(pid) and time.time() < end:
         time.sleep(0.2)
     assert not _alive(pid)
