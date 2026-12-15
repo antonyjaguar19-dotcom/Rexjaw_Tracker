@@ -9,6 +9,8 @@ from __future__ import annotations
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QMainWindow
 
+from rexjaw.ui import theme
+
 # messages that only report the state the window is already showing
 QUIET = ("Ready",)
 
@@ -23,8 +25,7 @@ class Toast(QLabel):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setStyleSheet("QLabel#toast { background: rgba(28, 28, 28, 225); color: #f2f2f2;"
-                           " border: 1px solid #e8a33a; border-radius: 6px; padding: 8px 16px; }")
+        self._edge = ""
         self.effect = QGraphicsOpacityEffect(self)
         self.effect.setOpacity(1.0)
         self.setGraphicsEffect(self.effect)
@@ -46,6 +47,11 @@ class Toast(QLabel):
             return
         self.fade.stop()
         self.effect.setOpacity(1.0)
+        edge = theme.ACCENT_UI if theme.modern() else "#e8a33a"
+        if edge != self._edge:                     # first time, or the look changed
+            self._edge = edge
+            self.setStyleSheet("QLabel#toast { background: rgba(28, 28, 28, 225); color: #f2f2f2;"
+                               f" border: 1px solid {edge}; border-radius: 6px; padding: 8px 16px; }}")
         self.setText(text)
         self._place()
         self.show()

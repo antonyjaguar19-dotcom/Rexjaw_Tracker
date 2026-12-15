@@ -125,8 +125,9 @@ hosts), `test_phase11_gate.py`, `test_phase11_ui.py`; fix round 1: `tests/test_f
 
 ## Known limits
 
-* No export has been opened in a real Maya, Nuke, Blender, Houdini, Flame or 3DE on the build machine; the readers
-  in `readback.py` cover only what our writers produce.
+* Exports to Maya 2022, Blender 4.2 and Nuke 15.0 are opened in the real application by `tests/test_phase10_dcc.py`
+  (`REXJAW_DCC_TESTS=1`). Houdini, Flame, FBX, USD, Alembic and After Effects files are not: the readers in
+  `readback.py` cover only what our writers produce.
 * FBX keys are 32-bit floats (the format); unoriented scenes far from the origin lose precision off the plate.
 
 ## Point weights, post filters and locked frames

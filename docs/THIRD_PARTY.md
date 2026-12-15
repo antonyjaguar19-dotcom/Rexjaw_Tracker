@@ -1,5 +1,23 @@
 # Third-party code
 
+Nothing made by others is copied into this repository. RexJaw uses these packages,
+which `setup_rexjaw.bat` (pip) downloads; their own licences apply:
+
+| Package | Used for | Licence |
+| --- | --- | --- |
+| PySide6 (Qt for Python) | windows, OpenGL views | LGPL-3.0 (or GPL) |
+| NumPy, SciPy | mathematics | BSD |
+| OpenImageIO | reading and writing plates | Apache-2.0 |
+| OpenColorIO | colour management | BSD-3-Clause |
+| OpenCV (headless) | image buffers, distortion grid detection | Apache-2.0 |
+| PyOpenGL | OpenGL calls | BSD |
+| pybind11 | compiled into the C++ core | BSD-3-Clause |
+| CMake, pytest | building the core, tests (not needed to run RexJaw) | BSD-3-Clause, MIT |
+
+A copy of RexJaw handed on together with these packages (an installer, say) has to
+carry their licence texts. With Qt under the LGPL, its libraries must stay separate
+files that a user can replace.
+
 ## Science-D-Visions Lens Distortion Plugin Kit (LDPK)
 
 | | |

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QDockWidget, QLineEdit, QSpinBox, QT
 
 import qa_harness as H
 from conftest import SPECIAL_ACTIONS
+from rexjaw.ui.qt_safe import top_level_widgets
 
 
 def _fail_text(checks) -> str:
@@ -29,7 +30,7 @@ def _fail_text(checks) -> str:
 def _run_and_sweep_new_windows(env, before: set) -> list:
     """Sweep the controls of any top-level window the last interaction opened."""
     out = []
-    for w in QApplication.topLevelWidgets():
+    for w in top_level_widgets():
         # Sweeping one window can delete another (a Close button, WA_DeleteOnClose).
         if not shiboken6.isValid(w):
             continue
@@ -71,7 +72,7 @@ def test_action(env, action_id):
     if not act.isEnabled():
         env.driver.report.add(H.Check("action", action_id, "skip", "disabled in the fixture project"))
         pytest.skip("disabled in the fixture project")
-    before = {id(w) for w in QApplication.topLevelWidgets() if w.isVisible()}
+    before = {id(w) for w in top_level_widgets() if w.isVisible()}
     if action_id in ("edit.undo", "edit.redo"):
         # these change the project by moving along the undo stack: check that directly
         s = env.win.session

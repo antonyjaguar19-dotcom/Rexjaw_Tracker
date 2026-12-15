@@ -57,6 +57,7 @@ class ActionRegistry:
         self.reserved: dict[str, str] = {}
         self.dispatchers: dict[str, QShortcut] = {}   # lower-case keys -> shortcut, for shared keys
         self.shared: dict[str, list[str]] = {}         # lower-case keys -> action ids sharing them
+        self.before: Callable[[], None] | None = None  # called before every action, set by the main window
 
     def conflicts(self) -> dict[str, list[str]]:
         return self.hotkeys.conflicts(list(self.actions), self.reserved)
@@ -76,11 +77,16 @@ class ActionRegistry:
         act = QAction(text, self.parent)
         act.setObjectName(action_id)
         act.setStatusTip(tip or text.replace("&", ""))
-        act.triggered.connect(lambda _checked=False: slot())
+        act.triggered.connect(lambda _checked=False: self._run(slot))
         self.parent.addAction(act)  # shortcuts work even when a menu is hidden
         self.actions[action_id] = act
         self._apply(action_id)
         return act
+
+    def _run(self, slot: Callable[[], None]) -> None:
+        if self.before is not None:
+            self.before()
+        slot()
 
     def alias(self, action_id: str, default: str) -> QAction:
         """A second shortcut for an action, listed on its own in the hotkey editor."""

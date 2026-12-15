@@ -90,25 +90,50 @@ by hand may do better. Method, all six shots and the caveats are in
 
 ## Getting started (Windows)
 
+You need Windows 10 or 11 (64 bit), [Python 3.11](https://www.python.org/downloads/),
+a graphics card with OpenGL 3.3, and
+[Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with
+"Desktop development with C++" to build the maths core.
+
+1. Run `setup_rexjaw.bat` once. It makes a Python environment in the folder,
+   installs the packages and builds the core. Run it again after an update.
+2. Start RexJaw with `run_rexjaw.bat`.
+
+Without Build Tools RexJaw still works and gives the same numbers, but tracking,
+lenses and solving are much slower; it says so when it starts.
+
+The same by hand, and the tests:
+
 ```bat
 py -3.11 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe tools\build_core.py
-run_rexjaw.bat
-```
-
-Building the core needs Visual Studio Build Tools with the C++ workload.
-
-Run the tests:
-
-```bat
+.venv\Scripts\python.exe -m rexjaw
 .venv\Scripts\python.exe -m pytest -q
 ```
+
+`requirements.txt` names the exact versions RexJaw is tested with.
 
 ## Project files
 
 `shot.rjt` is JSON and holds the scene. `shot.rjt.npz` sits beside it and holds the
 track arrays. Keep the two together.
+
+How your work is kept safe:
+
+- **Autosave** writes a recovery copy every few minutes (Options > Preferences). After a
+  crash RexJaw offers it when it starts again; nothing is deleted until you say so.
+- **Backups**: "Save Backups of Current Project" in the Preferences keeps older copies
+  beside the project, `shot.rjt~1` being the newest. Open one with Open... and the file
+  type "RexJaw backup".
+- A save that fails (full disk, file in use) leaves the project on disk as it was.
+
+## When something goes wrong
+
+The **Log** panel shows warnings and errors; its button **Open Log Folder** opens
+`%APPDATA%\RexJawTracker\logs`. There is one log per session, and a `..._crash.txt` for
+each crash. Attach both to a bug report. They stay on your machine (they can contain
+file names).
 
 ## Repository layout
 

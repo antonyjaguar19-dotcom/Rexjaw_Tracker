@@ -1,10 +1,14 @@
-PySide6>=6.6
-numpy>=1.26
-pybind11>=2.12
-cmake>=3.28
-OpenImageIO>=3.0
-opencolorio>=2.3
-PyOpenGL>=3.1.7
-pytest>=8
-scipy>=1.11
-opencv-python-headless>=4.8
+# The versions RexJaw is tested with. Newer ones may work: change one at a time
+# and run the tests (.venv\Scripts\python.exe -m pytest -q) before relying on it.
+PySide6==6.12.0
+numpy==2.4.6
+scipy==1.17.1
+OpenImageIO==3.2.2.0
+opencolorio==2.6.0
+opencv-python-headless==5.1.0.95
+PyOpenGL==3.1.10
+# to build the C++ core
+pybind11==3.1.0
+cmake==4.4.5
+# to run the tests
+pytest==9.2.0

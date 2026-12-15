@@ -11,7 +11,7 @@ Two kinds, as in 3DE:
   lens parameter sliders.
 
 ``moved`` is sent while dragging, ``committed`` once on release (one undo step
-for the callers that record one). Double-click types a value. Left / Right
+for the callers that record one), ``released`` when a drag ended without a change. Double-click types a value. Left / Right
 keys step. ``setValue`` never sends a signal.
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ from rexjaw.ui import theme
 class DeltaSlider(QWidget):
     moved = Signal(float)
     committed = Signal(float)
+    released = Signal()
 
     def __init__(self, minimum: float | None = None, maximum: float | None = None, decimals: int = 2,
                  suffix: str = "", step: float | None = None, parent=None, label: str = ""):
@@ -117,6 +118,8 @@ class DeltaSlider(QWidget):
         self._press = None
         if self._value != self._start:
             self.committed.emit(self._value)
+        else:
+            self.released.emit()
 
     def mouseDoubleClickEvent(self, _e) -> None:
         if not self.isEnabled():
@@ -135,6 +138,7 @@ class DeltaSlider(QWidget):
         if e.key() == Qt.Key_Escape and self._press is not None:
             self._press = None
             self._set_live(self._start)
+            self.released.emit()
             return
         step = (self.maximum - self.minimum) / 100.0 if self.bounded else self.step
         if e.key() in (Qt.Key_Left, Qt.Key_Right):

@@ -161,8 +161,10 @@ class TimelineCanvas(QWidget):
         if self._band is not None:
             x0, y0, x1, y1 = self._band
             r = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-            p.fillRect(r, QColor(240, 175, 60, 40))
-            p.setPen(QPen(QColor(240, 175, 60), 1))
+            band = QColor(theme.ACCENT_UI) if theme.modern() else QColor(240, 175, 60)
+            p.setPen(QPen(band, 1))
+            band.setAlpha(40)
+            p.fillRect(r, band)
             p.drawRect(r)
         p.end()
 

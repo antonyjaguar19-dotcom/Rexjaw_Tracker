@@ -26,6 +26,7 @@ from rexjaw.core.footage import detect
 from rexjaw.core.plates import PlateManager
 from rexjaw.core.scene import Camera
 from rexjaw.ui import theme
+from rexjaw.ui.fields import Typed
 
 log = logging.getLogger("rexjaw.ui")
 
@@ -53,7 +54,8 @@ class FootagePanel(QWidget):
         self.cam_label.setWordWrap(True)
         self.path = QLineEdit()
         self.path.setPlaceholderText("Pick any frame, or type a pattern like plate.####.exr")
-        self.path.editingFinished.connect(lambda: self._set_footage(self.path.text().strip()))
+        self._path = Typed(self.path)
+        self.path.editingFinished.connect(self._path_finished)
         browse = QPushButton("Browse...")
         browse.clicked.connect(self.browse)
         row = QHBoxLayout()
@@ -166,11 +168,10 @@ class FootagePanel(QWidget):
             w.setEnabled(cam is not None)
         if cam is None:
             self.cam_label.setText("No camera yet - Browse creates one")
-            self.path.clear()
+            self._path.show_text("", "")
             return
         self.cam_label.setText(cam.name)
-        if not self.path.hasFocus():
-            self.path.setText(cam.footage)
+        self._path.show_text(cam.footage, cam.id)
         pi = self.plates.plate(cam.footage)
         self.layer.clear()
         if pi is None:
@@ -256,13 +257,19 @@ class FootagePanel(QWidget):
 
     _browse = browse  # older name, kept for callers
 
-    def _set_footage(self, path: str) -> None:
+    def _path_finished(self) -> None:
+        if self._path.changed() and self._set_footage(self.path.text().strip()):
+            self._path.settle()
+            self.refresh()
+
+    def _set_footage(self, path: str) -> bool:
+        """Give the camera (made first if there is none) its footage; False when nothing was set."""
         cam = self.camera()
         if cam is None and self.ensure_camera is not None:
             self.camera_id = self.ensure_camera()
             cam = self.camera()
         if cam is None or not path or path == cam.footage:
-            return
+            return False
         space = self.colors.default_input(path) if self.colors else ""
         try:
             # Forget what was read from this path BEFORE the camera shows it.
@@ -272,8 +279,9 @@ class FootagePanel(QWidget):
         except (OSError, FileNotFoundError, ValueError) as exc:
             log.warning("Footage not found: %s", exc)
             self.refresh()
-            return
+            return False
         log.info("%s: %s, frames %d-%d", cam.name, seq.pattern, seq.first, seq.last)
+        return True
 
     def _set(self, attr: str, value: str) -> None:
         cam = self.camera()

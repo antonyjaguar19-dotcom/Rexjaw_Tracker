@@ -1,4 +1,4 @@
-"""Print the Phase 2 lens gate numbers.
+r"""Print the Phase 2 lens gate numbers.
 
     .venv\Scripts\python.exe tools\lens_gate_report.py
 """

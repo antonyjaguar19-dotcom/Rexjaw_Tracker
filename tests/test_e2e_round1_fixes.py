@@ -513,6 +513,7 @@ def test_tab_hides_panes_and_extract_is_one_pick(app, plate):
     switch off after one pick; the lineup changes the current frame only."""
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent, QKeySequence
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLineEdit
 
     path, _shot = plate
@@ -523,10 +524,14 @@ def test_tab_hides_panes_and_extract_is_one_pick(app, plate):
         assert win.hide_panes.isChecked()
         win.reg["view.hide_panes"].trigger()
         assert not win.hide_panes.isChecked()
+        win.show()
+        win.activateWindow()                      # keys only ever go to the field with the focus
+        assert QTest.qWaitForWindowActive(win, 5000)
         ed = QLineEdit(win)
         ed.show()
         ed.setFocus()
         app.processEvents()
+        assert ed.hasFocus()
         ev = QKeyEvent(QEvent.ShortcutOverride, Qt.Key_Tab, Qt.NoModifier)
         app.sendEvent(ed, ev)
         assert ev.isAccepted()                    # the field keeps Tab

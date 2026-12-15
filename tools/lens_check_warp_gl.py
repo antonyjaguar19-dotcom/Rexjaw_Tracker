@@ -1,4 +1,4 @@
-"""Check the undistorted-plate warp on the real GPU against the CPU maths.
+r"""Check the undistorted-plate warp on the real GPU against the CPU maths.
 
     .venv\Scripts\python.exe tools\lens_check_warp_gl.py [out.png]
 

@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import base64
-import json
-import os
 from typing import Callable
 
 from PySide6.QtCore import QByteArray
 from PySide6.QtWidgets import QMainWindow
 
-from rexjaw.core.config import config_dir
+from rexjaw.core.config import _read_json, _write_json, config_dir
 
 BUILT_IN = ("Default", "Tracking", "Overview", "Tracking Only", "Autotracking", "Timeline", "Lens", "Motion Curves",
             "Orientation", "Lineup", "Solving")
@@ -30,16 +28,11 @@ class LayoutManager:
         self.saved: dict[str, str] = self._read()
 
     def _read(self) -> dict[str, str]:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return {str(k): str(v) for k, v in data.get("layouts", {}).items()}
-        except (OSError, ValueError):
-            return {}
+        found = _read_json(self.path).get("layouts")
+        return {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
 
     def _write(self) -> None:
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps({"layouts": self.saved}, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        _write_json(self.path, {"layouts": self.saved})
 
     def names(self) -> list[str]:
         extra = sorted(n for n in self.saved if n not in BUILT_IN)
@@ -53,8 +46,11 @@ class LayoutManager:
 
     def restore(self, name: str) -> bool:
         """Restore a saved state; False when there is none or it is from the old UI."""
-        state = self.saved.get(name)
-        ok = bool(state) and self.window.restoreState(QByteArray(base64.b64decode(state)), STATE_VERSION)
+        try:
+            state = base64.b64decode(self.saved.get(name) or "")
+        except ValueError:                  # a damaged layouts.json must not stop the start
+            state = b""
+        ok = bool(state) and self.window.restoreState(QByteArray(state), STATE_VERSION)
         bar = getattr(self.window, "top_tool_bar", None)
         if ok and bar is not None:          # the look, not the saved layout, decides the top bar
             from rexjaw.ui import theme

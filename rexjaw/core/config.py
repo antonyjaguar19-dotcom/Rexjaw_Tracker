@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
+import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from rexjaw.core.scene import UNITS
+
+log = logging.getLogger("rexjaw.config")
 
 
 def config_dir() -> Path:
@@ -23,16 +28,75 @@ def config_dir() -> Path:
 
 
 def _read_json(path: Path) -> dict:
+    """The settings in `path`; {} when there are none. A damaged file is kept as
+    <name>.bad, so the next save does not wipe out what could still be rescued."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+        reason: object = f"expected settings, found a {type(data).__name__}"
+    except OSError:
         return {}
+    except ValueError as exc:
+        reason = exc
+    log.warning("%s is damaged (%s): starting with the defaults, the file is kept as %s.bad",
+                path, reason, path.name)
+    try:
+        os.replace(path, path.with_name(path.name + ".bad"))
+    except OSError:
+        pass
+    return {}
 
 
 def _write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    # a temporary name of its own per process: two RexJaws may save at the same moment
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:          # held for a moment by a virus scanner or the other RexJaw
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _as_type_of(default, value):
+    """`value` from a settings file as the type of `default`; ValueError or
+    TypeError when it is something else. Lists are checked by their own rules."""
+    if isinstance(default, bool):
+        if not isinstance(value, (bool, int)):
+            raise TypeError("expected yes or no")
+        return bool(value)
+    if isinstance(default, (int, float)):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("expected a number")
+        return int(number) if isinstance(default, int) else number
+    if isinstance(default, str) and not isinstance(value, str):
+        raise TypeError("expected text")
+    return value
+
+
+def _pair(value) -> list[float] | None:
+    """[a, b] of finite numbers, or None."""
+    try:
+        a, b = (float(v) for v in value)
+    except (TypeError, ValueError):
+        return None
+    return [a, b] if math.isfinite(a) and math.isfinite(b) else None
+
+
+# the values the Preferences window can set; a file may hold anything
+_LIMITS = {"cache_mb": (256, 1024 * 1024), "autosave_minutes": (1, 120), "undo_limit": (10, 100_000),
+           "buffer_percent": (1, 90), "buffer_quality": (50, 100), "wheel_zoom": (1.01, 3.0),
+           "default_fps": (0.1, 10_000.0), "backups": (0, 20), "heavy_display_tris": (0, None),
+           "transparency": (0, 80), "brightness": (-50, 50), "widget_size": (0, 24), "net_port": (1024, 65535),
+           "default_gamma": (0.1, 5.0), "default_softclip": (0.0, 1.0), "anaglyph_correction": (0.0, 1.0)}
 
 
 @dataclass
@@ -107,35 +171,44 @@ class Prefs:
 
     @classmethod
     def load(cls) -> "Prefs":
+        """The user's settings. One that makes no sense (edited by hand, written by
+        another version) falls back to its default; the others are kept."""
         data = _read_json(config_dir() / "prefs.json")
         p = cls()
         for f in fields(cls):
             if f.name in data:
-                setattr(p, f.name, data[f.name])
+                try:
+                    setattr(p, f.name, _as_type_of(getattr(p, f.name), data[f.name]))
+                except (TypeError, ValueError, OverflowError) as exc:
+                    log.warning("prefs.json: %s = %r is not usable (%s); using %r",
+                                f.name, data[f.name], exc, getattr(p, f.name))
         if p.units not in UNITS:
             p.units = "cm"
-        if data and int(data.get("ui_look_version", 1)) < 3:
+        if data and ("ui_look_version" not in data or p.ui_look_version < 3):
             # RexJaw has its own look now: switch existing setups to it once (3DE Classic
             # and the older looks stay in Options > Preferences > Look)
             p.ui_theme, p.ui_look_version = "rexjaw", 3
-        p.cache_mb = max(256, int(p.cache_mb))
-        p.buffer_percent = max(1, min(90, int(p.buffer_percent)))
-        p.buffer_quality = max(50, min(100, int(p.buffer_quality)))
+        for name, (low, high) in _LIMITS.items():
+            v = max(low, getattr(p, name))
+            setattr(p, name, v if high is None else min(high, v))
         if p.buffer_store not in ("sequence", "project", "custom"):
             p.buffer_store = "sequence"
-        p.autosave_minutes = max(1, int(p.autosave_minutes))
-        p.undo_limit = max(10, int(p.undo_limit))
-        p.recent_files = list(p.recent_files or [])
-        p.wheel_zoom = max(1.01, min(3.0, float(p.wheel_zoom)))
-        p.default_fps = max(0.1, float(p.default_fps))
-        p.backups = max(0, min(20, int(p.backups)))
-        p.heavy_display_tris = max(0, int(p.heavy_display_tris))
-        fb = p.default_filmback
-        p.default_filmback = [float(fb[0]), float(fb[1])] if fb and len(fb) == 2 else None
+        p.recent_files = [f for f in p.recent_files if isinstance(f, str)] if isinstance(p.recent_files, list) else []
+        p.default_filmback = _pair(p.default_filmback)
+        if p.default_filmback and min(p.default_filmback) <= 0:
+            p.default_filmback = None
+        p.default_clip = _pair(p.default_clip)
+        p.net_ranges = [[str(r[0]), str(r[1])] for r in p.net_ranges if isinstance(r, list) and len(r) == 2] \
+            if isinstance(p.net_ranges, list) else None
         return p
 
     def save(self) -> None:
-        _write_json(config_dir() / "prefs.json", asdict(self))
+        """Write prefs.json. A disk that refuses is logged, not raised: no setting
+        is worth stopping the work in hand."""
+        try:
+            _write_json(config_dir() / "prefs.json", asdict(self))
+        except OSError as exc:
+            log.error("Could not save the preferences: %s", exc)
 
     def buffer_settings(self):
         """The image buffer settings (rexjaw.core.imagebuffer.BufferSettings)."""
@@ -233,7 +306,10 @@ class Hotkeys:
         return cls({str(k): str(v) for k, v in _read_json(config_dir() / "hotkeys.json").items()})
 
     def save(self) -> None:
-        _write_json(config_dir() / "hotkeys.json", self.user)
+        try:
+            _write_json(config_dir() / "hotkeys.json", self.user)
+        except OSError as exc:
+            log.error("Could not save the shortcuts: %s", exc)
 
     def get(self, action_id: str) -> str:
         return self.user.get(action_id, DEFAULT_HOTKEYS.get(action_id, ""))

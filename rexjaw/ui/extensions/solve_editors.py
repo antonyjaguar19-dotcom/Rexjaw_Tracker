@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QPus
 
 from rexjaw.core.scene import CONSTRAINT_KINDS, SURVEY_KINDS, UNITS
 from rexjaw.core.solve import survey
+from rexjaw.ui.fields import wheel_scrolls
 
 log = logging.getLogger("rexjaw.solve")
 
@@ -212,6 +213,7 @@ class SurveyEditor(QWidget):
                 combo.addItems(list(SURVEY_KINDS))
                 combo.currentTextChanged.connect(lambda t, r=r: self.s.set_attr(self._ids[r], "survey", t))
                 self.table.setCellWidget(r, 1, combo)
+                wheel_scrolls(combo)
                 for c in range(2, 6):
                     self.table.setItem(r, c, QTableWidgetItem())
             if combo.currentText() != q.survey:

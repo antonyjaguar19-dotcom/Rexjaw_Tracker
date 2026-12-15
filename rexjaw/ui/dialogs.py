@@ -120,7 +120,8 @@ class PreferencesDialog(QDialog):
         self.heavy.setToolTip("Lidar scans and other heavy models are drawn over the plate with at most this many "
                               "triangles (the 3D views take ten times as many). Picking, projecting and snapping "
                               "always use the whole scan.")
-        self.backups.setToolTip("On save, keep this many older copies beside the project (shot.rjt~1, ~2 ...)")
+        self.backups.setToolTip("On save, keep this many older copies beside the project (shot.rjt~1, ~2 ...), "
+                                "with their tracks. Open one with Open... and the file type RexJaw backup.")
 
         # 3DE's Preferences, section for section and row for row: File Paths, Look
         # And Feel, Defaults, Image Cache, Network Calculation, System. Rows RexJaw

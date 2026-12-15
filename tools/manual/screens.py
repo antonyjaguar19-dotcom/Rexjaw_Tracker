@@ -138,7 +138,8 @@ def main(argv=None) -> int:
         aw = win.extensions.get("adjust", {}).get("window") if isinstance(win.extensions.get("adjust"), dict) else None
         if aw is None:
             from rexjaw.ui.extensions.adjust_window import AdjustWindow
-            aw = next((w for w in app.topLevelWidgets() if isinstance(w, AdjustWindow) and w.isVisible()), None)
+            from rexjaw.ui.qt_safe import top_level_widgets
+            aw = next((w for w in top_level_widgets() if isinstance(w, AdjustWindow) and w.isVisible()), None)
         if aw is not None:
             aw.setWindowFlag(Qt.WindowStaysOnTopHint, True)
             aw.show()

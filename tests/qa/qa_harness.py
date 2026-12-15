@@ -61,6 +61,9 @@ from PySide6.QtWidgets import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from rexjaw.ui.qt_safe import top_level_widgets  # noqa: E402
 
 # Errors that are expected in the offscreen test platform (no OpenGL there).
 OFFSCREEN_IGNORE = (
@@ -735,7 +738,7 @@ def sweep_widget_tree(driver: Driver, root: QWidget, area: str, skip: Callable[[
 def close_stray_windows(win) -> list[str]:
     """Close top-level windows other than the main window. Returns their names."""
     names = []
-    for w in QApplication.topLevelWidgets():
+    for w in top_level_widgets():
         if w is win or not w.isVisible() or isinstance(w, QMenu):
             continue
         if type(w).__name__ in ("QDockWidget",) and w.parent() is win:

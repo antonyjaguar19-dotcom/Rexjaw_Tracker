@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from rexjaw.core.commands import AddNode, RemoveNode, SetAttr, SetLocked
 from rexjaw.core.scene import Point, Track2D, point_color
 from rexjaw.core.track import data as D
+from rexjaw.ui import theme
 from rexjaw.ui.control_window import NOT_YET, ControlWindow  # noqa: F401  (NOT_YET: used by tests)
 
 TRACKING_ENVS = ("Default", "Tracking", "Tracking Only", "Timeline")
@@ -1792,7 +1793,7 @@ class DeformTrackPanel(QDialog):
         lines.append("1 Buffer Track, 2 move the point where it belongs and Create Key on each frame you fix, "
                      "3 Deform.")
         if note:
-            lines.append(f"<span style='color:#e8a33a'>{note}</span>")
+            lines.append(f"<span style='color:{theme.NOTICE}'>{note}</span>")
         self.info.setText("<br>".join(lines))
         for k in ("create_key", "remove_key", "import_keys", "deform", "auto_extend", "restore"):
             self.buttons[k].setEnabled(buffered)

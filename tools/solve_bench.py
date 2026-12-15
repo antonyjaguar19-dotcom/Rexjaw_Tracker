@@ -1,4 +1,4 @@
-"""Solver timing on a long synthetic shot.
+r"""Solver timing on a long synthetic shot.
 
 Usage:  .venv\Scripts\python.exe tools\solve_bench.py [frames] [points]
 """

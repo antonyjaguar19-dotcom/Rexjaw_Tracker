@@ -22,7 +22,28 @@ Read this before using the beta on a production shot.
   Review tracks and mark those frames invalid. The solver's outlier warnings
   usually flag them.
 
+## How fields behave
+
+- A field changes the project only when something was typed in it. Clicking into a
+  field and out again leaves the solved value with all its decimals.
+- What is typed counts even without Enter: before a save, the question about unsaved
+  changes, a button or a hotkey, and when another object is selected.
+- With several objects selected, a typed number goes to all of them, and of a position
+  only the number that was typed. Enter in an untouched field gives all of them the
+  value shown.
+- The mouse wheel scrolls a panel. It turns a number only after a click into its field,
+  and never a menu.
+
 ## Before shipping beyond the beta
 
-- Lens distortion uses LDPK. Written confirmation of the licence from
-  Science-D-Visions must be filed in `docs/THIRD_PARTY.md`.
+- Lens distortion uses RexJaw's own models, written from the published
+  equations. Nothing from the Lens Distortion Plugin Kit (LDPK) is included, and
+  the formulas have not been compared with it (see `docs/THIRD_PARTY.md`). Compare
+  an undistorted plate with your other package before mixing the two on a shot.
+- Exports to Maya (2022), Blender (4.2) and Nuke (15.0) are opened in the real
+  application by `tests/test_phase10_dcc.py` (run it with `REXJAW_DCC_TESTS=1`):
+  camera, focal length, points and the ST-map arrive as RexJaw has them. Houdini,
+  Flame, FBX, USD, Alembic and After Effects files are only checked by reading
+  them back; try one in your application before relying on it.
+- RexJaw has been tested on one Windows 11 machine with an NVIDIA graphics card. The
+  log of a session names the versions in use; send it along with a report.

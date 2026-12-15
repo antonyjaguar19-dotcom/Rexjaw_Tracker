@@ -43,6 +43,7 @@ from rexjaw.core.lens.library import (
     save_lens_file,
 )
 from rexjaw.core.scene import LENS_MODELS
+from rexjaw.ui.fields import wheel_scrolls
 
 log = logging.getLogger("rexjaw.lens")
 
@@ -442,6 +443,7 @@ class LensEditor(QWidget):
             tbl.clicked.connect(lambda _=False, n=spec.name: self.edit_table(n))
             self.grid.addWidget(tbl, r, 4)
             self._rows[spec.name] = (spin, mode, tbl)
+        wheel_scrolls(self.grid_host)
         self.grid.setRowStretch(len(model.params) + 1, 1)
 
     # ---------------------------------------------------------------- edits

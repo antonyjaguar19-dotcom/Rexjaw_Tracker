@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
-    QLabel,
     QSpinBox,
     QToolButton,
     QWidget,
@@ -287,12 +286,10 @@ class PlaybackBar(QWidget):
         self.a_reset_range = QAction("Reset Playback Range...", self)
         self.a_reset_range.setObjectName("play.reset_range")
         self.a_reset_range.triggered.connect(self.reset_range)
-        self.fps_label = QLabel("")
 
         ctrl.frame_changed.connect(self._on_frame)
         ctrl.range_changed.connect(self._on_range)
         ctrl.playing_changed.connect(self._on_playing)
-        ctrl.fps_measured.connect(lambda f: self.fps_label.setText(f"{f:.1f} fps"))
         self._on_range(ctrl.first, ctrl.last)
         self._on_frame(ctrl.frame)
 
@@ -413,5 +410,3 @@ class PlaybackBar(QWidget):
         self.b_play.set_label("Stop" if playing else "Play >")
         self.b_play.glyph = "stop" if playing else "play"
         self.b_play.update()
-        if not playing:
-            self.fps_label.setText("")

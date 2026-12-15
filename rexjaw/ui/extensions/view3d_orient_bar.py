@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton, QWidg
 
 from rexjaw.core.commands import SetAttr
 from rexjaw.core.geometry import orient
+from rexjaw.ui.fields import Typed
 from rexjaw.ui.view3d.context import get_context
 
 ROW_H = 18
@@ -78,6 +79,7 @@ class OrientBar(QWidget):
         g.setHorizontalSpacing(4)
         g.setVerticalSpacing(1)
         self.fields: dict[tuple[str, int], QLineEdit] = {}
+        self._typed: dict[tuple[str, int], Typed] = {}
         for r, key in enumerate(("pos", "rot", "scale")):
             for c in range(3):
                 f = QLineEdit(self)
@@ -88,6 +90,7 @@ class OrientBar(QWidget):
                 f.editingFinished.connect(lambda k=key, i=c: self.typed(k, i))
                 g.addWidget(f, r, c)
                 self.fields[(key, c)] = f
+                self._typed[(key, c)] = Typed(f)
             g.addWidget(QLabel({"pos": "Pos", "rot": "Rot", "scale": "Scale"}[key], self), r, 3)
         self.locked = QPushButton("Locked", self)
         self.locked.setObjectName("edgeButton")
@@ -167,11 +170,9 @@ class OrientBar(QWidget):
     def refresh(self, *_a) -> None:
         if self.isHidden():
             return
-        v = self.values()
-        for (k, i), f in self.fields.items():
-            if f.hasFocus():
-                continue
-            f.setText(f"{float(v[k][i]):.4f}")
+        v, m = self.values(), self.model()
+        for (k, i), typed in self._typed.items():
+            typed.show_text(f"{float(v[k][i]):.4f}", m.id if m is not None else "")
         is_lock = bool((self.ctx.project.extra or {}).get("scene_locked"))
         if self.locked.isChecked() != is_lock:
             self.locked.blockSignals(True)
@@ -193,9 +194,12 @@ class OrientBar(QWidget):
                              [SetData(p.id, "extra", ex)])
 
     def typed(self, key: str, i: int) -> None:
-        f = self.fields[(key, i)]
+        typed = self._typed[(key, i)]
+        if not typed.changed():           # it only lost the focus
+            return
+        typed.settle()
         try:
-            val = float(f.text())
+            val = float(typed.now())
         except ValueError:
             self.refresh()
             return

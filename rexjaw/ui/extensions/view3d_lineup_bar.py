@@ -27,6 +27,7 @@ from rexjaw.core.geometry import lineup_adjust as LA
 from rexjaw.core.geometry import xform
 from rexjaw.ui.view3d.context import get_context
 from rexjaw.ui import theme
+from rexjaw.ui.fields import Typed
 
 log = logging.getLogger("rexjaw.view3d")
 
@@ -123,7 +124,7 @@ class DragField(QWidget):
             return
         v, ok = QInputDialog.getDouble(self, self.label, f"{self.label} ({self.unit or 'value'}):",
                                        self.value, -1e6, 1e6, max(self.decimals, 4))
-        if ok:
+        if ok and v != round(self.value, max(self.decimals, 4)):
             self.bar.set_value(self.key, v)
 
 
@@ -142,6 +143,7 @@ class LineupBar(QWidget):
         self.roll_edit.setFixedHeight(BAR_H - 4)
         self.roll_edit.setValidator(QDoubleValidator(-360.0, 360.0, 4, self.roll_edit))
         self.roll_edit.setToolTip("Camera roll in degrees: type a value and press Enter")
+        self._roll = Typed(self.roll_edit)
         self.roll_edit.editingFinished.connect(self._roll_typed)
         lay.addWidget(self.roll_edit)
         self.fields = {
@@ -239,6 +241,9 @@ class LineupBar(QWidget):
         return LA.consistent_commands(p, cam, f, cmds, self.focal_mode(), whole)
 
     def _roll_typed(self) -> None:
+        if not self._roll.changed():      # it only lost the focus: two decimals are not the solved roll
+            return
+        self._roll.settle()
         txt = self.roll_edit.text().strip()
         try:
             v = float(txt)
@@ -269,8 +274,8 @@ class LineupBar(QWidget):
     def _show_roll(self) -> None:
         v = self.fields["roll"].value
         self.roll_edit.setEnabled(v is not None)
-        if not self.roll_edit.hasFocus():
-            self.roll_edit.setText("" if v is None else f"{v:.2f}")
+        cam, _lens, f = self._targets()
+        self._roll.show_text("" if v is None else f"{v:.2f}", (cam.id if cam is not None else "", f))
 
     # ------------------------------------------------- drag: preview, commit
 

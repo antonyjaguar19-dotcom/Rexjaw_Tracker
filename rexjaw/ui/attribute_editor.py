@@ -12,6 +12,7 @@ from typing import Any, Callable
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
 from rexjaw.api import Session
 from rexjaw.core.scene import AttrSpec, Node
 from rexjaw.ui import theme
+from rexjaw.ui.fields import Typed, wheel_scrolls
 from rexjaw.ui.fold import head_icon
 
 log = logging.getLogger("rexjaw.ui")
@@ -375,6 +377,8 @@ class _Field:
         self.widget = widget
         self.setter = setter
         self.signals = signals
+        self.boxes: list[Typed] = []       # what is typed into, one box per number of a vector
+        self.given: Any = None             # the value shown, with the decimals the boxes leave out
 
     def show(self, value: Any) -> None:
         for w in self.signals:
@@ -384,6 +388,9 @@ class _Field:
         finally:
             for w in self.signals:
                 w.blockSignals(False)
+        self.given = value
+        for b in self.boxes:
+            b.settle()
 
 
 class AttributeEditor(QWidget):
@@ -433,6 +440,8 @@ class AttributeEditor(QWidget):
         self.notes = QPlainTextEdit()
         self.notes.setPlaceholderText("Notes on this project, saved with it")
         self.notes.installEventFilter(self)
+        self._notes_typed = Typed(self.notes)
+        self._rebuilding = False
         notes_box = QWidget()
         nl = QVBoxLayout(notes_box)
         nl.setContentsMargins(4, 2, 4, 4)
@@ -477,6 +486,7 @@ class AttributeEditor(QWidget):
     # ----------------------------------------------------------------- binding
 
     def set_selection(self, node_ids: list[str]) -> None:
+        self.finish_typing()
         self.ids = list(node_ids)
         nodes = self._nodes()
         if nodes:
@@ -499,6 +509,7 @@ class AttributeEditor(QWidget):
     def show_kind(self, kind: str) -> None:
         """What a tab shows: the last selected node(s) of that kind, else the
         current one (current camera, its lens, ...), else the first one."""
+        self.finish_typing()
         proj = self.session.project
         ids = [i for i in self.remembered.get(kind, []) if proj.try_find(i) is not None]
         if not ids and self.current_of is not None:
@@ -521,14 +532,28 @@ class AttributeEditor(QWidget):
         from PySide6.QtCore import QEvent
 
         if obj is self.notes and ev.type() == QEvent.FocusOut:
-            self._commit_notes()
+            self.commit_notes()
         return super().eventFilter(obj, ev)
 
-    def _commit_notes(self) -> None:
-        proj = self.session.project
-        text = self.notes.toPlainText()
-        if getattr(self, "_kind", "") == "project" and proj.notes != text:
-            self.session.set_attr(proj.id, "notes", text)
+    def commit_notes(self) -> None:
+        proj, typed = self.session.project, self._notes_typed
+        if typed.of != proj.id or not typed.changed():
+            return
+        typed.settle()
+        if proj.notes != typed.now():
+            self.session.set_attr(proj.id, "notes", typed.now())
+
+    def finish_typing(self) -> None:
+        """Enter what is typed and not entered yet, as a click elsewhere would. Before
+        other nodes are shown, a save or an action: buttons and hotkeys take no focus."""
+        self.commit_notes()
+        box = self.focusWidget()
+        for attr, fld in list(self.fields.items()):
+            if any(t.box is box for t in fld.boxes):
+                if not isinstance(box, QLineEdit):
+                    box.interpretText()
+                self._box_finished(attr, fld, box, enter=False)
+                return
 
     def _tab_clicked(self, index: int) -> None:
         if index >= 0:
@@ -543,11 +568,13 @@ class AttributeEditor(QWidget):
         return nodes
 
     def _build(self) -> None:
+        self._rebuilding = True            # hiding the box that has the focus "finishes" it
         while self.body_layout.count():
             w = self.body_layout.takeAt(0).widget()
             if w is not None:
                 w.hide()           # it is only deleted later
                 w.deleteLater()
+        self._rebuilding = False
         self.fields.clear()
         self.adjust_checks = []
         self._row_labels = {}
@@ -605,6 +632,7 @@ class AttributeEditor(QWidget):
             if got:
                 self._add_section(n0.KIND, *got)
         self.body_layout.addStretch(1)
+        wheel_scrolls(self.body)
         self.refresh()
         self._fit_height()
 
@@ -920,6 +948,9 @@ class AttributeEditor(QWidget):
                         self.fields[sp.name] = fld
                     form.addRow(self._label(label), holder)
                 placed.update(sp.name for sp in got)
+                # a virtual row ("~calc_range") stands for the raw attribute of the
+                # same name: list that one no second time among RexJaw's own rows
+                placed.update(sp.name[1:] for sp in got if sp.name.startswith("~"))
             if kind == "lens" and section == "Lens Distortion" and len(self._nodes()) == 1:
                 self._add_lens_distortion_rows(form, self._nodes()[0])
         return placed
@@ -1094,8 +1125,8 @@ class AttributeEditor(QWidget):
         if len(nodes) == 1:
             self._name_shown = n0.name
             self._say(n0.name)
-        if n0.KIND == "project" and not self.notes.hasFocus() and self.notes.toPlainText() != n0.notes:
-            self.notes.setPlainText(n0.notes)
+        if n0.KIND == "project":
+            self._notes_typed.show_text(n0.notes, n0.id)
         for name, fld in self.fields.items():
             v = self._virtual.get(name)
             if v is not None:
@@ -1148,25 +1179,66 @@ class AttributeEditor(QWidget):
             except RuntimeError:            # label already deleted
                 pass
 
-    def _commit(self, attr: str, value: Any) -> None:
-        self.mark_edited(attr)
+    def _stored(self, attr: str, value: Any) -> Any:
+        """A value as shown (in the preferences' units), in the units of the project."""
         f = self._scale.get(attr, 1.0)
-        if f != 1.0:                                   # shown in the preferences' units: back to stored ones
-            value = tuple(float(x) / f for x in value) if isinstance(value, (tuple, list)) else float(value) / f
-        nodes = self._nodes()
+        if f == 1.0:
+            return value
+        return tuple(float(x) / f for x in value) if isinstance(value, (tuple, list)) else float(value) / f
+
+    def _commit(self, attr: str, value: Any) -> None:
+        self._set(attr, self._stored(attr, value))
+
+    def _typed_in(self, spec: AttrSpec, fld: _Field, boxes: list[QWidget]) -> _Field:
+        """``boxes`` are what the artist types into for ``fld``."""
+        fld.boxes = [Typed(b) for b in boxes]
+        for b in boxes:
+            # with the focus still there it was Enter, or a menu that opens
+            b.editingFinished.connect(lambda b=b: self._box_finished(
+                spec.name, fld, b, enter=b.hasFocus() and QApplication.activePopupWidget() is None))
+        return fld
+
+    def _box_finished(self, attr: str, fld: _Field, box: QWidget, enter: bool) -> None:
+        """Enter was pressed in a box, or it only lost the focus. What was typed goes to
+        the nodes shown; of a vector, that number alone. With nothing typed, Enter
+        gives the value shown (the first node's) to all nodes selected."""
+        if self._rebuilding:
+            return
+        i = next(k for k, t in enumerate(fld.boxes) if t.box is box)
+        part = i if len(fld.boxes) > 1 else None
+        if fld.boxes[i].changed():
+            value = self._stored(attr, fld.boxes[i].now())
+        elif enter and len(self._nodes()) > 1:
+            value = fld.given if part is None else fld.given[i]
+        else:
+            return
+        fld.boxes[i].settle()
+        self._set(attr, value, part)
+
+    def _set(self, attr: str, value: Any, part: int | None = None) -> None:
+        """Set an attribute of the nodes shown; with ``part`` only that number of a
+        vector, the others stay as each node has them."""
+        def new(now: Any) -> Any:
+            return value if part is None else tuple(value if i == part else x for i, x in enumerate(now))
+
+        proj, nodes = self.session.project, self._nodes()
         v = self._virtual.get(attr)
         if v is not None:
+            self.mark_edited(attr)
             try:
-                cmds = v.cmds(self.session.project, nodes, value)
+                cmds = v.cmds(proj, nodes, value) if part is None else \
+                    [c for n in nodes for c in v.cmds(proj, [n], new(v.get(proj, n)))]
                 if cmds:
                     self.session.batch(f"Set {v.spec.label}", cmds)
             except (ValueError, KeyError) as exc:
                 log.warning("%s", exc)
             self.refresh()
             return
-        edits = [(n.id, attr, value) for n in nodes if getattr(n, attr) != value]
+        edits = [(n.id, attr, new(getattr(n, attr))) for n in nodes]
+        edits = [(i, a, x) for (i, a, x), n in zip(edits, nodes) if getattr(n, attr) != x]
         if not edits:
             return
+        self.mark_edited(attr)
         try:
             self.session.set_attrs(edits, label=f"Set {attr}")
         except (ValueError, KeyError) as exc:
@@ -1180,16 +1252,11 @@ class AttributeEditor(QWidget):
         key = (getattr(self, "_kind", ""), spec.name)
         if k in ("float", "int") and key in SLIDER_ONLY and not spec.readonly:
             return self._slider_only(spec)
-        if k == "float" and key in SLIDER_FIELD and not spec.readonly:
-            w = self._spin(spec)
-            w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
-            return self._slider_field(spec, w)
         if k == "float":
             w = self._spin(spec)
-            w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
-            if getattr(self, "_kind", "") == "lens" and not spec.readonly:
-                return self._slider_field(spec, w)
-            return _Field(w, w.setValue, [w])
+            if (key in SLIDER_FIELD or getattr(self, "_kind", "") == "lens") and not spec.readonly:
+                return self._typed_in(spec, self._slider_field(spec, w), [w])
+            return self._typed_in(spec, _Field(w, w.setValue, [w]), [w])
         if k == "int":
             w = QSpinBox()
             w.setButtonSymbols(QSpinBox.NoButtons)     # 3DE's fields have no arrows
@@ -1197,8 +1264,7 @@ class AttributeEditor(QWidget):
                        int(spec.maximum if spec.maximum is not None else 2**31 - 1))
             w.setKeyboardTracking(False)
             w.setReadOnly(spec.readonly)
-            w.editingFinished.connect(lambda: self._commit(spec.name, w.value()))
-            return _Field(w, w.setValue, [w])
+            return self._typed_in(spec, _Field(w, w.setValue, [w]), [w])
         menu = BOOL_MENUS.get((getattr(self, "_kind", ""), spec.name))
         if k == "bool" and menu:
             w = QComboBox()
@@ -1248,7 +1314,6 @@ class AttributeEditor(QWidget):
         # str
         w = QLineEdit()
         w.setReadOnly(spec.readonly)
-        w.editingFinished.connect(lambda: self._commit(spec.name, w.text()))
         if (spec.name == "footage" and self.browse_footage is not None and len(self.ids) == 1
                 and not getattr(self, "_browse_in_label", False)):
             holder = QWidget()
@@ -1260,8 +1325,8 @@ class AttributeEditor(QWidget):
             b.clicked.connect(lambda _c=False: self.browse_footage(self.ids[0]))
             row.addWidget(w, 1)
             row.addWidget(b)
-            return _Field(holder, lambda v: w.setText(str(v)), [w])
-        return _Field(w, lambda v: w.setText(str(v)), [w])
+            return self._typed_in(spec, _Field(holder, lambda v: w.setText(str(v)), [w]), [w])
+        return self._typed_in(spec, _Field(w, lambda v: w.setText(str(v)), [w]), [w])
 
     def _color_menu(self, spec: AttrSpec) -> _Field:
         """3DE's Color menu: named colours with a swatch, and Custom... for any other."""
@@ -1320,6 +1385,7 @@ class AttributeEditor(QWidget):
         sl.setToolTip(f"{spec.label}: drag left / right (Shift fine, Ctrl coarse), double-click to type")
         sl.setAccessibleName(spec.label)
         sl.moved.connect(spin.setValue)
+        sl.released.connect(self.refresh)            # back where it began: the box shows all decimals again
         sl.committed.connect(lambda v: self._commit(spec.name, v))
         holder = QWidget()
         row = QHBoxLayout(holder)
@@ -1352,13 +1418,12 @@ class AttributeEditor(QWidget):
         spins = [self._spin(spec) for _ in range(n)]
         for s in spins:
             row.addWidget(s)
-            s.editingFinished.connect(lambda: self._commit(spec.name, tuple(x.value() for x in spins)))
 
         def show(v) -> None:
             for s, x in zip(spins, v):
                 s.setValue(float(x))
 
-        return _Field(holder, show, list(spins))
+        return self._typed_in(spec, _Field(holder, show, list(spins)), spins)
 
     def _choice_field(self, spec: AttrSpec, provider: Callable[[Node], list[tuple[str, str]]]) -> _Field:
         w = QComboBox()

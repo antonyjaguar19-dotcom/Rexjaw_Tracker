@@ -318,7 +318,7 @@ The lists below are the raw automatic run.
 
 ## MESSAGE BOX ONLY (32)
 - distortion_window: Edit > Load Lens from Library... — The library is empty.
-C:\Users\anton\AppData\Local\Temp\tmp04e28zai\lenses
+<config folder>\lenses
 - lineup_window: Calc > Align mesh to lineup — Select one mesh with lineup points.
 - lineup_window: Calc > Align mesh to lineup with scale — Select one mesh with lineup points.
 - lineup_window: Calc > Project Points (Solved Position Only) — Add a camera first.

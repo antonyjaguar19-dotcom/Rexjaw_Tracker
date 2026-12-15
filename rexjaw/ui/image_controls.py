@@ -41,9 +41,11 @@ from PySide6.QtWidgets import (
 )
 
 from rexjaw.api import Session
+from rexjaw.ui import theme
 from rexjaw.core import image_controls as IC
 from rexjaw.core.scene import CHANNELS, Camera
 from rexjaw.ui.delta_slider import DeltaSlider
+from rexjaw.ui.fields import wheel_scrolls
 
 NOT_YET = "Not in RexJaw yet"
 
@@ -252,7 +254,8 @@ class CurveEdit(QWidget):
         for a, b in zip(pts, pts[1:]):
             p.drawLine(a, b)
         for i, q in enumerate(pts):
-            p.setBrush(QColor(255, 160, 40) if i == self.selected else QColor(235, 235, 235))
+            p.setBrush(QColor(235, 235, 235) if i != self.selected
+                       else QColor(theme.ACCENT_UI) if theme.modern() else QColor(255, 160, 40))
             p.drawEllipse(q, 3, 3)
 
 
@@ -425,6 +428,7 @@ class ImageControlsPanel(QWidget):
         row.addWidget(self.invert)
         lay.addLayout(row)
         lay.addStretch(1)
+        wheel_scrolls(body)
         session.subscribe(self.refresh)
 
     def _slider(self, attr, label, lo, hi, off) -> _SliderRow:

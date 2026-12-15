@@ -19,6 +19,7 @@ Colour always means something:
     INVALID red     invalid frame, too few points, large deviation
     ORANGE          tool (script) entries and on/off buttons of a view
                     (soft teal in RexJaw, 3DE orange in 3DE Classic)
+    NOTICE          a remark in running text (yellow in RexJaw, amber elsewhere)
     ACCENT_UI       on, selected (teal in RexJaw)
     CURRENT         the current camera / point group in the browsers
 
@@ -46,9 +47,9 @@ _REXJAW = dict(BG="#1f2228", RECESS="#181b20", BUTTON="#2a2f37", EDGE_HI="#363c4
                SELECT="#1d4a46", SELECT_INK="#ffffff", VIEW_BG="#141619", VIEW3D_BG="#16191d",
                HEAD="#181b20", FIELD="#14171b", ATTR_BG="#1f2228", TAB="#23272e", TAB_ON="#2c323b",
                ON="#2bb3a3", ON_INK="#06110f", STATUS="#15181c", STATUS_INK="#8a919b",
-               ORANGE="#7cc7bd", ACCENT="#2bb3a3", PLAYHEAD="#2bb3a3", ACCENT_UI="#2bb3a3",
+               ORANGE="#7cc7bd", NOTICE="#ffcc00", ACCENT="#2bb3a3", PLAYHEAD="#2bb3a3", ACCENT_UI="#2bb3a3",
                ACCENT_HOVER="#3fcab9", HOVER="#2f353e", CURRENT="#45cdbc")
-_CLASSIC_SHARED = dict(ORANGE="#ff7f00", ACCENT="#f3f3ec", PLAYHEAD="#f3f3ec", ACCENT_UI="#ffcc00",
+_CLASSIC_SHARED = dict(ORANGE="#ff7f00", NOTICE="#e8a33a", ACCENT="#f3f3ec", PLAYHEAD="#f3f3ec", ACCENT_UI="#ffcc00",
                        ACCENT_HOVER="#ffdd55", HOVER="#383838", CURRENT="#ffcc00")
 
 VARIANTS = {
@@ -77,7 +78,7 @@ CYAN = "#59ffff"
 BG = RECESS = BUTTON = EDGE_HI = EDGE_LO = INK = INK_SOFT = INK_OFF = ""
 BASE = PANEL = WELL_EDGE = TEXT = MUTED = SELECT = SELECT_INK = VIEW_BG = VIEW3D_BG = ""
 HEAD = FIELD = ATTR_BG = TAB = TAB_ON = ON = ON_INK = STATUS = STATUS_INK = ""
-ORANGE = ACCENT = PLAYHEAD = ACCENT_UI = ACCENT_HOVER = HOVER = CURRENT = ""
+ORANGE = NOTICE = ACCENT = PLAYHEAD = ACCENT_UI = ACCENT_HOVER = HOVER = CURRENT = ""
 variant = DEFAULT
 globals().update(VARIANTS[DEFAULT])
 
@@ -86,6 +87,7 @@ NOTE_STYLE = f"background: {BASE}; color: {KEY}; padding: 4px 6px;"
 
 
 _STYLE = None
+_BASE_LOOK: dict = {}      # palette and letter size as the look defines them, see base_look()
 
 
 def studio() -> bool:
@@ -181,8 +183,17 @@ def gl_rgb(name: str) -> tuple[float, float, float]:
 
 
 def apply(app: QApplication, name: str | None = None) -> None:
+    """Give the application the look `name` (None keeps the current one; an
+    unknown name means the default)."""
+    from rexjaw.ui.qt_safe import collector_held
+
+    with collector_held():                   # Qt walks all widgets while our code runs, see there
+        _apply(app, name)
+
+
+def _apply(app: QApplication, name: str | None) -> None:
     global variant, NOTE_STYLE
-    if name is not None:                     # None keeps the look; an unknown name means the default
+    if name is not None:
         variant = name if name in VARIANTS else DEFAULT
     globals().update(VARIANTS[variant])
     NOTE_STYLE = f"background: {BASE}; color: {KEY}; padding: 4px 6px;"
@@ -216,11 +227,25 @@ def apply(app: QApplication, name: str | None = None) -> None:
     if studio():
         pal.setColor(QPalette.Base, QColor(FIELD))       # 3DE's warm number fields (spin boxes paint Base)
     app.setPalette(pal)
+    _BASE_LOOK.update(palette=QPalette(pal), point=ui_font().pointSizeF())
     app.setStyleSheet(_sheet() + (_studio_sheet() if studio() else _modern_sheet() if modern() else ""))
-    for w in app.topLevelWidgets():          # windows that place things by look (menus top or bottom);
+    from rexjaw.ui.qt_safe import top_level_widgets
+
+    for w in top_level_widgets():            # windows that place things by look (menus top or bottom);
         relook = getattr(w, "apply_look", None)      # hidden ones catch up when shown again
         if callable(relook) and w.isVisible():
             relook()
+
+
+def base_look(app: QApplication) -> tuple[QPalette, float, str, str]:
+    """The current look as it is defined: palette, letter size, 2D and 3D view
+    background. The Preferences (brightness, font size, display background) start
+    from these, never from what the application shows now, which may already hold
+    their changes or belong to the look before a switch."""
+    if not _BASE_LOOK:                       # no look applied yet (scripts, tests)
+        _BASE_LOOK.update(palette=QPalette(app.palette()), point=app.font().pointSizeF())
+    v = VARIANTS[variant]
+    return QPalette(_BASE_LOOK["palette"]), _BASE_LOOK["point"], v["VIEW_BG"], v["VIEW3D_BG"]
 
 
 def _sheet() -> str:

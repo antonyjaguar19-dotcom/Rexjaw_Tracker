@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QComboBox,
     QHBoxLayout,
@@ -16,11 +17,15 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
+    QPlainTextEdit,
+    QSizePolicy,
     QMenuBar,
     QMessageBox,
     QTabWidget,
+    QTextEdit,
     QToolBar,
     QToolButton,
     QVBoxLayout,
@@ -34,7 +39,7 @@ from rexjaw.core.color import ColorManager
 from rexjaw.core.config import Hotkeys, Prefs, config_dir
 from rexjaw.core.imagebuffer import ImageBuffers
 from rexjaw.core.plates import PlateManager
-from rexjaw.core.project_io import EXTENSION
+from rexjaw.core.project_io import EXTENSION, load_project, sidecar_path
 from rexjaw.core.scene import Camera, Node, PointGroup
 from rexjaw.ui.actions import ActionRegistry
 from rexjaw.ui.attribute_editor import AttributeEditor
@@ -48,11 +53,14 @@ from rexjaw.ui.log_panel import LogPanel
 from rexjaw.ui.object_browser import ObjectBrowser
 from rexjaw.ui.playback import PlaybackController
 from rexjaw.ui.playback_bar import PlaybackBar
+from rexjaw.ui.fields import wheel_scrolls
+from rexjaw.ui.qt_safe import collector_held
 from rexjaw.ui.viewport import Viewport2D
 
 log = logging.getLogger("rexjaw.ui")
 
 _FILTER = f"RexJaw project (*{EXTENSION})"
+_FILTER_OPEN = f"{_FILTER};;RexJaw backup (*{EXTENSION}~? *{EXTENSION}~??)"
 _LAST = "__last__"
 _PREFETCH_SECONDS = 3.0
 # With the image buffers on, decoded frames are only the ones around the
@@ -72,39 +80,82 @@ class _ToolTips(QObject):
 _TIPS = _ToolTips()
 
 
-class _TabInTextFields(QObject):
-    """Tab is Hide Panes (3DE); in a text field or spin box it keeps moving
-    the focus to the next field."""
+def _show_tool_tips(on: bool) -> None:
+    """The filter sees every event of the application, so it is only there while
+    tool tips are off."""
+    _TIPS.on = on
+    app = QApplication.instance()
+    if app is not None:
+        app.removeEventFilter(_TIPS)
+        if not on:
+            app.installEventFilter(_TIPS)
+
+
+_TEXT_FIELDS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
+
+
+class _KeysOfTextFields(QObject):
+    """While a field is typed in, Tab moves on to the next field (elsewhere it is
+    3DE's Hide Panes) and the arrows do not nudge the selected points (keypad,
+    Num Lock off). Installed on a field when it gets the focus, not on the
+    application: that would run Python for every event there is."""
+
+    KEYS = {Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown}
 
     def eventFilter(self, obj, ev):  # noqa: N802
-        if ev.type() == QEvent.ShortcutOverride and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab) \
-                and not ev.modifiers() & ~Qt.ShiftModifier:
-            from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
-
-            if isinstance(obj, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
-                ev.accept()          # the field takes the key; no shortcut fires
+        if ev.type() == QEvent.ShortcutOverride and ev.key() in self.KEYS \
+                and not ev.modifiers() & ~(Qt.ShiftModifier | Qt.KeypadModifier) and isinstance(obj, _TEXT_FIELDS):
+            ev.accept()          # the field takes the key; no shortcut fires
         return False
 
 
-_TAB_FIELDS = _TabInTextFields()
+_FIELD_KEYS = _KeysOfTextFields()
+
+
+def _keep_keys_in_fields(_old, new) -> None:
+    if isinstance(new, _TEXT_FIELDS):
+        new.installEventFilter(_FIELD_KEYS)      # Qt keeps one, however often it is installed
+
+
+def _watch_focus(app: QApplication) -> None:
+    """Connect the focus watcher once per application, whatever number of windows."""
+    if not app.property("rexjaw_watches_focus"):
+        app.setProperty("rexjaw_watches_focus", True)
+        app.focusChanged.connect(_keep_keys_in_fields)
 
 
 def _keep_backups(path: Path, keep: int) -> None:
-    """Preferences > Project Backups: shift the older copies (shot.rjt~1 is the newest)."""
+    """Preferences > Project Backups: shift the older copies (shot.rjt~1 is the
+    newest). Each has its track data beside it (shot.rjt~1.npz), as a project has."""
     if keep <= 0 or not path.exists():
         return
     import shutil
 
-    for i in range(keep, 0, -1):
-        older = path.with_name(f"{path.name}~{i}")
-        if i == keep:
-            older.unlink(missing_ok=True)
-        elif older.exists():
-            older.replace(path.with_name(f"{path.name}~{i + 1}"))
+    def files(i: int) -> tuple[Path, Path]:
+        copy = path.with_name(f"{path.name}~{i}")
+        return copy, sidecar_path(copy)
+
+    def same(a: Path, b: Path) -> bool:
+        if not (a.exists() and b.exists()):
+            return a.exists() == b.exists()
+        return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
+
     try:
-        shutil.copy2(path, path.with_name(f"{path.name}~1"))
-    except OSError as exc:
+        if all(same(now, kept) for now, kept in zip((path, sidecar_path(path)), files(1))):
+            return                         # kept already: saves that fail must not push older copies out
+        for i in range(keep, 0, -1):
+            for older, to in zip(files(i), files(i + 1)):
+                if i == keep:
+                    older.unlink(missing_ok=True)
+                elif older.exists():
+                    older.replace(to)
+        for now, to in zip((path, sidecar_path(path)), files(1)):
+            if now.exists():
+                shutil.copy2(now, to)
+    except OSError as exc:                 # never a reason not to save
         log.warning("No backup of %s: %s", path, exc)
+
+
 # Windows menu: (id, title, shortcut, dock name or "action:<action id>")
 WINDOWS = (
     ("object_browser", "Object Browser...", "Alt+1", "dock.browser"),
@@ -126,6 +177,17 @@ PLATE_TITLES = {"Lens": "Distortion Grid", "Lineup": "Lineup", "Overview": "Over
 TRACKING_ENVS = ("Default", "Tracking", "Tracking Only", "Timeline")   # the Manual Tracking window
 LEFT_WIDTH, RIGHT_WIDTH = 250, 330     # the two side columns of a built-in environment
 DEFAULT_LENS_MODEL = "radial_standard_deg4"   # new lenses; all parameters start at 0 (no distortion)
+
+
+class _TopBar(QWidget):
+    """The RexJaw look's top bar; tells the window its width so the tabs can fit."""
+
+    on_resize = None
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        if self.on_resize is not None:
+            self.on_resize(e.size().width())
 
 
 class _FrameReady(QObject):
@@ -153,10 +215,14 @@ class MainWindow(QMainWindow):
             self.session = Session(undo_limit=self.prefs.undo_limit)
             self.session.project.units = self.prefs.units
             self.session.undo_stack.set_clean()
-            self.autosave = AutosaveSession()
-            self.autosave.start()
+            self.autosave: AutosaveSession | None = None
+            try:
+                self.autosave = AutosaveSession()
+                self.autosave.start()
+            except OSError as exc:
+                log.error("Autosave is not available: %s", exc)
             _listener_start = 0
-        self._autosaved_depth = -1
+        self._autosaved_revision = -1
 
         # plates and colour
         from rexjaw.core.decode_pool import default_process_count
@@ -273,6 +339,7 @@ class MainWindow(QMainWindow):
         self.viewport.pixel_hover.connect(self._pixel_readout)
 
         self.reg = ActionRegistry(self, hotkeys or Hotkeys.load())
+        self.reg.before = self.finish_typing
         self.image_controls.actions = self.reg.actions
         self._build_actions()
         self._build_menus()
@@ -321,15 +388,11 @@ class MainWindow(QMainWindow):
 
         self.status_line = QLabel()          # 3DE's status line: project, camera, group, frame
         self.status_pixel = QLabel()
-        self.status_path = QLabel()
-        self.status_undo = QLabel()
         self.status_buffers = QLabel()
         self.statusBar().addWidget(self.status_line)
         self.statusBar().addWidget(self.status_buffers)
         self.statusBar().addPermanentWidget(self.status_pixel)
         self.statusBar().setSizeGripEnabled(False)
-        self.status_undo.hide()              # the status line names the project and whether it changed
-        self.status_path.hide()
         self.playback.frame_changed.connect(lambda _f: self._refresh_status())
 
         self.apply_look()
@@ -359,8 +422,7 @@ class MainWindow(QMainWindow):
 
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self._autosave_tick)
-        QApplication.instance().installEventFilter(_TIPS)
-        QApplication.instance().installEventFilter(_TAB_FIELDS)
+        _watch_focus(QApplication.instance())
         self._apply_prefs()
         self.cache_timer = QTimer(self)
         self.cache_timer.timeout.connect(self._refresh_cache_views)
@@ -399,12 +461,24 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.playback_bar)
         self._bottom_box = box
         # The RexJaw look: brand, main menus, workspace tabs and Hide Panes along the top
-        top = QWidget()
+        top = _TopBar()
         top.setObjectName("topBar")
         top.setAttribute(Qt.WA_StyledBackground, True)
-        tl = QHBoxLayout(top)
+        top.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)    # never widens the window
+        top.on_resize = self._fit_top
+        rows = QVBoxLayout(top)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(0)
+        tl = QHBoxLayout()
         tl.setContentsMargins(6, 0, 4, 0)
         tl.setSpacing(0)
+        rows.addLayout(tl)
+        tl2 = QHBoxLayout()            # a narrow window: the workspace tabs wrap under the menus
+        tl2.setContentsMargins(6, 0, 4, 0)
+        tl2.setSpacing(0)
+        rows.addLayout(tl2)
+        self._top_row, self._top_row2 = tl, tl2
+        self._top_fit = ""
         mark = QLabel()
         mark.setObjectName("brandMark")
         mark.setFixedSize(10, 10)
@@ -413,11 +487,11 @@ class MainWindow(QMainWindow):
         tl.addSpacing(4)
         self._top_menu_at = tl.count()
         tl.addStretch(1)
+        self._top_stretch = tl.itemAt(tl.count() - 1)
         tl.addWidget(self.env_bar, 0, Qt.AlignVCenter)       # shown in the RexJaw look only
         tl.addSpacing(10)
         self.top_bar = top
-        # A fixed top tool bar, like the bottom one. (Hosting it as the window's
-        # menu widget corrupted the heap when many windows were made and deleted.)
+        # A fixed top tool bar, like the bottom one
         tbar = QToolBar("Main Menu and Workspaces")
         tbar.setObjectName("topToolBar")
         tbar.setMovable(False)
@@ -458,7 +532,8 @@ class MainWindow(QMainWindow):
             return
         modern = _th.modern()
         box_lay = self._bottom_box.layout()
-        top_lay = self.top_bar.layout()
+        self._place_tabs("")           # back on the top row with full tabs; _fit_top decides again
+        top_lay = self._top_row
         if modern:
             box_lay.removeWidget(self.main_menu)
             self.main_menu.setCornerWidget(None, Qt.TopRightCorner)
@@ -486,9 +561,47 @@ class MainWindow(QMainWindow):
             self.browser.search.setVisible(not _th.studio())     # 3DE has no filter there
         self.main_menu.show()
         self._look_placed = look
+        if modern:
+            self._fit_top(self.top_bar.width())
         if getattr(self, "environment", None) and getattr(self, "control_bar", None) is not None \
                 and getattr(self, "edges", None) is not None:
             self._show_environment(self.environment)        # the view's button columns follow the look
+
+    def _fit_top(self, width: int) -> None:
+        """RexJaw look: keep every main menu visible on a narrow window. The
+        workspace tabs first drop their key hints, then wrap to a row of their own."""
+        from rexjaw.ui import theme as _th
+
+        if not _th.modern() or width <= 0:
+            return
+        full, compact = self.top_widths()
+        self._place_tabs("full" if width >= full else "compact" if width >= compact else "wrap")
+
+    def top_widths(self) -> tuple[int, int]:
+        """The top bar widths that fit menus and tabs on one row: (full tabs, compact tabs)."""
+        m = self._top_row.contentsMargins()
+        fixed = (m.left() + m.right() + 10 + 4 + self.main_menu.sizeHint().width()
+                 + 10 + self.hide_panes.sizeHint().width() + 12)
+        return fixed + self.env_bar.needed_width(False), fixed + self.env_bar.needed_width(True)
+
+    def _place_tabs(self, fit: str) -> None:
+        """Put the workspace tabs on the top row ("full", "compact") or the second ("wrap")."""
+        if fit == self._top_fit:
+            return
+        wrap_now, wrap = self._top_fit == "wrap", fit == "wrap"
+        self._top_fit = fit
+        self.env_bar.set_compact(fit == "compact")
+        if wrap != wrap_now:
+            if wrap:
+                self._top_row.removeWidget(self.env_bar)
+                self._top_row2.addWidget(self.env_bar, 0, Qt.AlignVCenter)
+                self._top_row2.addStretch(1)
+            else:
+                while self._top_row2.count():
+                    self._top_row2.takeAt(0)
+                self._top_row.insertWidget(self._top_row.indexOf(self._top_stretch) + 1,
+                                           self.env_bar, 0, Qt.AlignVCenter)
+        self.top_bar.updateGeometry()
 
     def menuBar(self) -> QMenuBar:  # noqa: N802  (Qt name)
         """The main menus, which sit at the bottom (3DE) instead of along the top."""
@@ -1078,6 +1191,7 @@ class MainWindow(QMainWindow):
             holder.setFrameShape(QFrame.NoFrame)
             holder.setWidget(widget)
             holder.setMinimumSize(120, 80)
+            wheel_scrolls(widget)
         d = self._dock(title, name, holder)
         d.panel = widget  # the extension's own widget
         self.addDockWidget(area, d)
@@ -1275,9 +1389,7 @@ class MainWindow(QMainWindow):
         self.reg["edit.redo"].setEnabled(st.can_redo)
         self.reg["edit.undo"].setText(f"&Undo {st.undo_label}".rstrip())
         self.reg["edit.redo"].setText(f"&Redo {st.redo_label}".rstrip())
-        self.status_path.setText(str(s.path) if s.path else "not saved yet")
         self.buffers.project_dir = str(Path(s.path).parent) if s.path else ""
-        self.status_undo.setText(f"{st.depth} undo steps")
         self._refresh_status()
         self._refresh_camera_combo()
         self._sync_camera()
@@ -1331,7 +1443,7 @@ class MainWindow(QMainWindow):
         self.plates.cache.set_limit(self._decoded_mb() * 1024 * 1024)
         self.viewport.wheel_zoom = float(self.prefs.wheel_zoom)
         self.viewport.wheel_invert = bool(self.prefs.wheel_invert)
-        _TIPS.on = bool(self.prefs.tooltips)
+        _show_tool_tips(bool(self.prefs.tooltips))
         self._apply_look_prefs()
         if getattr(self, "view3d", None) is not None:       # heavy model display limit
             self.view3d.changed.emit()
@@ -1347,39 +1459,38 @@ class MainWindow(QMainWindow):
         pf = self.prefs
         SD.DIRS.update(projects=pf.path_projects, images=pf.path_images, python=pf.path_python, objs=pf.path_objs)
         SD.TEXTEDITOR["command"] = pf.texteditor
-        collapse_changed = SD.FLAGS.get("collapse_menus") != pf.collapse_menus
+        # a new window was built with the shared values; after that each remembers what it shows
+        collapse_changed = getattr(self, "_shown_collapse", SD.FLAGS.get("collapse_menus")) != pf.collapse_menus
+        self._shown_collapse = pf.collapse_menus
         if getattr(self, "toast", None) is not None:
             self.toast.enabled = bool(pf.hint_popups)
         SD.FLAGS.update(collapse_menus=pf.collapse_menus, auto_close_progress=pf.auto_close_progress,
                         latest_scripts_only=pf.latest_scripts_only, switch_attr_tab=pf.switch_attr_tab)
-        units_changed = SD.UNITS != {"filmback": pf.filmback_units, "focal": pf.focal_units,
-                                     "focus": pf.focus_units}
-        SD.UNITS.update(filmback=pf.filmback_units, focal=pf.focal_units, focus=pf.focus_units)
+        units = {"filmback": pf.filmback_units, "focal": pf.focal_units, "focus": pf.focus_units}
+        units_changed = getattr(self, "_shown_units", SD.UNITS) != units
+        self._shown_units = units
+        SD.UNITS.update(units)
         SD.NUMBERS["anaglyph_correction"] = float(pf.anaglyph_correction)
         app = QApplication.instance()
         if app is not None:
-            base = getattr(self, "_base_font_pt", None)
-            if base is None:
-                base = self._base_font_pt = app.font().pointSizeF()
+            pal, base, view_bg, view3d_bg = _th.base_look(app)      # of the look now on, also after a switch
             f = app.font()
             f.setPointSizeF(float(pf.widget_size) if pf.widget_size > 0 else base)
-            app.setFont(f)
-            pal0 = getattr(self, "_base_palette", None)
-            if pal0 is None:
-                pal0 = self._base_palette = QPalette(app.palette())
-            pal = QPalette(pal0)
+            if f != app.font():
+                with collector_held():
+                    app.setFont(f)
             if pf.brightness:
                 for role in (QPalette.Window, QPalette.Base, QPalette.Button, QPalette.AlternateBase):
                     c = pal.color(role)
                     pal.setColor(role, c.lighter(100 + pf.brightness) if pf.brightness > 0
                                  else c.darker(100 - pf.brightness))
-            app.setPalette(pal)
-        if not hasattr(self, "_look_bg"):
-            self._look_bg = (_th.VIEW_BG, _th.VIEW3D_BG)
-        if pf.display_bg and QColor(pf.display_bg).isValid():
-            _th.VIEW_BG = _th.VIEW3D_BG = pf.display_bg
-        else:
-            _th.VIEW_BG, _th.VIEW3D_BG = self._look_bg
+            if pal != app.palette():
+                with collector_held():
+                    app.setPalette(pal)
+            if pf.display_bg and QColor(pf.display_bg).isValid():
+                _th.VIEW_BG = _th.VIEW3D_BG = pf.display_bg
+            else:
+                _th.VIEW_BG, _th.VIEW3D_BG = view_bg, view3d_bg
         for d in self.findChildren(QDockWidget):
             self._dock_opacity(d)
         if collapse_changed and getattr(self, "view_area", None) is not None:
@@ -1394,6 +1505,8 @@ class MainWindow(QMainWindow):
         """Preferences > Network Calculation: where solves run; this RexJaw as a calculation node."""
         from rexjaw.core import netcalc
 
+        if self._is_extra:                  # the first window serves; two would share one port
+            return
         pf = self.prefs
         netcalc.CLIENT.update(enabled=bool(pf.net_allow), mode=pf.net_mode, host=pf.net_host, port=int(pf.net_port))
         want = (int(pf.net_port), tuple(tuple(r) for r in (pf.net_ranges or []))) \
@@ -1448,15 +1561,51 @@ class MainWindow(QMainWindow):
                 hit = self._colour_keys[key] = (hashlib.sha1("|".join(key).encode("utf-8")).hexdigest()[:10], lut)
             return hit
 
+    def _windows(self) -> list["MainWindow"]:
+        """The windows of this RexJaw, which share one project: the first one and all opened from it."""
+        top = self
+        while top._parent_window is not None:
+            top = top._parent_window
+        found, todo = [], [top]
+        while todo:
+            w = todo.pop()
+            found.append(w)
+            todo += w._extra_windows
+        return found
+
+    def finish_typing(self) -> None:
+        """What is typed and not entered yet counts, whatever comes next: a save, the
+        question about unsaved changes, an action. Buttons and hotkeys take no focus,
+        so the box would not notice."""
+        for w in self._windows():
+            w.attrs.finish_typing()
+            box = w.focusWidget()
+            if isinstance(box, (QLineEdit, QAbstractSpinBox)) and not w.attrs.isAncestorOf(box):
+                if not isinstance(box, QLineEdit):
+                    box.interpretText()
+                box.editingFinished.emit()
+
     def _autosave_tick(self) -> None:
-        if self.autosave is None or not self.session.dirty or self.session.undo_stack.depth == self._autosaved_depth:
+        self.attrs.commit_notes()          # the other boxes may hold half a number
+        # The revision counts every change. (The number of undo steps does not: it
+        # stays the same after an undo and another edit, and at the undo limit.)
+        if self.autosave is None or not self.session.dirty or self.session.revision == self._autosaved_revision:
             return
+        if self.autosave_now():
+            self.statusBar().showMessage("Autosaved", 3000)
+
+    def autosave_now(self) -> bool:
+        """Write the recovery copy of the project; False when that failed."""
+        if self.autosave is None:
+            return False
         try:
             self.autosave.write(self.session.project, str(self.session.path or ""))
-            self._autosaved_depth = self.session.undo_stack.depth
-            self.statusBar().showMessage("Autosaved", 3000)
-        except OSError as exc:
-            log.error("Autosave failed: %s", exc)
+        except Exception as exc:  # a project that cannot be written must be heard of at once
+            log.error("Autosave failed: %s: %s", type(exc).__name__, exc)
+            self.statusBar().showMessage(f"Autosave failed: {exc}", 15000)
+            return False
+        self._autosaved_revision = self.session.revision
+        return True
 
     # --------------------------------------------------------- active camera
 
@@ -1891,7 +2040,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ files
 
     def _confirm_discard(self) -> bool:
-        if self._is_extra or not self.session.dirty:
+        """Ask before the project makes way for another one or RexJaw ends. Also
+        in a second window: it shows the same project (closing it asks nothing)."""
+        self.finish_typing()
+        if not self.session.dirty:
             return True
         r = QMessageBox.question(
             self, "Unsaved changes", "Save changes to this project first?",
@@ -1923,15 +2075,23 @@ class MainWindow(QMainWindow):
         if not path:
             from rexjaw.ui.start_dirs import start
 
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", start("projects"), _FILTER)
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", start("projects"), _FILTER_OPEN)
             if not path:
                 return
         self.playback.stop()
+        backup = "~" in Path(path).suffix            # shot.rjt~1
         try:
-            self.session.open(path)
+            if backup:
+                self.session.adopt(load_project(path), None, dirty=True)
+            else:
+                self.session.open(path)
         except (OSError, ValueError, KeyError) as exc:
             QMessageBox.critical(self, "Could not open project", str(exc))
             log.error("Open failed: %s", exc)
+            return
+        if backup:                                   # never saved over the project by itself
+            self.statusBar().showMessage(f"Backup {Path(path).name}: save it under a name to keep it", 15000)
+            log.info("Opened the backup %s", path)
             return
         self._remember(path)
         log.info("Opened %s", path)
@@ -1950,12 +2110,14 @@ class MainWindow(QMainWindow):
         return bool(path) and self._save_to(Path(path))
 
     def _save_to(self, path: Path) -> bool:
+        self.finish_typing()
         try:
             _keep_backups(Path(path), int(self.prefs.backups))
             saved = self.session.save(path)
-        except OSError as exc:
-            QMessageBox.critical(self, "Could not save project", str(exc))
-            log.error("Save failed: %s", exc)
+        except Exception as exc:  # whatever it is: an artist must never believe the work is saved
+            log.error("Save failed: %s: %s", type(exc).__name__, exc, exc_info=not isinstance(exc, OSError))
+            QMessageBox.critical(self, "Could not save project",
+                                 f"{exc}\n\nThe project is NOT saved. Try another folder with Save As.")
             return False
         self._remember(str(saved))
         self.statusBar().showMessage(f"Saved {saved}", 4000)
@@ -2037,10 +2199,16 @@ class MainWindow(QMainWindow):
 
     def open_preferences(self) -> None:
         dlg = PreferencesDialog(self.prefs, self)
-        dlg.changed = self._apply_prefs          # live, as in 3DE
+        dlg.changed = self._apply_prefs_everywhere          # live, as in 3DE
         dlg.exec()
         dlg.apply()
-        self._apply_prefs()
+        self._apply_prefs_everywhere()
+        dlg.deleteLater()
+
+    def _apply_prefs_everywhere(self) -> None:
+        """The windows of one RexJaw share their preferences, whichever was used to change them."""
+        for w in self._windows():
+            w._apply_prefs()
 
     def _show_window(self, target: str) -> None:
         """Open a window of the Windows menu: a panel, or whatever its action opens."""
@@ -2259,28 +2427,45 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ close
 
     def closeEvent(self, event) -> None:
-        if not self._confirm_discard():
+        # another window still shows the project when a second one closes
+        self.finish_typing()
+        if not self._is_extra and not self._confirm_discard():
             event.ignore()
             return
         for w in list(self._extra_windows):
             w.close()
-        self.playback.stop()
-        self.cache_timer.stop()
-        self.fill_timer.stop()
-        self.autosave_timer.stop()
-        if not self._is_extra:
-            if getattr(self.prefs, "auto_save_layout", True):    # Preferences: Autom. Save Window Layout
-                self.layouts.save_current(_LAST)
-            if self.autosave is not None:
-                self.autosave.end()
-        else:
-            for fn in self._owned_session_listeners:
-                self.session.unsubscribe(fn)
-            if self._parent_window is not None and self in self._parent_window._extra_windows:
-                self._parent_window._extra_windows.remove(self)
-        self.plates.shutdown()
+        # Each step on its own: one that fails (full disk, locked file) must not
+        # leave the threads and processes of the others running.
+        steps = [self.playback.stop, self.cache_timer.stop, self.fill_timer.stop, self.autosave_timer.stop]
+        steps += [self._leave_session] if self._is_extra else [self._save_last_layout, self._end_autosave]
+        steps += [self.plates.shutdown, self._stop_calc_node, self.log_panel.detach]
+        for step in steps:
+            try:
+                step()
+            except Exception:
+                log.exception("Closing the window: %s failed", getattr(step, "__name__", step))
+        event.accept()
+        if self._is_extra:
+            # Deleted by Qt once this event is done. Left to Python's garbage
+            # collector it would go at some later moment, in the middle of other work.
+            self.deleteLater()
+
+    def _save_last_layout(self) -> None:
+        if getattr(self.prefs, "auto_save_layout", True):        # Preferences: Autom. Save Window Layout
+            self.layouts.save_current(_LAST)
+
+    def _end_autosave(self) -> None:
+        if self.autosave is not None:
+            self.autosave.end()
+
+    def _leave_session(self) -> None:
+        """A second window closes: the session goes on without it."""
+        for fn in self._owned_session_listeners:
+            self.session.unsubscribe(fn)
+        if self._parent_window is not None and self in self._parent_window._extra_windows:
+            self._parent_window._extra_windows.remove(self)
+
+    def _stop_calc_node(self) -> None:
         if getattr(self, "_calc_node", None) is not None:
             self._calc_node.stop()
             self._calc_node = None
-        self.log_panel.detach()
-        event.accept()

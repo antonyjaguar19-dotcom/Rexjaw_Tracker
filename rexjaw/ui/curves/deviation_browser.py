@@ -36,7 +36,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QToolButton, QWidget
 
@@ -61,9 +61,15 @@ DEFAULT_SPAN = 0.10                 # an empty browser shows 0.00 .. 0.10 px, as
 
 
 def _italic(size: float) -> QFont:
+    """3DE's italic graph lettering; upright in the RexJaw look."""
     f = theme.ui_font(size)
-    f.setItalic(True)
+    f.setItalic(not theme.modern())
     return f
+
+
+def _cursor() -> QColor:
+    """The frame cursor and its value: 3DE's yellow, the accent in the RexJaw look."""
+    return QColor(theme.ACCENT) if theme.modern() else CURSOR
 
 
 class DeviationView(CurveView):
@@ -276,7 +282,7 @@ class DeviationView(CurveView):
         x = float(self.sx(self.frame))
         if not rect.left() - 1 <= x <= rect.right() + 1:
             return
-        p.setPen(QPen(CURSOR, 1))
+        p.setPen(QPen(_cursor(), 1))
         p.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
         if self.show_value:
             v = self.frame_value()
@@ -284,7 +290,7 @@ class DeviationView(CurveView):
                 p.setFont(_italic(9))
                 text = f"{v:.4f}"
                 w = p.fontMetrics().horizontalAdvance(text)
-                p.setPen(CURSOR)
+                p.setPen(_cursor())
                 p.drawText(QPointF(x - w - 4, rect.top() + 14), text)
 
     # -------------------------------------------------------------- mouse
@@ -370,6 +376,7 @@ class DeviationBrowser(QWidget):
         self.b_view_all.setText("View All")
         self.b_view_all.setObjectName("deviationViewAll")
         self.b_view_all.setFont(_italic(10))
+        self._look = theme.variant
         self.b_view_all.setToolTip("Scale and move the display so the whole graph is visible")
         self.b_view_all.clicked.connect(self.view_all)
         self._dirty = True
@@ -393,6 +400,14 @@ class DeviationBrowser(QWidget):
         super().showEvent(e)
         if self._dirty:
             self.refresh()
+
+    def changeEvent(self, e) -> None:
+        """A new look (theme.apply restyles every widget): View All follows it."""
+        super().changeEvent(e)
+        if e.type() == QEvent.StyleChange and getattr(self, "_look", theme.variant) != theme.variant:
+            self._look = theme.variant
+            self.b_view_all.setFont(_italic(10))
+            self.view.update()
 
     # -------------------------------------------------------------- state
 

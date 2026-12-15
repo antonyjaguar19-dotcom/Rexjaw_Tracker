@@ -101,7 +101,7 @@ class Pane(QWidget):
         self.menus.setMinimumWidth(40)         # a narrow view folds its menus into ">>"
         self.title.setMinimumWidth(30)
         self._menus_kind = None
-        self.combo = QComboBox()                # the view types, for scripts and the context menu
+        self.combo = QComboBox(self)            # the view types, for scripts; never shown
         for k in PANE_TYPES:
             self.combo.addItem(PANE_LABELS[k], k)
         self.combo.hide()

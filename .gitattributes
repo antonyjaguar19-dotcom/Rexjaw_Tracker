@@ -1,0 +1,2 @@
+# Batch files need Windows line endings (labels are missed without them), also in a ZIP download
+*.bat text eol=crlf

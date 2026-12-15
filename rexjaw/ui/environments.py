@@ -214,16 +214,25 @@ class EnvTab(QToolButton):
         self.setFocusPolicy(Qt.NoFocus)
         self.setToolTip(f"{env.tip} ({env.key})")
         self.hover = False
+        self.compact = False      # RexJaw look on a narrow window: no key hint, tighter padding
 
     def label(self) -> str:
         return MODERN_TAB_LABELS.get(self.env.name, self.env.label) if theme.modern() else self.env.label
 
     def sizeHint(self) -> QSize:
+        if theme.modern():
+            return QSize(self.modern_width(self.compact), 30)
         fm = QFontMetrics(theme.ui_font(9, True))
         key = QFontMetrics(theme.ui_font(8)).horizontalAdvance(self.key) + 6 if self._key() else 0
-        if theme.modern():
-            return QSize(fm.horizontalAdvance(self.label()) + key + 16, 30)
         return QSize(fm.horizontalAdvance(self.env.label) + key + 26, 26)
+
+    def modern_width(self, compact: bool) -> int:
+        """The tab's width in the RexJaw look, full or compact."""
+        text = QFontMetrics(theme.ui_font(9, True)).horizontalAdvance(self.label())
+        if compact:
+            return text + 12
+        key = QFontMetrics(theme.ui_font(7.5)).horizontalAdvance(self._key()) + 5 if self._key() else 0
+        return text + key + 16
 
     def minimumSizeHint(self) -> QSize:
         return QSize(30, 26)
@@ -286,7 +295,7 @@ class EnvTab(QToolButton):
         label = self.label()
         p.setFont(theme.ui_font(9, on))
         fm = p.fontMetrics()
-        key = self._key()
+        key = "" if self.compact else self._key()
         kf = theme.ui_font(7.5)
         kw = QFontMetrics(kf).horizontalAdvance(key) + 5 if key else 0
         tw = fm.horizontalAdvance(label)
@@ -352,6 +361,26 @@ class EnvironmentBar(QFrame):
         lay.setSpacing(2 if modern else 0)
         self.setFixedHeight(30 if modern else 26)
         self.setMinimumWidth(0 if modern else 300)
+
+    def set_compact(self, on: bool) -> None:
+        """RexJaw look: drop the key hints from the tabs to save room."""
+        for b in self.buttons.values():
+            if b.compact != on:
+                b.compact = on
+                b.updateGeometry()
+                b.update()
+
+    def needed_width(self, compact: bool) -> int:
+        """The width the bar wants in the RexJaw look, with full or compact tabs."""
+        lay = self.layout()
+        tabs = [b for b in self.buttons.values() if not b.isHidden()]
+        w = sum(b.modern_width(compact) for b in tabs) + lay.spacing() * max(0, len(tabs) - 1)
+        for i in range(lay.count()):
+            c = lay.itemAt(i).widget()
+            if c is not None and c not in tabs and not c.isHidden() and not isinstance(c, EnvTab):
+                w += c.sizeHint().width() + lay.spacing()
+        m = lay.contentsMargins()
+        return w + m.left() + m.right()
 
     def update_tips(self, reg) -> None:
         """Show the shortcuts as they are now (they can be redefined)."""

@@ -71,7 +71,7 @@ def test_project_notes_commit_on_focus_out(win):
     ae = win.attrs
     ae.show_kind("project")
     ae.notes.setPlainText("shot notes")
-    ae._commit_notes()
+    ae.commit_notes()
     assert win.session.project.notes == "shot notes"
     win.session.undo()
     assert win.session.project.notes != "shot notes"

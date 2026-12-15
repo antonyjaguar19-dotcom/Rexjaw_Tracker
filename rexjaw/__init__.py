@@ -15,3 +15,19 @@ def native():
             "rexjaw._core is not built. Run: .venv\\Scripts\\python.exe tools\\build_core.py"
         ) from exc
     return _core
+
+
+def show_fatal(title: str, text: str) -> None:
+    """RexJaw cannot start: say why where it is seen, with or without a console.
+    Needs nothing but Python (a missing package may be the reason)."""
+    import os
+    import sys
+
+    if sys.stderr is not None:            # pythonw has no console
+        print(f"{title}\n\n{text}", file=sys.stderr, flush=True)
+    if os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") != "offscreen" \
+            and not os.environ.get("REXJAW_NO_DIALOGS"):
+        import ctypes
+
+        MB_ICONERROR = 0x10
+        ctypes.windll.user32.MessageBoxW(None, text, title, MB_ICONERROR)

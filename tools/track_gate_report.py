@@ -1,4 +1,4 @@
-"""Phase 3 gate numbers and tracking speed, from synthetic shots with known paths.
+r"""Phase 3 gate numbers and tracking speed, from synthetic shots with known paths.
 
 Usage:  .venv\Scripts\python.exe tools\track_gate_report.py [--4k]
 

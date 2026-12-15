@@ -184,9 +184,14 @@ class GeometryPanel(QWidget):
             b.setKeyboardTracking(False)
             boxes.append(b)
             h.addWidget(b)
-        for b in boxes:
-            b.valueChanged.connect(lambda _v: self.ctx.session.set_attr(m.id, attr, tuple(x.value() for x in boxes)))
+        for i, b in enumerate(boxes):
+            b.valueChanged.connect(lambda v, i=i: self._set_part(m.id, attr, i, v))
         return row
+
+    def _set_part(self, mid, attr, i, v) -> None:
+        """One number of three; the other two keep the decimals their boxes do not show."""
+        now = getattr(self.ctx.project.find(mid), attr)
+        self.ctx.session.set_attr(mid, attr, tuple(float(v) if k == i else x for k, x in enumerate(now)))
 
     def _set_param(self, mid, key, v) -> None:
         m = self.ctx.project.find(mid)

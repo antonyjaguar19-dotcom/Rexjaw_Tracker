@@ -56,6 +56,8 @@ from PySide6.QtWidgets import (
 from rexjaw.core.adjust import params as P
 from rexjaw.core.adjust.search import MODE_LABELS, MODES, AdjustSettings, ParamRange, Trial
 from rexjaw.ui import theme
+from rexjaw.ui.fields import wheel_scrolls
+from rexjaw.ui.qt_safe import top_level_widgets
 
 log = logging.getLogger("rexjaw.adjust")
 
@@ -1047,7 +1049,7 @@ class AdjustWindow(QWidget):
             name.setFlags(Qt.ItemIsEnabled)
             if d.note:
                 name.setToolTip(d.note)
-                name.setForeground(QBrush(QColor("#ff9500" if d.animated else "#9b9c96")))
+                name.setForeground(QBrush(QColor(theme.NOTICE if d.animated else "#9b9c96")))
             self.table.setItem(i, COL_NAME, name)
             cur = _TextItem(f"{d.current * scale:.6g}")
             cur.setFlags(Qt.ItemIsEnabled)
@@ -1088,6 +1090,7 @@ class AdjustWindow(QWidget):
             st.valueChanged.connect(lambda _v: self._update_estimate())
             self.table.setCellWidget(i, COL_STEPS, st)
             self._apply_row_state(i)
+        wheel_scrolls(self.table)
         self.table.blockSignals(False)
         self._filter_tab()
         self._sync_axis_combos()
@@ -1345,7 +1348,7 @@ class AdjustWindow(QWidget):
     def _set_other_windows_enabled(self, enabled: bool) -> None:
         if not enabled:
             self._disabled_windows = []
-            for w in QApplication.topLevelWidgets():
+            for w in top_level_widgets():
                 if w is self or self.isAncestorOf(w) or not w.isWindow():
                     continue
                 if w.isEnabled():
