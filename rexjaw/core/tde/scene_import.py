@@ -501,7 +501,7 @@ def _model(md: dict, grp: PointGroup, path: Path, res: ImportResult) -> Mesh | N
     if not src:
         res.problems.append(f"model {name!r}: no readable file and no vertices from 3DE; skipped")
         return None
-    m = Mesh(name=name, source=src, display="transparent" if md.get("visible", True) else "hidden",
+    m = Mesh(name=name, source=src, visible=bool(md.get("visible", True)),
              alpha=0.32, color="#3873a6")            # 3DE's default look: lines over a faint fill
     col = md.get("color")
     if col and len(col) >= 3:
@@ -512,10 +512,6 @@ def _model(md: dict, grp: PointGroup, path: Path, res: ImportResult) -> Mesh | N
     flags = md.get("render_flags")
     if flags and len(flags) >= 3:
         m.show_points, m.show_lines, m.show_polygons = (bool(f) for f in flags[:3])
-        if not flags[2] and m.display != "hidden":
-            m.display = "wireframe"
-        elif m.alpha >= 0.999 and m.display != "hidden":
-            m.display = "shaded"
     if grp.kind != "camera":
         m.group_id = grp.id
     pos, rs = md.get("position"), md.get("rotation_scale")

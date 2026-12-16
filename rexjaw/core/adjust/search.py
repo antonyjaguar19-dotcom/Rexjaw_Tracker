@@ -8,7 +8,10 @@ cancelled at any time and never touch the caller's project.
 Modes
 -----
 ``brute``    every combination of each parameter's ``steps`` values between
-             min and max.
+             min and max. As in 3DE no grid is too big to start: the
+             combinations are made as they are needed, a big grid runs its
+             coarse values first, so a run that is stopped has covered the
+             whole range, and the best trial so far is kept.
 ``adaptive`` the same grid first (keep it coarse), then ``rounds`` grids of
              FINE_STEPS values per parameter centred on the best value, each
              spanning +- one step of the previous grid. Adaptive parameters
@@ -52,6 +55,8 @@ MODES = ("brute", "adaptive", "straight")
 FINE_STEPS = 5          # adaptive: values per parameter in each fine round
 MODE_LABELS = {"brute": "Brute force (grid)", "adaptive": "Adaptive (coarse, then fine)",
                "straight": "Straight solve from start values"}
+COARSE_FIRST = 1000     # a brute force grid bigger than this runs its coarse values first
+KEEP_TRIALS = 20000     # results kept of a very long run (the worst are dropped)
 JOINT_GRID_MAX = 600    # adaptive: solves a round may take before its parameters get fewer values
 
 
@@ -62,8 +67,8 @@ def adaptive_steps(settings: "AdjustSettings") -> tuple[dict[str, int], int]:
     adapt = [p for p in act if (p.method or settings.mode) == "adaptive" and p.maximum > p.minimum]
     if not adapt:
         return {}, FINE_STEPS
-    n_brute = int(np.prod([max(1, int(p.steps)) for p in act
-                           if (p.method or settings.mode) != "adaptive" and p.maximum > p.minimum])) or 1
+    n_brute = math.prod(max(1, int(p.steps)) for p in act
+                        if (p.method or settings.mode) != "adaptive" and p.maximum > p.minimum)
     share = max(1.0, JOINT_GRID_MAX / n_brute)
     kmax = max(3, int(math.floor(share ** (1.0 / len(adapt)) + 1e-9)))
     first = {p.key: max(1, min(int(p.steps), kmax)) for p in adapt}
@@ -87,11 +92,40 @@ def plan(settings: "AdjustSettings") -> int:
         return 0
     first, fine = adaptive_steps(settings)
     k = [first.get(p.key, max(1, int(p.steps)) if p.maximum > p.minimum else 1) for p in act]
-    n = int(np.prod(k))
+    n = math.prod(int(x) for x in k)            # Python integers: 20 steps of 15 parameters pass 64 bits
     n_adapt = sum(1 for p in act if (p.method or settings.mode) == "adaptive")
     if n_adapt and thinned(settings):
         return n + SIMPLEX_EVALS * len(first)
     return n + (fine ** max(1, n_adapt)) * max(0, settings.rounds) if n_adapt else n
+
+
+def coarse_levels(n: int) -> list[list[int]]:
+    """Indices 0..n-1 in growing sets: the ends and the middle first, then the
+    values halfway between, down to every value."""
+    have = sorted({0, (n - 1) // 2, n - 1})
+    out = [have]
+    while len(have) < n:
+        have = sorted(set(have) | {(a + b) // 2 for a, b in zip(have, have[1:])})
+        out.append(have)
+    return out
+
+
+def grid_sets(keys: list[str], grids: list[np.ndarray]):
+    """Every combination of the grids' values, one dict at a time (a grid may
+    have millions). Big grids come coarse first, see coarse_levels."""
+    grids = [[float(x) for x in g] for g in grids]
+    if math.prod(len(g) for g in grids) <= COARSE_FIRST:
+        for combo in itertools.product(*grids):
+            yield dict(zip(keys, combo))
+        return
+    levels = [coarse_levels(len(g)) for g in grids]
+    for lv in range(max(len(x) for x in levels)):
+        now = [x[min(lv, len(x) - 1)] for x in levels]
+        before = [set(x[min(lv - 1, len(x) - 1)]) for x in levels] if lv else None
+        for idx in itertools.product(*now):
+            if before is not None and all(i in b for i, b in zip(idx, before)):
+                continue                                  # done at a coarser level
+            yield {k: g[i] for k, g, i in zip(keys, grids, idx)}
 
 
 @dataclass
@@ -121,7 +155,6 @@ class AdjustSettings:
     refine: bool = True               # each trial refines the current solve
     solve: dict = field(default_factory=dict)   # other SolveOptions fields (cameras, frame_range, ...)
     keep_commands_mb: float = 256.0   # beyond this, the worst trials' commands are re-solved on demand
-    max_trials: int = 20000
     network_calc: bool = False        # run trials on configured network calculation node when available
     score_groups: list = field(default_factory=list)   # Advanced Options: point groups the deviation is from (all if empty)
 
@@ -154,6 +187,7 @@ class AdjustResult:
     cancelled: bool = False
     seconds: float = 0.0
     messages: list[str] = field(default_factory=list)
+    tried: int = 0                    # trials run (a very long run keeps only its KEEP_TRIALS best)
 
     @property
     def keys(self) -> list[str]:
@@ -199,6 +233,14 @@ class AdjustResult:
                 raise RuntimeError(f"re-solving trial {trial.index} failed: {again['message']}")
             trial.commands_blob = again["commands"]
         return cmds + pickle.loads(trial.commands_blob)
+
+
+def keep_best(trials: list[Trial], keep: int = KEEP_TRIALS) -> list[Trial]:
+    """The list itself, or once it holds twice `keep` trials the best `keep` of them."""
+    if len(trials) < 2 * keep:
+        return trials
+    best = sorted(trials, key=lambda t: (not t.ok, t.error, t.index))[:keep]
+    return sorted(best, key=lambda t: t.index)
 
 
 def _copy(project):
@@ -327,6 +369,8 @@ class _Runner:
         self.event = None
         self.blob_path = ""
         self.broken = False
+        self.next_index = 0
+        self.best: Trial | None = None      # as result.best, without looking through every trial
 
     # ---------------------------------------------------------------- pool
     def _workers(self, n_jobs: int) -> int:
@@ -353,43 +397,69 @@ class _Runner:
                 pass   # a worker still reads it; the system's temp folder cleans up
 
     # ---------------------------------------------------------------- jobs
-    def run_jobs(self, value_sets: list[dict[str, float]], stage: str, near: Trial | None = None) -> list[Trial]:
-        """`near`: a finished trial close to these values; its solve is a better
-        start than the project's own, so the solver needs far fewer steps."""
-        if self.result.cancelled or not value_sets:
+    def run_jobs(self, value_sets, stage: str, near: Trial | None = None, count: int | None = None) -> list[Trial]:
+        """Run trials of `value_sets` (a list, or a generator of `count` sets: a
+        brute force grid can have millions, so they are taken as workers come
+        free). `near`: a finished trial close to these values; its solve is a
+        better start than the project's own, so the solver needs far fewer steps.
+        Returns the trials of a list; a generator's are only in the result."""
+        listed = count is None
+        if listed:
+            value_sets = list(value_sets)
+            count = len(value_sets)
+        if self.result.cancelled or not count:
             return []
         opts = _trial_options(self.settings, stage)
-        base = len(self.result.trials)
         start = near.commands_blob if near is not None and self.settings.refine else None
-        jobs = [(base + i, v, stage, opts, True, start) for i, v in enumerate(value_sets)]
-        self.total = max(self.total, base + len(jobs))
-        self._start_pool(len(jobs))
+        self.total = max(self.total, self.next_index + count)
+        self._start_pool(count)
         done: list[Trial] = []
+
+        def jobs():
+            for v in value_sets:
+                self.next_index += 1
+                yield self.next_index - 1, v, stage, opts, True, start
+
+        def record(d) -> None:
+            t = self._record(d, start)
+            if listed:
+                done.append(t)
+
         if self.pool is None:
-            for job in jobs:
+            for job in jobs():
                 if self.cancel():
                     self.result.cancelled = True
                     break
-                done.append(self._record(run_trial(_copy(self.project), *job, cancel=self.cancel), start))
+                record(run_trial(_copy(self.project), *job, cancel=self.cancel))
             return done
-        pending = {self.pool.submit(self.blob_path, j) for j in jobs}
+        queue = jobs()
+        ahead = 4 * self.pool.workers
+        pending = {self.pool.submit(self.blob_path, j) for j in itertools.islice(queue, ahead)}
         while pending:
             finished, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
             for f in finished:
                 try:
-                    done.append(self._record(f.result(), start))
+                    record(f.result())
                 except Exception as exc:  # a crashed worker process
                     self.broken = True
-                    self.result.messages.append(f"trial lost: {exc}")
+                    if len(self.result.messages) < 5:
+                        self.result.messages.append(f"trial lost: {exc}")
             if self.cancel():
                 self.result.cancelled = True
                 self.event.set()
                 for f in pending:
                     f.cancel()
                 break
+            try:
+                pending |= {self.pool.submit(self.blob_path, j)
+                            for j in itertools.islice(queue, ahead - len(pending))}
+            except Exception as exc:          # the pool itself is gone: no point in asking again
+                self.broken = True
+                self.result.messages.append(f"workers lost: {exc}")
+                break
         # Trials arrive in process completion order; keep the record (and so
         # everything computed from it) in trial-index order.
-        self.result.trials[base:] = sorted(self.result.trials[base:], key=lambda t: t.index)
+        self.result.trials.sort(key=lambda t: t.index)
         return sorted(done, key=lambda t: t.index)
 
     def _record(self, d: dict, start: bytes | None = None) -> Trial:
@@ -398,18 +468,22 @@ class _Runner:
         if t.stage != "straight":
             t.solved_values = {}
         self.result.trials.append(t)
+        self.result.tried += 1
+        if t.ok and (self.best is None or (t.error, t.index) < (self.best.error, self.best.index)):
+            self.best = t
+        self.result.trials = keep_best(self.result.trials)
         if t.commands_blob is not None:
             self.kept_bytes += len(t.commands_blob)
             self._trim()
         if self.progress is not None:
-            self.progress(len(self.result.trials), self.total, t, self.result.best)
+            self.progress(self.result.tried, self.total, t, self.best)
         return t
 
     def _trim(self) -> None:
         budget = self.settings.keep_commands_mb * 1e6
         if self.kept_bytes <= budget:
             return
-        best = self.result.best
+        best = self.best
         for t in sorted(self.result.trials, key=lambda t: -t.error if t.ok else -math.inf):
             if self.kept_bytes <= budget * 0.8:
                 break
@@ -444,11 +518,6 @@ class _Runner:
                     rounds = 1                      # the coarse grid, then Nelder-Mead
                 n_planned = plan(s)
                 polish_extra = (s.polish_iterations * (1 + 2 * len(act)) if s.polish and act else 0)
-                if n_planned > s.max_trials:
-                    raise ValueError(
-                        f"Brute force over every combination of the brute force parameters' steps is "
-                        f"{n_planned:,} solves (more than {s.max_trials:,}). Lower their Steps, or set "
-                        "some of them to Adaptive.")
                 polish_keys = act
                 self.total = n_planned + polish_extra
                 steps = {}
@@ -467,10 +536,11 @@ class _Runner:
                         for p, ad, g in zip(act, is_adapt, grids):
                             if ad and len(g) > 1:
                                 steps[p.key] = g[1] - g[0]
-                    sets = [dict(zip([p.key for p in act], map(float, combo)))
-                            for combo in itertools.product(*grids)]
-                    self.run_jobs(_unseen(sets, self.result.trials), "grid" if r == 0 else f"fine {r}",
-                                  self.result.best if r else None)
+                    sets = grid_sets([p.key for p in act], grids)
+                    if r == 0:
+                        self.run_jobs(sets, "grid", None, math.prod(len(g) for g in grids))
+                    else:
+                        self.run_jobs(_unseen(sets, self.result.trials), f"fine {r}", self.result.best)
                     best = self.result.best
                     if best is None or self.result.cancelled:
                         break

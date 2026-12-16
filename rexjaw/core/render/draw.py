@@ -41,7 +41,7 @@ class OverlayContext:
         meshes = []
         if settings.wireframe:
             for m in project.meshes:
-                if getattr(m, "display", "") == "hidden":
+                if not getattr(m, "visible", True):
                     continue
                 d = try_mesh_data(project, m, float(camera.first_frame))
                 if d is not None and len(d.edges):

@@ -277,7 +277,8 @@ def merge_cmds(project, meshes, name: str = "Merged Model") -> tuple[list[Comman
         W = _parent(project, m, 0.0) @ xform.mesh_local_matrix(m)
         parts.append(MeshData(xform.apply(to_first @ W, md.vertices), md.tris, md.edges, m.name))
     data = MeshData.merge(parts, name)
-    new = Mesh(name=name, source="inline:", display=first.display, color=first.color, group_id=first.group_id,
+    new = Mesh(name=name, source="inline:", visible=first.visible, color=first.color, alpha=first.alpha,
+               show_polygons=first.show_polygons, show_lines=first.show_lines, group_id=first.group_id,
                geometry=geometry_of(data))
     return [AddNode(new)] + [RemoveNode(m.id) for m in meshes], new
 

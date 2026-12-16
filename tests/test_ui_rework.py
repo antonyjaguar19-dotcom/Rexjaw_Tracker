@@ -152,11 +152,11 @@ def test_duplicate_hide_show_and_delete(win, view):
     ms = win.session.project.meshes
     assert len(ms) == 2 and ms[0].name != ms[1].name and win.view3d.mesh_selection == [ms[1].id]
     key(view, Qt.Key_H, Qt.ControlModifier)
-    assert [m.display for m in ms] == ["transparent", "hidden"]   # 3DE's new model look
+    assert [m.visible for m in ms] == [True, False]
     key(view, Qt.Key_H, Qt.ShiftModifier)
-    assert ms[1].display == "shaded"
+    assert ms[1].visible and ms[1].show_polygons
     key(view, Qt.Key_4)
-    assert ms[1].display == "wireframe"
+    assert ms[1].visible and ms[1].show_lines and not ms[1].show_polygons
     key(view, Qt.Key_Delete)
     assert len(win.session.project.meshes) == 1
     win.session.undo()

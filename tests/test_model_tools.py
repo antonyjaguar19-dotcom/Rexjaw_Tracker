@@ -405,7 +405,7 @@ def test_remove_poly_takes_faces_out_of_a_points_mesh():
         p = w.session.project
         w.set_active_camera(p.cameras[0].id)
         ids = [q.id for q in p.points() if q.solved][:8]
-        m = Mesh(name="pm", source=build.source_for(ids), display="shaded")
+        m = Mesh(name="pm", source=build.source_for(ids))
         w.session.batch("add", [AddNode(m)])
         n = len(mesh_data(p, m).tris)
         w.session.batch("rm", build.remove_face_cmds(p, m, 0))

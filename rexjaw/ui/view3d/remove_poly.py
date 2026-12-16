@@ -18,7 +18,7 @@ class RemovePolyTool:
 
         best = None
         for m in p.meshes:
-            if not m.source.startswith(build.PREFIX) or m.display == "hidden":
+            if not m.source.startswith(build.PREFIX) or not m.visible:
                 continue
             md = self.ctx.mesh_data(m)
             if not len(md.tris):

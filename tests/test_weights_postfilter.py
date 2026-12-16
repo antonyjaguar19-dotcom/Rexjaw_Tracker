@@ -251,7 +251,7 @@ def test_attribute_editor_sections_and_smart_lock():
         assert PF.setting(cam, "tx") == ("smooth", 50.0) and PF.raw_channel("tx") not in cam.curves
         assert cam.curves["tx"] == before and PF.out_of_date(cam) == ["tx"] and PF.hand_edited(cam) == []
         pf = next(x for x in w.attrs.extra_widgets if isinstance(x, PostfilterBox))
-        assert "not applied yet" in pf.status.text()
+        assert "not applied yet" in pf.status.text().lower()
         pf.b_refilter.click()                                            # Filter Now
         assert PF.raw_channel("tx") in cam.curves and cam.curves["tx"] != before and not PF.out_of_date(cam)
         # hand edit -> asked when filtering; "current" filters the edited keys

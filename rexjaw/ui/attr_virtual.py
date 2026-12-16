@@ -116,26 +116,13 @@ def _rgb(i: int):
     return get, cmds
 
 
-def _pf(key: str, default):
-    def get(project, g):
-        pf = g.postfilter or {}
-        for v in pf.values():
-            if isinstance(v, dict) and key in v:
-                return v[key]
-        return default
+def _quality():
+    """Rendering Quality as 3DE writes it, 0.01 to 1.00 (kept in percent)."""
+    def cmds(project, meshes, value):
+        q = max(1, min(100, int(round(float(value) * 100))))
+        return [SetAttr(m.id, "quality", q) for m in meshes if m.quality != q]
 
-    def cmds(project, groups, value):
-        from rexjaw.core.commands import SetData
-
-        out = []
-        for g in groups:
-            pf = {ch: dict(v) for ch, v in (g.postfilter or {}).items()}
-            for ch in ("tx", "ty", "tz", "rx", "ry", "rz"):
-                pf.setdefault(ch, {"type": "off", "value": 50.0})[key] = value
-            out.append(SetData(g.id, "postfilter", pf))
-        return out
-
-    return get, cmds
+    return lambda project, m: m.quality / 100.0, cmds
 
 
 def _hidden():
@@ -309,6 +296,7 @@ VIRTUAL: dict[str, dict[str, Virtual]] = {
         "~rgb_r": _v("~rgb_r", "Red", "float", _rgb(0), minimum=0.0, maximum=1.0),
         "~rgb_g": _v("~rgb_g", "Green", "float", _rgb(1), minimum=0.0, maximum=1.0),
         "~rgb_b": _v("~rgb_b", "Blue", "float", _rgb(2), minimum=0.0, maximum=1.0),
+        "~quality": _v("~quality", "Rendering Quality", "float", _quality(), minimum=0.0, maximum=1.0, decimals=2),
         "~stats": _v("~stats", "Points/Lines/Polygons", "str", _stats(), readonly=True),
     },
     "camera": {
@@ -319,11 +307,5 @@ VIRTUAL: dict[str, dict[str, Virtual]] = {
                          minimum=0.1, maximum=5000, decimals=4),
         "~focus_now": _v("~focus_now", "Focus Distance", "float", _cam_value("focus", "focus_m"), unit="m",
                          minimum=0.01, maximum=1e6, decimals=2),
-    },
-    "group": {
-        "~pf_mode": Virtual(AttrSpec("~pf_mode", "Postfilter Mode", "enum",
-                                     choices=("off", "smooth", "fourier", "median")), *_pf("type", "off")),
-        "~pf_value": Virtual(AttrSpec("~pf_value", "Position", "float", minimum=0.0, maximum=100.0),
-                             *_pf("value", 50.0)),
     },
 }

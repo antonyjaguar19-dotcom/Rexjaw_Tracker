@@ -368,7 +368,7 @@ def build_problem(project, opts) -> Build:
                 m.g_conv = add_g(f"conv:{mnode.name}", m.conv, True, pair)
     # --------------------------------------------------------------- groups
     sel_groups = list(opts.groups or [])
-    pts, pt_obj, pt_known, pt_fixed, PX = [], [], [], [], []
+    pts, pt_obj, pt_known, pt_fixed, pt_far, PX = [], [], [], [], [], []
     approx = []
     objs = []
     OCH_rows, fOCH_rows, ok_rows, lOCH_rows = [], [], [], []
@@ -440,8 +440,9 @@ def build_problem(project, opts) -> Build:
                 continue
             if not pt.passive and W_.excluded(pt):
                 continue
-            if getattr(pt, "infinite", False):          # placed by direction after the calc
-                b.infinite.append((pt, g))
+            far = bool(getattr(pt, "infinite", False)) and not pt.passive
+            if far and g.kind != "camera":              # 3DE: only in camera point groups
+                b.infinite.append((pt, g))              # placed by direction after the calc
                 continue
             if pt.passive:
                 b.passive.append((pt, g))
@@ -450,7 +451,7 @@ def build_problem(project, opts) -> Build:
                 if selected:
                     b.passive.append((pt, g))
                 continue
-            exact = pt.survey == "exact"
+            exact = pt.survey == "exact" and not far    # a direction has no survey position
             held = (not selected) or (not getattr(opts, "solve_points", True))
             if held and not (pt.solved or exact):
                 continue
@@ -458,7 +459,7 @@ def build_problem(project, opts) -> Build:
                 X0, known = pt.survey_pos, True
             elif pt.solved and (opts.refine or held):
                 X0, known = pt.pos, True
-            elif pt.survey == "approximate":
+            elif pt.survey == "approximate" and not far:
                 X0, known = pt.survey_pos, True
             else:
                 X0, known = (0.0, 0.0, 0.0), False
@@ -468,7 +469,8 @@ def build_problem(project, opts) -> Build:
             PX.append(X0)
             pt_known.append(known)
             pt_fixed.append(exact or held)
-            if pt.survey == "approximate" and not held:
+            pt_far.append(far)
+            if pt.survey == "approximate" and not held and not far:
                 # Approx. Survey Radius: the further the point may be off, the weaker the pull
                 rad = float(getattr(pt, "survey_radius", 0.0))
                 approx.append((len(pts) - 1, pt.survey_pos, pt.survey_weight / (1.0 + rad)))
@@ -476,6 +478,7 @@ def build_problem(project, opts) -> Build:
     p.point_ids = [pt.id for pt in pts]
     p.point_tri = [getattr(pt, "triangulation", "default") for pt in pts]   # Triangulation Behaviour
     p.point_obj = np.array(pt_obj, np.int64)
+    p.pt_inf = np.array(pt_far, bool)
     p.objs = objs
     PX = np.array(PX, np.float64).reshape(-1, 3)
     b.pt_known = np.array(pt_known, bool)
@@ -608,7 +611,7 @@ def undistort_observations(p: Problem, b: Build) -> np.ndarray:
 def _build_constraints(project, b: Build) -> None:
     """Constraint and survey terms (weights in pixel equivalents)."""
     p = b.problem
-    pidx = {pid: i for i, pid in enumerate(p.point_ids)}
+    pidx = {pid: i for i, pid in enumerate(p.point_ids) if not p.pt_inf[i]}
     for i, X, w in b.approx_pts:
         b.point_terms.append(("approx", i, X, w))
     for con in project.constraints:

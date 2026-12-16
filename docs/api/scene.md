@@ -207,13 +207,13 @@ Other fields (edited through `Session.set_data` / `set_track`): `point_ids`, `ex
 
 ## Mesh (`mesh`)
 
-Mesh(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, source: 'str' = 'primitive:cube', display: 'str' = 'wireframe', color: 'str' = '#5ac8fa', translate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), scale: 'tuple[float, float, float]' = (1.0, 1.0, 1.0), group_id: 'str' = '', survey: 'bool' = False, reference_only: 'bool' = False, inherit_positions: 'bool' = False, performance: 'bool' = False, quality: 'int' = 100, proxy: 'str' = 'off', alpha: 'float' = 1.0, vertex_colors: 'bool' = False, texture_mapping: 'str' = 'none', uv_map: 'str' = '', show_points: 'bool' = False, show_lines: 'bool' = True, show_polygons: 'bool' = True, hidden_lines: 'bool' = True, culling: 'str' = 'off', snap_to_point: 'bool' = False, snap_point_id: 'str' = '', params: 'dict[str, float]' = <factory>, lineup: 'list[dict[str, Any]]' = <factory>, geometry: 'dict[str, Any]' = <factory>)
+Mesh(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <factory>, locked: 'set[str]' = <factory>, source: 'str' = 'primitive:cube', visible: 'bool' = True, color: 'str' = '#5ac8fa', translate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), scale: 'tuple[float, float, float]' = (1.0, 1.0, 1.0), group_id: 'str' = '', survey: 'bool' = False, reference_only: 'bool' = False, inherit_positions: 'bool' = False, full_res: 'bool' = True, performance: 'bool' = False, quality: 'int' = 100, proxy: 'str' = 'off', alpha: 'float' = 1.0, vertex_colors: 'bool' = False, texture_mapping: 'str' = 'none', uv_map: 'str' = '', show_points: 'bool' = False, show_lines: 'bool' = True, show_polygons: 'bool' = True, hidden_lines: 'bool' = True, culling: 'str' = 'off', snap_to_point: 'bool' = False, snap_point_id: 'str' = '', params: 'dict[str, float]' = <factory>, lineup: 'list[dict[str, Any]]' = <factory>, geometry: 'dict[str, Any]' = <factory>)
 
 | Attribute | Label | Type | Unit | Group | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `name` | Name | str |  | General |  |
 | `source` | Source | str |  | Mesh |  |
-| `display` | Display | enum |  | Mesh | one of wireframe, shaded, transparent, hidden |
+| `visible` | Show 3D Model | bool |  | Mesh |  |
 | `color` | Colour | color |  | Mesh |  |
 | `translate` | Translate | vec3 |  | Transform |  |
 | `rotate` | Rotate | vec3 | deg | Transform |  |
@@ -223,6 +223,7 @@ Mesh(id: 'str' = <factory>, name: 'str' = '', curves: 'dict[str, Curve]' = <fact
 | `reference_only` | Is Reference Only | bool |  | Mesh |  |
 | `inherit_positions` | Inherit Positions From Regular Points | bool |  | Mesh |  |
 | `performance` | Performance Rendering | bool |  | Mesh |  |
+| `full_res` | Keep Full Resolution | bool |  | Mesh |  |
 | `quality` | Rendering Quality | int |  | Mesh | range 1 .. 100 |
 | `proxy` | Proxy Geometry | enum |  | Mesh | one of off, bounding_box, points |
 | `alpha` | Alpha | float |  | Rendering | range 0.0 .. 1.0 |

@@ -155,7 +155,7 @@ class DeltaSlider(QWidget):
         return QSize(160, 20)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(60, 20)
+        return QSize(36, 20)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)

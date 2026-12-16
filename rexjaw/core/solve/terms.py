@@ -190,6 +190,25 @@ class PointPrior:
         return r, _J(np.arange(m), L.colPX[self.p].reshape(-1), np.repeat(self.w, 3), m, L.n)
 
 
+class DirectionLength:
+    """w * (|X| - length): the PX of an infinitely distant point is a direction,
+    so its length shows nowhere in the image and is held here."""
+
+    def __init__(self, pidx, length, w):
+        self.p = np.asarray(pidx, np.int64)
+        self.length, self.w = float(length), float(w)
+
+    def __call__(self, st, L, want_j):
+        X = st.PX[self.p]
+        n = np.maximum(np.linalg.norm(X, axis=1), 1e-300)
+        r = self.w * (n - self.length)
+        if not want_j:
+            return r, None
+        m = len(r)
+        return r, _J(np.repeat(np.arange(m), 3), L.colPX[self.p].reshape(-1),
+                     (self.w * X / n[:, None]).reshape(-1), m, L.n)
+
+
 class RadialPrior:
     """w * n . (X - X0): holds point depth along its viewing ray (rotation-only
     shots, where depth is unobservable)."""

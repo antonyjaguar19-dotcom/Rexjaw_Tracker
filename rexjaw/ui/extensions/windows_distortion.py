@@ -4,8 +4,11 @@ buttons, entry for entry as 3DEqualizer4 has them.
 Header: the window's name (the control sets), Edit, View, Options, Calc and
 Config. A matrix of points (rexjaw/core/lens/matrix.py) is placed over the
 chart: Reset Distortion Grid lays it out, its points are dragged (Manual),
-snapped onto the chart's corners (Snap, Auto) and added or deleted a row or
-column at a time; Calc Distortion/Camera Geometry calibrates the lens from
+snapped onto the chart's corners (Snap, Auto Snap) and added or deleted a row
+or column at a time. Reset Matrix starts small: a few squares in the middle of
+the image, dragged inside to move it and at its four corners to fit it onto
+squares of the chart; Ctrl+arrow then adds a row or column on that side and
+Alt+arrow deletes it again. Calc Distortion/Camera Geometry calibrates the lens from
 the placed points of every frame with a matrix (with no matrix, from the
 corners the chart detection finds). In the view: click a matrix point to
 select it (Shift adds), drag it to place it. RexJaw's straight-line
@@ -37,8 +40,8 @@ class DistortionOptions(MTOptions):
     tracking_boxes: bool = False
     show_matrix: bool = True
     show_disabled: bool = False
-    snap_release: bool = False      # Options > Automatically Snap on Release
-    snap_added: bool = False        # Options > Automatically Snap Added Points
+    snap_release: bool = True       # Options > Automatically Snap on Release
+    snap_added: bool = True         # Options > Automatically Snap Added Points (Auto Snap: both)
 
 
 def _values_dialog(parent, title: str, fields) -> dict | None:
@@ -65,11 +68,17 @@ def _values_dialog(parent, title: str, fields) -> dict | None:
 class MatrixTool:
     """Viewport tool of the Distortion Grid window: click a matrix point to
     select it (Shift adds), drag it to place it (Manual); with Automatically
-    Snap on Release it snaps where it is dropped."""
+    Snap on Release it snaps where it is dropped.
+
+    The small start grid (Reset Matrix) is fitted first: drag inside it to move
+    it, drag one of its four corners to pull the whole grid onto the chart. Once
+    it has grown a corner is a point like any other; Ctrl+drag still moves or
+    pulls the whole grid."""
 
     def __init__(self, win: "DistortionWindow"):
         self.win = win
-        self.drag: tuple[int, tuple[float, float]] | None = None
+        # ("point", index) | ("corner", which) | ("move", None), where pressed, where now
+        self.drag: tuple[str, int | None, tuple[float, float], tuple[float, float]] | None = None
 
     def _hit(self, ix, iy):
         m = self.win.matrix()
@@ -83,42 +92,64 @@ class MatrixTool:
         if e.button() != Qt.LeftButton:
             return False
         m, i = self._hit(ix, iy)
+        if m is None:
+            return False
+        whole = (bool(m.get("fit")) or bool(e.modifiers() & Qt.ControlModifier)) \
+            and not e.modifiers() & Qt.ShiftModifier
+        at = (float(ix), float(iy))
+        if whole and i in MX.corners(m):
+            self.drag = ("corner", MX.corners(m).index(i), at, at)
+            return True
         if i is None:
             if not e.modifiers() & Qt.ShiftModifier:
                 self.win.selected = set()
                 self.win.w.viewport.update()
-            return m is not None
+            if whole and MX.inside(m, at):
+                self.drag = ("move", None, at, at)
+            return True
         if e.modifiers() & Qt.ShiftModifier:
             self.win.selected ^= {i}
         elif i not in self.win.selected:
             self.win.selected = {i}
-        self.drag = (i, (ix, iy))
+        self.drag = ("point", i, at, at)
         return True
 
     def move(self, e, ix, iy) -> bool:
         if self.drag is None:
             return False
-        self.drag = (self.drag[0], (ix, iy))
+        self.drag = self.drag[:3] + ((float(ix), float(iy)),)
         self.win.w.viewport.update()
         return True
+
+    def shown(self, m: dict) -> dict:
+        """The matrix as it looks with the drag in progress."""
+        if self.drag is None:
+            return m
+        kind, k, a, b = self.drag
+        if np.hypot(b[0] - a[0], b[1] - a[1]) < 0.25:
+            return m
+        if kind == "corner":
+            return MX.set_corner(m, k, b)
+        if kind == "move":
+            return MX.shift(m, b[0] - a[0], b[1] - a[1])
+        return MX.move(m, k, b) if k < len(m["pts"]) else m
 
     def release(self, e, ix, iy) -> bool:
         if self.drag is None:
             return False
-        i, xy = self.drag
-        self.drag = None
         m = self.win.matrix()
-        if m is None:
+        new = self.shown(m) if m is not None else None
+        kind, k, _a, _b = self.drag
+        self.drag = None
+        self.win.w.viewport.update()
+        if new is None or new is m:
             return True
-        if np.hypot(*(np.asarray(xy) - np.asarray(m["pts"][i]))) < 0.25:
-            self.win.w.viewport.update()
-            return True
-        m = MX.move(m, i, xy)
         if self.win.o.snap_release:
             img = self.win._image()
             if img is not None:
-                m, _n = MX.snap(m, img, [i], float(self.win._cam().snap_noise))
-        self.win._store(m, "Move matrix point")
+                new, _n = MX.snap(new, img, [k] if kind == "point" else None, float(self.win._cam().snap_noise))
+        self.win._store(new, {"point": "Move matrix point", "corner": "Fit matrix corner",
+                              "move": "Move matrix"}[kind])
         return True
 
 
@@ -143,8 +174,11 @@ class DistortionWindow(ControlWindow):
         self.selected: set[int] = set()
         self._add("dg.reset_grid", "Reset Distortion Grid", self.reset_grid)
         for k, text in SIDES:
-            self._add(f"dg.add.{k}", text, lambda k=k: self.edit_sides(k, True))
-            self._add(f"dg.delete.{k}", text, lambda k=k: self.edit_sides(k, False))
+            arrow = {"left": "Left", "right": "Right", "top": "Up", "bottom": "Down"}[k]
+            self._add(f"dg.add.{k}", text, lambda k=k: self._side_key(k, True), key=f"Ctrl+{arrow}",
+                      tip=f"Add a {'row' if k in ('top', 'bottom') else 'column'} on this side of the matrix")
+            self._add(f"dg.delete.{k}", text, lambda k=k: self._side_key(k, False), key=f"Alt+{arrow}",
+                      tip=f"Delete the outer {'row' if k in ('top', 'bottom') else 'column'} on this side")
         for k, text in (("released", "Released"), ("manual", "Manually Snapped"), ("auto", "Automatically Snapped")):
             self._add(f"dg.status.{k}", text, lambda k=k: self.set_status(k))
         self._add("dg.enable", "Enable Matrix Points", lambda: self.set_enabled(True))
@@ -172,10 +206,26 @@ class DistortionWindow(ControlWindow):
                   checkable=True)
         self._toggle("dg.snap_release", "Automatically Snap on Release", "snap_release")
         self._toggle("dg.snap_added", "Automatically Snap Added Points", "snap_added")
+        self.auto_snap = self._add("dg.auto_snap", "Auto Snap", self._auto_snap, checkable=True,
+                                   tip="Matrix points snap onto the chart's corners when they are dropped or added")
+        self.auto_snap.setChecked(self.o.snap_release and self.o.snap_added)
         self._add("dg.calc", "Calc Distortion/Camera Geometry...", self.calc if pan is not None else None)
         self._add("dg.snap", "Snap", self.snap if pan is not None else None)
         self._toggle("dg.full_frame", "Full Frame", "full_frame", self.mt._full_frame_changed)
         self.w.viewport.overlays.append(self.draw_matrix)
+        changed = getattr(self.w, "environment_changed", None)
+        if changed is not None:
+            changed.connect(self._environment_changed)
+
+    def _environment_changed(self, name: str) -> None:
+        """The matrix takes the mouse in its own window only."""
+        vp = self.w.viewport
+        if name == ENV:
+            if self.matrix() is not None:
+                vp.set_tool(self.tool)
+        elif vp.tool is self.tool:
+            ctl = getattr(self.w, "track", None)
+            vp.set_tool(getattr(ctl, "point_tool", None))
 
     # --------------------------------------------------------------- matrix
 
@@ -220,8 +270,19 @@ class DistortionWindow(ControlWindow):
     def _need(self) -> dict | None:
         m = self.matrix()
         if m is None:
-            self.message("No matrix on this frame: Edit > Reset Distortion Grid first.")
+            self.message("No matrix on this frame: press Reset Matrix first.")
         return m
+
+    def _auto_snap(self) -> None:
+        """Auto Snap: both "Automatically Snap" options at once."""
+        self.o.snap_release = self.o.snap_added = self.auto_snap.isChecked()
+        self._sync_checks()
+
+    def _side_key(self, side: str, add: bool) -> None:
+        if getattr(self.w, "environment", "") != ENV:
+            self.message("Ctrl+arrow and Alt+arrow work on the matrix of the Distortion Grid window (F3).")
+            return
+        self.edit_sides(side, add)
 
     def edit_sides(self, side: str, add: bool) -> None:
         m = self._need()
@@ -229,6 +290,11 @@ class DistortionWindow(ControlWindow):
             return
         n0 = len(m["pts"])
         m2 = MX.add_side(m, side) if add else MX.delete_side(m, side)
+        if len(m2["pts"]) == n0:
+            self.message("A matrix keeps two rows and two columns.")
+            return
+        if self.w.viewport.tool is not self.tool:
+            self.w.viewport.set_tool(self.tool)
         if add and self.o.snap_added:
             img = self._image()
             if img is not None:
@@ -512,10 +578,9 @@ class DistortionWindow(ControlWindow):
         m = MX.matrix(self.w.session.project, cam.id, int(frame))
         if m is None:
             return
-        drag = self.tool.drag
+        m = self.tool.shown(m)
+        handles = set(MX.corners(m)) if m.get("fit") else set()
         P = np.asarray(m["pts"], float)
-        if drag is not None:
-            P[drag[0]] = drag[1]
         W = np.array([xf.image_to_widget(*q) for q in P])
         G = W.reshape(m["rows"], m["cols"], 2)
         en = np.asarray(m["enabled"], bool).reshape(m["rows"], m["cols"])
@@ -531,7 +596,7 @@ class DistortionWindow(ControlWindow):
                     p.drawLine(QPointF(*G[j, i]), QPointF(*G[j, i + 1]))
                 if j + 1 < m["rows"] and (en[j + 1, i] or self.o.show_disabled):
                     p.drawLine(QPointF(*G[j, i]), QPointF(*G[j + 1, i]))
-        stc = {"released": QColor(200, 200, 200), "manual": QColor(255, 200, 60), "auto": QColor(80, 230, 110)}
+        stc = {"released": QColor(200, 200, 200), "manual": QColor(255, 70, 60), "auto": QColor(80, 230, 110)}
         for k, (q, s_, e) in enumerate(zip(W, m["status"], m["enabled"])):
             if not e and not self.o.show_disabled:
                 continue
@@ -541,6 +606,8 @@ class DistortionWindow(ControlWindow):
             p.setPen(QPen(c, 2 if k in self.selected else 1))
             r = 4 if k in self.selected else 3
             p.drawRect(QRectF(q[0] - r, q[1] - r, 2 * r, 2 * r))
+            if k in handles:                           # pulled to fit the start grid
+                p.drawEllipse(QPointF(*q), 8, 8)
         p.restore()
 
     def overscan_box(self) -> None:
@@ -554,6 +621,8 @@ class DistortionWindow(ControlWindow):
 
     def _sync_checks(self) -> None:
         super()._sync_checks()
+        if hasattr(self, "auto_snap"):
+            self.auto_snap.setChecked(self.o.snap_release and self.o.snap_added)
         ff = self.reg.actions.get("dg.full_frame")
         if ff is not None and ff.isChecked() != self.o.full_frame:
             ff.setChecked(self.o.full_frame)
@@ -571,7 +640,7 @@ class DistortionWindow(ControlWindow):
         view = self._menu("View", [
             "dg.show_fov", P("Show Distortion Grid", "view.lens_grid"), "dg.show_matrix", "dg.show_disabled",
             P("Undistort Footage", "view.lens_undistort"), "dg.remove_rshutter"])
-        options = self._menu("Options", ["dg.snap_release", "dg.snap_added",
+        options = self._menu("Options", ["dg.auto_snap", "dg.snap_release", "dg.snap_added",
                                          P("Enable Image Controls", "view.image_controls")])
         calc = self._menu("Calc", ["dg.calc", "dg.overscan_box", None, "lens.calibration", "lens.editor",
                                    "export.lens_stmaps"])
@@ -597,10 +666,11 @@ class DistortionWindow(ControlWindow):
         if cam is not None:
             w, h = cam.width or 1920, cam.height or 1080
             pan.show_matrix = True
-            self._store(MX.regular(5, 5, w, h), "Reset matrix")
+            self._store(MX.small(w, h), "Reset matrix")
             self.w.viewport.set_tool(self.tool)
             self._sync_checks()
-            self.message("Reset matrix to 5x5 uniform grid")
+            self.message("Drag inside the grid to move it, drag its corners onto squares of the chart, then "
+                         "Ctrl+arrow adds and Alt+arrow deletes a row or column on that side.", 20000)
         else:
             self.message("Reset Matrix: no camera.")
         self.w.viewport.update()

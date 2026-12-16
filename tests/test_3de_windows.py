@@ -89,14 +89,14 @@ def test_distortion_grid_window(win):
     assert entries(menu_of(pane, "View"))[:6] == ["Show FOV", "Show Distortion Grid", "Show Matrix",
                                                   "Show Disabled Matrix Points", "Undistort Footage",
                                                   "Remove Rolling Shutter"]
-    assert entries(menu_of(pane, "Options")) == ["Automatically Snap on Release", "Automatically Snap Added Points",
-                                                 "Enable Image Controls"]
+    assert entries(menu_of(pane, "Options")) == ["Auto Snap", "Automatically Snap on Release",
+                                                 "Automatically Snap Added Points", "Enable Image Controls"]
     assert entries(menu_of(pane, "Calc"))[:2] == ["Calc Distortion/Camera Geometry...",
                                                   "Calc Lens Distortion Overscan Bounding Box"]
     c = cols(win)
     assert c["left"] == ["Smart Reset", "Image Warp", "Animate Distortion", "2D Lookup Table", "Enable Points",
                          "Disable Points"]
-    assert c["right"] == ["Undistort", "Full Frame"] and c["bottom-center"] == ["Snap"]
+    assert c["right"] == ["Undistort", "Full Frame"] and c["bottom-center"] == ["Reset Matrix", "Snap", "Auto Snap"]
     dw = win.distortion_window
     greyed_say_so(dw, win.reg)
     assert win.reg["dg.calc"].isEnabled() and win.reg["dg.snap"].isEnabled()
@@ -174,7 +174,7 @@ def test_orientation_window(win):
     assert c["left"] == ["Toggle Survey", "Subdivide", "Push Points", "ObjectPG Z", "Remove Poly",
                          "Extract Vertex", "Extract Line", "Extract Polygon", "Translate", "Rotate", "Scale",
                          "Local"]
-    assert c["right"] == ["Origin", "Center", "Front", "Side", "Top", "Persp"]
+    assert c["right"] == ["Origin", "Center", "Front", "Side", "Top", "Persp", "Projections"]
     greyed_say_so(win.orientation_window, win.reg)
 
 

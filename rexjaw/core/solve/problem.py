@@ -121,6 +121,11 @@ class Problem:
         self.point_ids: list[str] = []
         self.point_tri: list[str] = []         # per point: default | strict | loose
         self.point_obj = np.zeros(0, np.int64)       # -1 = world point
+        # Infinitely Distant points (stars, horizon, far mountains). While inf_on is
+        # set their PX is a direction, not a position: where the camera stands does
+        # not move them in the image, so they steer its rotation and never its position.
+        self.pt_inf = np.zeros(0, bool)
+        self.inf_on = False
         self.gnames: list[str] = []
         self.gcams: list[set] = []                   # cameras a global affects
         # observations
@@ -286,6 +291,9 @@ class Problem:
         sel = np.arange(self.n_obs) if sel is None else sel
         R, C, intr = self.poses(st, sel)
         X = st.PX[self.o_pt[sel]]
+        far = self.far_obs(sel)
+        if far is not None:
+            C = np.where(far[:, None], 0.0, C)
         orow = self.o_orow[sel]
         if len(self.objs):
             if otr is None:
@@ -300,6 +308,17 @@ class Problem:
         if np.any(dmask):
             uv = self.apply_distortion(st, sel, uv, dmask)
         return uv, depth
+
+    def is_far(self, pts):
+        """Which of the points are infinitely distant ones."""
+        return self.pt_inf[pts] if len(self.pt_inf) else np.zeros(len(pts), bool)
+
+    def far_obs(self, sel):
+        """Which of the observations are of infinitely distant points, or None (none)."""
+        if not self.inf_on or not self.pt_inf.any():
+            return None
+        far = self.pt_inf[self.o_pt[sel]]
+        return far if far.any() else None
 
     def apply_distortion(self, st: State, sel, uv, mask):
         from rexjaw.core.lens import LensContext  # noqa: F401  (interface only)
@@ -602,7 +621,8 @@ class Problem:
             X[m] = np.einsum("nij,nj->ni", T[:, :, :3], X[m]) + T[:, :, 3]
             Q = np.broadcast_to(np.eye(3), (len(sel), 3, 3)).copy()
             Q[m] = T[:, :, :3]
-        D = X - C
+        far = self.far_obs(sel)
+        D = X - C if far is None else X - np.where(far[:, None], 0.0, C)
         xc = np.einsum("nji,nj->ni", R, D)
         depth = -xc[:, 2]
         depth = np.where(np.abs(depth) < 1e-300, 1e-300, depth)
@@ -615,7 +635,8 @@ class Problem:
         dX = [image(R[:, k, :]) for k in range(3)]  # along the world axes
         for k in range(3):
             if np.any(L.colCH[:, k] >= 0):
-                add(L.colCH[prow, k], -dX[k])
+                cols = L.colCH[prow, k]
+                add(cols if far is None else np.where(far, -1, cols), -dX[k])
         for k in range(3):
             cols = L.colCH[:, 3 + k]
             if not np.any(cols >= 0):

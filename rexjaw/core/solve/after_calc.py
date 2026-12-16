@@ -1,7 +1,8 @@
 """Steps after the calc that follow Attribute Editor settings:
 
-* Infinitely Distant points: placed far out along their average viewing ray
-  (stars, horizon) - they give direction only, so the calc leaves them out;
+* Infinitely Distant points: the calc only finds their direction (they steer
+  the camera's rotation, never its position), so they are placed far out
+  along their average viewing ray (stars, horizon, far mountains);
 * Point Finetuning (project): solved points re-triangulated with the
   cameras held, that many times;
 * Invert Point Cloud Hint (point group): a warning when the solved near
@@ -18,7 +19,7 @@ from rexjaw.core.solve import geometry as geo
 from rexjaw.core.solve import transforms as T
 from rexjaw.core.solve.triangulate_tool import _views, triangulate_cmds
 
-FAR = 1000.0          # infinite points: this many times the scene's size away
+FAR = 10000.0          # infinite points: this many times the scene's size away
 
 
 def _scene_size(project) -> float:
@@ -51,8 +52,9 @@ def infinite_cmds(project) -> list[Command]:
         size = size or _scene_size(project)
         C = np.mean([c for (_R, c) in poses], 0)
         X = C + d / n * size * FAR
-        cmds += [SetResult(pt.id, "pos", tuple(float(v) for v in X)), SetResult(pt.id, "solved", True),
-                 SetResult(pt.id, "error_px", 0.0)]
+        cmds += [SetResult(pt.id, "pos", tuple(float(v) for v in X)), SetResult(pt.id, "solved", True)]
+        if g.kind != "camera" or pt.passive:            # the calc measured the others
+            cmds.append(SetResult(pt.id, "error_px", 0.0))
     return cmds
 
 

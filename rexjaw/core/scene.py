@@ -748,7 +748,27 @@ class Constraint(Node):
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-MESH_DISPLAY = ("wireframe", "shaded", "transparent", "hidden")
+
+
+OLD_DISPLAY = ("wireframe", "shaded", "transparent", "hidden")
+
+
+def mesh_look(attrs: dict[str, Any]) -> dict[str, Any]:
+    """Model attributes that still carry the Display Mode of older projects and
+    scripts, turned into 3DE's Show 3D Model, Show Polygons and Alpha."""
+    if "display" not in attrs:
+        return attrs
+    out = {k: v for k, v in attrs.items() if k != "display"}
+    old = str(attrs["display"])
+    if old not in OLD_DISPLAY:
+        raise ValueError(f"display: {old!r} is not one of {OLD_DISPLAY}")
+    if old == "hidden":
+        return {**out, "visible": False}
+    if old == "wireframe":                  # it drew lines only, whatever Show Polygons said
+        return {**out, "visible": True, "show_polygons": False}
+    if old == "transparent" and float(out.get("alpha", 1.0)) >= 0.999:
+        out["alpha"] = 0.35
+    return {"visible": True, "show_polygons": True, **out}
 
 
 @dataclass
@@ -757,7 +777,7 @@ class Mesh(Node):
     ATTRS: ClassVar[tuple[AttrSpec, ...]] = (
         _NAME,
         AttrSpec("source", "Source", "str", group="Mesh"),   # file path or "primitive:<type>"
-        AttrSpec("display", "Display", "enum", group="Mesh", choices=MESH_DISPLAY),
+        AttrSpec("visible", "Show 3D Model", "bool", group="Mesh"),
         AttrSpec("color", "Colour", "color", group="Mesh"),
         AttrSpec("translate", "Translate", "vec3", group="Transform", decimals=4),
         AttrSpec("rotate", "Rotate", "vec3", "deg", "Transform", decimals=3),
@@ -767,6 +787,7 @@ class Mesh(Node):
         AttrSpec("reference_only", "Is Reference Only", "bool", group="Mesh"),
         AttrSpec("inherit_positions", "Inherit Positions From Regular Points", "bool", group="Mesh"),
         AttrSpec("performance", "Performance Rendering", "bool", group="Mesh"),
+        AttrSpec("full_res", "Keep Full Resolution", "bool", group="Mesh"),
         AttrSpec("quality", "Rendering Quality", "int", group="Mesh", minimum=1, maximum=100),
         AttrSpec("proxy", "Proxy Geometry", "enum", group="Mesh", choices=MESH_PROXY),
         AttrSpec("alpha", "Alpha", "float", group="Rendering", minimum=0.0, maximum=1.0),
@@ -783,7 +804,7 @@ class Mesh(Node):
     )
 
     source: str = "primitive:cube"
-    display: str = "wireframe"
+    visible: bool = True
     color: str = "#5ac8fa"
     translate: tuple[float, float, float] = (0.0, 0.0, 0.0)
     rotate: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -792,6 +813,7 @@ class Mesh(Node):
     survey: bool = False        # "contains survey data": its vertices are measured, it is not moved
     reference_only: bool = False   # shown, never projected on or snapped to
     inherit_positions: bool = False  # vertices named like points follow the points' solved positions
+    full_res: bool = True          # off: a heavy scan is drawn lighter, and lighter still during playback
     performance: bool = False      # draw as a bounding box while the view moves
     quality: int = 100             # % of the triangles drawn
     proxy: str = "off"
@@ -1078,7 +1100,7 @@ class Project(Node):
             proj.constraints.append(c)
         for d in data.get("meshes", []):
             m = Mesh()
-            ld_(m, d)
+            ld_(m, mesh_look(d))
             m.params = {str(k): float(v) for k, v in d.get("params", {}).items()}
             m.lineup = list(d.get("lineup", []))
             m.geometry = copy.deepcopy(dict(d.get("geometry", {})))

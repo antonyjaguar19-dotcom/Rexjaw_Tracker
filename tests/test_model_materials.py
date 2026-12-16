@@ -186,7 +186,7 @@ class _RecordingRenderer:
             "uploaded": uploaded,
         })
 
-    def triangles_static(self, key, mvp, mv, make, rgba, write_depth=True, blend=False):
+    def triangles_static(self, key, mvp, mv, make, rgba, write_depth=True, blend=False, vcol=None, wu=None):
         tris_verts = make()
         self.static_calls.append({
             "key": key,
@@ -194,6 +194,7 @@ class _RecordingRenderer:
             "rgba": tuple(float(x) for x in rgba),
             "write_depth": bool(write_depth),
             "blend": bool(blend),
+            "vcol": None if vcol is None else vcol(),
         })
 
 
@@ -228,7 +229,7 @@ def test_obj_mtl_import_kd_alpha_map_kd_and_uv_seams(app, tmp_path, monkeypatch)
 
         m_uv = win.view3d_geometry.import_file(str(obj_uv), unit="cm")
         assert m_uv is not None
-        assert m_uv.display == "transparent"
+        assert m_uv.visible and m_uv.show_polygons
         assert m_uv.alpha == pytest.approx(0.6)
         assert m_uv.color == "#33cc66"
         assert m_uv.texture_mapping == "uv"
@@ -245,7 +246,7 @@ def test_obj_mtl_import_kd_alpha_map_kd_and_uv_seams(app, tmp_path, monkeypatch)
 
         m_col = win.view3d_geometry.import_file(str(obj_col), unit="cm")
         assert m_col is not None
-        assert m_col.display == "transparent"
+        assert m_col.visible and m_col.show_polygons
         assert m_col.alpha == pytest.approx(0.45)
         assert m_col.color == "#40bf80"
         assert m_col.texture_mapping == "none"
@@ -253,7 +254,7 @@ def test_obj_mtl_import_kd_alpha_map_kd_and_uv_seams(app, tmp_path, monkeypatch)
 
         m_multi = win.view3d_geometry.import_file(str(obj_multi), unit="cm")
         assert m_multi is not None
-        assert m_multi.display == "transparent"   # 3DE's import look: lines over a faint fill
+        assert m_multi.show_polygons   # 3DE's import look: lines over a faint fill
         assert m_multi.alpha == pytest.approx(0.32)
         assert m_multi.texture_mapping == "uv"
         md_multi = loader.mesh_data(win.session.project, m_multi)
@@ -387,23 +388,21 @@ def test_materials_render_in_lineup_f5_and_orientation_f6(app, tmp_path, monkeyp
         win.session.set_attr(m.id, "texture_mapping", "none")
         win.session.set_attr(m.id, "vertex_colors", False)
         run_f5_and_f6("shaded")
-        assert len(r_f5.calls) == 1
-        assert r_f5.calls[0]["mode"] == 0 and r_f5.calls[0]["vcol"] is None
-        assert r_f5.calls[0]["rgba"] == pytest.approx((0.2, 0.8, 0.4, 0.5), abs=0.01)
-        assert len(r_f6.static_calls) == 1
-        assert r_f6.static_calls[0]["rgba"] == pytest.approx((0.2, 0.8, 0.4, 0.5), abs=0.01)
-        assert r_f6.static_calls[0]["blend"] is True
+        for rec in (r_f5, r_f6):                         # geometry kept on the GPU in both
+            shaded = [c for c in rec.static_calls if c["rgba"][3] > 0]      # (0: the hidden line pass)
+            assert len(shaded) == 1 and not rec.calls
+            assert shaded[0]["rgba"] == pytest.approx((0.2, 0.8, 0.4, 0.5), abs=0.01)
+            assert shaded[0]["blend"] is True and shaded[0]["vcol"] is None
 
         # 3) Per-vertex colours without texture
         win.session.set_attr(m.id, "vertex_colors", True)
         win.session.set_attr(m.id, "alpha", 1.0)
         win.session.set_attr(m.id, "display", "shaded")
         run_f5_and_f6("shaded")
-        for rec in (r_f5, r_f6):
-            assert len(rec.calls) == 1
-            assert rec.calls[0]["mode"] == 0
-            assert rec.calls[0]["vcol"] is not None
-            assert rec.calls[0]["blend"] is False and rec.calls[0]["write_depth"] is True
+        shaded = [c for c in r_f5.static_calls if c["rgba"][3] > 0]
+        assert len(shaded) == 1 and r_f6.calls[0]["mode"] == 0
+        for c in (shaded[0], r_f6.calls[0]):
+            assert c["vcol"] is not None and c["blend"] is False and c["write_depth"] is True
 
         # 4) Camera projection texture mapping in F5 and F6
         win.session.set_attr(m.id, "texture_mapping", "camera_projection")
@@ -417,7 +416,7 @@ def test_materials_render_in_lineup_f5_and_orientation_f6(app, tmp_path, monkeyp
         # 5) Multi-material OBJ+MTL (opaque Kd + map_Kd UV + d=0.40 glass, opaque drawn before transparent)
         win.session.remove([m.id])
         mm = win.view3d_geometry.import_file(str(obj_multi), unit="cm")
-        assert mm.display == "transparent" and mm.alpha == pytest.approx(0.32)   # 3DE's import look
+        assert mm.show_polygons and mm.alpha == pytest.approx(0.32)   # 3DE's import look
         win.session.set_attrs([(mm.id, "display", "shaded"), (mm.id, "alpha", 1.0)])   # solid faces
         run_f5_and_f6("shaded")
         for tag, rec in (("F5", r_f5), ("F6", r_f6)):

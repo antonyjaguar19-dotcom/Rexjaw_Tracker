@@ -96,15 +96,15 @@ def test_orientation_persp_toggles_ortho_projection(win):
     assert not v.vc.is_ortho and win.reg["or.view.persp"].isChecked()
 
 
-def test_distortion_reset_matrix_creates_5x5_released_grid(win):
+def test_distortion_reset_matrix_creates_a_small_released_grid(win):
     win.reg["env.lens"].trigger()
     QApplication.processEvents()
     dw = win.distortion_window
     assert dw.matrix() is None
     win.reg["dg.reset_matrix"].trigger()
     m = dw.matrix()
-    assert m is not None and (m["cols"], m["rows"]) == (5, 5)
-    assert len(m["pts"]) == 25 and all(s == "released" for s in m["status"])
+    assert m is not None and (m["cols"], m["rows"]) == (4, 4)
+    assert len(m["pts"]) == 16 and all(s == "released" for s in m["status"])
     win.session.undo()
     assert dw.matrix() is None
 

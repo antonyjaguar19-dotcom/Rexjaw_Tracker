@@ -44,6 +44,7 @@ from rexjaw.core.scene import (
     PointGroup,
     Project,
     Track2D,
+    mesh_look,
 )
 
 __all__ = ["Session", "Project", "Camera", "Lens", "PointGroup", "Point", "Constraint", "Mesh",
@@ -55,7 +56,7 @@ _GROUP_BASE = {"camera": "Camera Group", "object": "Object Group", "mocap": "Moc
 
 # How 3DE draws a new or imported 3D model: Show Lines and Show Polygons on, colour
 # (0.22, 0.45, 0.65) at alpha 0.32, so it reads as lines over a faint fill.
-TDE_MODEL_LOOK = {"display": "transparent", "alpha": 0.32, "color": "#3873a6"}
+TDE_MODEL_LOOK = {"alpha": 0.32, "color": "#3873a6"}
 
 
 class Session:
@@ -170,11 +171,21 @@ class Session:
 
     def set_attr(self, node_id: str, attr: str, value: Any) -> None:
         """Set one attribute of a node (validated by its AttrSpec). Undoable."""
-        self.run(SetAttr(node_id, attr, value))
+        if attr == "display":               # an older script (see set_attrs)
+            self.set_attrs([(node_id, attr, value)], f"Set {attr}")
+        else:
+            self.run(SetAttr(node_id, attr, value))
 
     def set_attrs(self, edits: Iterable[tuple[str, str, Any]], label: str = "Edit") -> None:
         """Several (node_id, attr, value) edits as one undo step."""
-        cmds = [SetAttr(n, a, v) for n, a, v in edits]
+        cmds = []
+        for n, a, v in edits:
+            node = self.project.try_find(n) if a == "display" else None
+            if isinstance(node, Mesh):          # scripts from before Show Polygons / Alpha took over
+                look = mesh_look({"display": v, "alpha": node.alpha})
+                cmds += [SetAttr(n, k, x) for k, x in look.items() if getattr(node, k) != x]
+            else:
+                cmds.append(SetAttr(n, a, v))
         if cmds:
             self.run(Macro(label, cmds))
 
@@ -190,6 +201,7 @@ class Session:
         """Add a Mesh from a file path or "primitive:<cube|plane|...>". Undoable."""
         base = Path(source).stem if not source.startswith("primitive:") else source.split(":", 1)[1].title()
         m = Mesh(source=source, name=name or self.project.unique_name("mesh", base))
+        attrs = mesh_look(attrs)
         for k, v in TDE_MODEL_LOOK.items():       # 3DE's new model: lines over a faint blue fill
             attrs.setdefault(k, v)
         self._add(m, "", attrs)

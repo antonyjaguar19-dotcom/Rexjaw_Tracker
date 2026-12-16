@@ -12,14 +12,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                                QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from rexjaw.core.geometry import build, snap
 from rexjaw.core.geometry.loader import FILE_TYPES, load_file
 from rexjaw.core.geometry.mesh import INT_PARAMS, PRIMITIVE_PARAMS, PRIMITIVES
-from rexjaw.core.scene import MESH_DISPLAY
 from rexjaw.ui.view3d.context import get_context
 
 log = logging.getLogger("rexjaw.view3d")
@@ -131,11 +130,16 @@ class GeometryPanel(QWidget):
             return
         m = sel[0]
         s = self.ctx.session
-        disp = QComboBox()
-        disp.addItems(MESH_DISPLAY)
-        disp.setCurrentText(m.display)
-        disp.activated.connect(lambda _i: s.set_attr(m.id, "display", disp.currentText()))
-        self.form.addRow("Display", disp)
+        show = QWidget()
+        row = QHBoxLayout(show)
+        row.setContentsMargins(0, 0, 0, 0)
+        for attr, text in (("visible", "Model"), ("show_lines", "Lines"), ("show_polygons", "Polygons")):
+            box = QCheckBox(text)
+            box.setChecked(bool(getattr(m, attr)))
+            box.toggled.connect(lambda on, a=attr: s.set_attr(m.id, a, bool(on)))
+            row.addWidget(box)
+        row.addStretch(1)
+        self.form.addRow("Show", show)
         col = QPushButton(m.color)
         col.setStyleSheet(f"background: {m.color}; color: #0e0f0e;")
 
@@ -283,7 +287,7 @@ class Geometry:
                 r, g, b = 255, 255, 255
             attrs["color"] = f"#{r:02x}{g:02x}{b:02x}"
             # the material colours show in 3DE's faint fill; a material that is itself
-            # see-through keeps its own alpha. Set the model to Shaded for solid faces.
+            # see-through keeps its own alpha. Alpha 1 gives solid faces.
             if len(md.materials) > 1:
                 all_trans = all(mt.alpha < 0.999 for mt in md.materials)
                 attrs["alpha"] = float(np.clip(mat.alpha, 0.0, 1.0)) if all_trans else TDE_MODEL_LOOK["alpha"]
@@ -337,7 +341,7 @@ class Geometry:
         from rexjaw.core.commands import AddNode
         from rexjaw.core.scene import Mesh
 
-        m = Mesh(source=build.source_for(ids), name=p.unique_name("mesh", "Points mesh"), display="shaded",
+        m = Mesh(source=build.source_for(ids), name=p.unique_name("mesh", "Points mesh"),
                  group_id=gid, color="#8fd18f")
         self.ctx.session.batch("Mesh from points", [AddNode(m)])
         self.ctx.select_meshes([m.id])

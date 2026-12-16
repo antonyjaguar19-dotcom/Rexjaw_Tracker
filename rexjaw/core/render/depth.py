@@ -18,7 +18,7 @@ def depth_map(project, cam, frame: float, scale: int = 1) -> np.ndarray:
     Z = np.full((H, W), np.inf, np.float32)
     view = xform.camera_view(project, cam, float(frame), w, h)
     for m in project.meshes:
-        if getattr(m, "display", "") == "hidden":
+        if not getattr(m, "visible", True):
             continue
         md = try_mesh_data(project, m, frame)
         if md is None or not len(md.tris):

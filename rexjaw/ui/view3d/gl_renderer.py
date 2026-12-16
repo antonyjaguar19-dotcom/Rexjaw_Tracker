@@ -100,6 +100,7 @@ _WARP_VS = """
 #version 330 core
 layout(location = 0) in vec3 pos;
 layout(location = 1) in vec4 col;
+layout(location = 2) in vec4 vcol;
 uniform mat4 mv;            // model to camera space
 uniform vec4 intr;          // fx, fy, cx, cy (ideal plate pixels)
 uniform sampler2D warp;     // per grid node: plate pixel (rg), usable (b)
@@ -109,8 +110,12 @@ uniform vec4 to_ndc;        // ndc.xy = plate pixel * to_ndc.xy + to_ndc.zw
 uniform vec2 nf;            // near, far
 uniform int strict;         // lines: a vertex the lens model cannot place is unusable
 out vec4 gcol;
+out vec3 gcam;
+out vec4 gvcol;
 void main() {
     gcol = col;
+    gvcol = vcol;
+    gcam = (mv * vec4(pos, 1.0)).xyz;
     vec3 c = (mv * vec4(pos, 1.0)).xyz;
     float d = -c.z;
     if (d <= nf.x) { gcol.a = -1.0; gl_Position = vec4(0.0, 0.0, 0.0, 1.0); return; }
@@ -143,6 +148,27 @@ _DEPTH_FS = """
 #version 330 core
 out vec4 color;
 void main() { color = vec4(0.0); }
+"""
+# the same faces, shaded by _MESH_FS
+_WARP_SHADE_GS = """
+#version 330 core
+layout(triangles) in;
+layout(triangle_strip, max_vertices = 3) out;
+in vec4 gcol[];
+in vec3 gcam[];
+in vec4 gvcol[];
+out vec3 vpos;
+out vec4 vuv;
+out vec4 vc;
+void main() {
+    if (gcol[0].a < 0.0 || gcol[1].a < 0.0 || gcol[2].a < 0.0) return;
+    for (int i = 0; i < 3; i++) {
+        vpos = gcam[i]; vuv = vec4(0.0); vc = gvcol[i];
+        gl_Position = gl_in[i].gl_Position;
+        EmitVertex();
+    }
+    EndPrimitive();
+}
 """
 
 # Shared display transform (same shaper + 3D LUT as the 2D viewport).
@@ -347,6 +373,7 @@ class Renderer:
         self.comp = _compile(_IMG_VS, _COMP_FS)
         self.wline = None          # lines / depth through a lens grid: made on first use
         self.wtri = None
+        self.wshade = None
         self.warp_tex = None
         self.warp_key = None
         self.offscreen = None      # Offscreen, made on first use
@@ -491,19 +518,34 @@ class Renderer:
         self._state(depth, blend=True)
         GL.glDrawArrays(GL.GL_POINTS, 0, n)
 
-    def triangles_static(self, key, mvp, mv, make, rgba, write_depth: bool = True, blend: bool = False) -> None:
+    def triangles_static(self, key, mvp, mv, make, rgba, write_depth: bool = True, blend: bool = False,
+                         vcol=None, wu: dict | None = None) -> None:
         """Untextured triangles() for geometry that does not change between
-        draws: make() gives the (3n, 3) corners the first time `key` is seen."""
+        draws: make() gives the (3n, 3) corners the first time `key` is seen,
+        vcol() their colours. With `wu` they are placed through the lens grid
+        (set_warp first) instead of by `mvp`."""
         buf, n = self._static_buffer(("tris", key), make)
+        cbuf = self._static_buffer(("vcol", key), vcol)[0] if vcol is not None and n else None
         if n == 0:
             return
         self._bind_static(buf, (0.0, 0.0, 0.0, 0.0))        # location 1 = plate uv: none
-        GL.glDisableVertexAttribArray(2)
-        GL.glVertexAttrib4f(2, 0.0, 0.0, 0.0, 0.0)          # no vertex colours
-        p = self.mesh
-        GL.glUseProgram(p)
-        GL.glUniformMatrix4fv(self.u(p, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
-        GL.glUniformMatrix4fv(self.u(p, "mv"), 1, GL.GL_FALSE, _mat(mv))
+        if cbuf is None:
+            GL.glDisableVertexAttribArray(2)
+            GL.glVertexAttrib4f(2, 0.0, 0.0, 0.0, 0.0)      # no vertex colours
+        else:
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, cbuf)
+            GL.glEnableVertexAttribArray(2)                 # three floats: its alpha reads as 1
+            GL.glVertexAttribPointer(2, 3, GL.GL_FLOAT, GL.GL_FALSE, 12, ctypes.c_void_p(0))
+        if wu is None:
+            p = self.mesh
+            GL.glUseProgram(p)
+            GL.glUniformMatrix4fv(self.u(p, "mvp"), 1, GL.GL_FALSE, _mat(mvp))
+            GL.glUniformMatrix4fv(self.u(p, "mv"), 1, GL.GL_FALSE, _mat(mv))
+        else:
+            if self.wshade is None:
+                self.wshade = _compile(_WARP_VS, _MESH_FS, _WARP_SHADE_GS)
+            p = self.wshade
+            self._warp_uniforms(p, mv, wu, strict=False)
         GL.glUniform4f(self.u(p, "base"), *[float(x) for x in rgba])
         GL.glUniform1i(self.u(p, "textured"), 0)
         GL.glActiveTexture(GL.GL_TEXTURE1)

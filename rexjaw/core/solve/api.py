@@ -176,11 +176,14 @@ def evaluate_error(project, options: SolveOptions | None = None) -> float:
     opts.solve_focal = False
     opts.solve_distortion = []
     opts.solve_lens_center = opts.solve_rolling_shutter = opts.solve_stereo = False
+    from rexjaw.core.solve.initialize import place_infinite
+
     try:
         b = build_problem(project, opts)
     except ValueError:
         return float("nan")
     p, st = b.problem, b.state
+    place_infinite(p, st, b.has_value)
     obj_ok = b.obj_known
     ok = b.has_value[p.o_prow] & b.pt_known[p.o_pt]
     if len(p.objs):

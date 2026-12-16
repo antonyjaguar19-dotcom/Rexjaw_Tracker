@@ -9,7 +9,7 @@ from __future__ import annotations
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QMenu
 
-from rexjaw.ui.view3d.context import OVERLAY_MODES, get_context
+from rexjaw.ui.view3d.context import get_context
 
 _SHOW_2D = (("show_tracks", "2D tracks"), ("show_projected", "Projected points"),
             ("show_frustums", "Other camera cones"))
@@ -68,9 +68,13 @@ def build_menu(window, menu: QMenu) -> None:
         check(lm, label, getattr(s, key), flip(key))
 
     section("Geometry over the plate")
-    om = menu.addMenu(f"Display: {s.overlay_mode}")
-    for mode in OVERLAY_MODES:
-        check(om, mode.capitalize(), s.overlay_mode == mode, lambda mode=mode: ctx.set(overlay_mode=mode))
+    # what a model shows is its own Show Lines / Show Polygons / Alpha (3DE); these are for the whole view
+    names = {"off": "No 3D Models", "wireframe": "3D Models", "transparent": "3D Models, See-Through",
+             "projected": "Plate Projected on 3D Models"}
+    now = "wireframe" if s.overlay_mode == "shaded" else s.overlay_mode
+    om = menu.addMenu(f"Show: {names.get(now, now)}")
+    for mode, text in names.items():
+        check(om, text, now == mode, lambda mode=mode: ctx.set(overlay_mode=mode))
     wm = menu.addMenu(f"Wire opacity: {int(round(s.wire_opacity * 100))} %")
     for v in (1.0, 0.75, 0.5, 0.25):
         check(wm, f"{int(v * 100)} %", abs(s.wire_opacity - v) < 1e-6, lambda v=v: ctx.set(wire_opacity=v))

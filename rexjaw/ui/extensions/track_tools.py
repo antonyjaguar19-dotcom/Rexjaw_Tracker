@@ -37,6 +37,28 @@ from rexjaw.core.track.matcher import box_corners, box_matrix
 HIT = 7.0  # widget pixels
 
 
+class AltSelects:
+    """Alt+left for a plate tool that takes the mouse from the point tool: it
+    selects points as it does without that tool, and Alt+click beside every
+    point selects none."""
+
+    def _point_tool(self):
+        return getattr(getattr(self._window(), "track", None), "point_tool", None)
+
+    def _window(self):
+        raise NotImplementedError
+
+    def alt_press(self, e) -> bool:
+        t = self._point_tool()
+        return t is not None and t.alt_press(e)
+
+    def alt_move(self, e) -> None:
+        self._point_tool().alt_move(e)
+
+    def alt_release(self, e) -> None:
+        self._point_tool().alt_release(e)
+
+
 class _Geo:
     """Plate <-> widget mapping through the viewport (and its optional warp)."""
 

@@ -106,7 +106,7 @@ _OR = dict(edge_left=(("*lu.toggle_survey", "Toggle Survey"), ("*or.subdivide", 
                       None, ("or.local", "Local")),
            edge_right=(("or.center_origin", "Origin"), ("or.center_selected", "Center"), None,
                        ("or.view.front", "Front"), ("or.view.side", "Side"), ("or.view.top", "Top"), None,
-                       ("or.view.persp", "Persp")))
+                       ("or.view.persp", "Persp"), None, ("lineup.show_projected", "Projections")))
 
 # 3DE's Lineup window (extensions/windows_lineup.py builds the actions)
 _LU = dict(edge_left=(("*lu.trans_poses", "Trans Poses"), ("*lu.toggle_survey", "Toggle Survey"),
@@ -165,7 +165,8 @@ ENVIRONMENTS: tuple[Environment, ...] = (
                 edge_left=(("*dg.smart_reset", "Smart Reset"), ("*dg.image_warp", "Image Warp"),
                            ("*dg.animate", "Animate Distortion"), ("*dg.lookup", "2D Lookup Table"), None,
                            ("dg.enable_btn", "Enable Points"), ("dg.disable_btn", "Disable Points")),
-                edge_rows=(("bottom-center", (("dg.snap", "Snap"),)),),
+                edge_rows=(("bottom-center", (("dg.reset_matrix", "Reset Matrix"), ("dg.snap", "Snap"),
+                                             ("dg.auto_snap", "Auto Snap"))),),
                 edge_right=(("view.lens_undistort", "Undistort"), ("dg.full_frame", "Full Frame"))),
     Environment("Motion Curves", "Motion Curves", "", "Curve Editor and Deviation Browser large, the scene beside",
                 "single", ("perspective",), left=("dock.graph_editor", "dock.graph_editor2", "dock.deviation_browser"),

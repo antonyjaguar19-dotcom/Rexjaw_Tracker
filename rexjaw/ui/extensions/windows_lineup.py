@@ -325,7 +325,7 @@ class LineupWindow(ControlWindow):
     def center_models(self) -> None:
         """Keep the camera's direction, move it so the shown models fill the view."""
         cam = self.camera()
-        meshes = [m for m in self.project.meshes if m.display != "hidden" and self._mesh_shown(m)]
+        meshes = [m for m in self.project.meshes if m.visible and self._mesh_shown(m)]
         if cam is None or not meshes or self.ctx is None:
             self.message("Center Camera On 3D Models: add a camera and a 3D model first.")
             return

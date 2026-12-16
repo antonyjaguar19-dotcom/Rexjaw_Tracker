@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from rexjaw.core.commands import SetData
 from rexjaw.core.geometry import heavy, lineup, plate_proj, xform
+from rexjaw.ui.extensions.track_tools import AltSelects
 from rexjaw.ui.view3d.context import COMPARE_MODES, OVERLAY_MODES, get_context
 from rexjaw.ui.view3d.scene_draw import (display_data, draw_mesh_batches, effective_alpha, frustum_lines, grid_lines,
                                         grid_spacing, hex_rgba, scene_extent)
@@ -106,10 +107,8 @@ def _qlines(w, clip=None) -> list:
 
 
 def _polygons_shown(m) -> bool:
-    """A model draws its polygons over the plate when it is set to shaded or
-    transparent (and Show Polygons is on); a wireframe model draws lines only,
-    whatever display mode the view is in, as in 3DE."""
-    return (m.display in ("shaded", "transparent") and getattr(m, "show_polygons", True))
+    """3DE: a model's own Show Polygons decides, whatever mode the view is in."""
+    return bool(m.visible and m.show_polygons)
 
 
 class PlateOverlay:
@@ -389,7 +388,7 @@ class PlateOverlay:
         p.setBrush(QColor(255, 255, 255))
         p.setRenderHint(p.RenderHint.Antialiasing, True)
         for m in self.meshes():
-            if m.display == "hidden":
+            if not m.visible:
                 continue
             md = try_mesh_data(self.ctx.project, m, frame)
             if md is None or not len(md.tris):
@@ -411,20 +410,18 @@ class PlateOverlay:
         gpu = []            # (model, display data, rgba, width, hidden lines) drawn wholly on the GPU
         gpu_ok = self._gl_usable() and self._gpu_wire_ok(view)
         for m in self.meshes():
-            if m.display == "hidden":
+            if not m.visible:
                 continue
-            sel = m.id in self.ctx.mesh_selection
+            # 3DE: a selected model looks as it always does; the Object Browser shows the selection
             shaded_here = shaded_alpha is not None and _polygons_shown(m)
-            if not getattr(m, "show_lines", True) and not sel and (s.overlay_mode != "wireframe" or shaded_here):
+            if not getattr(m, "show_lines", True):
                 continue
             if gpu_ok:
                 md = display_data(self.ctx, m)
                 if len(md.edges):
                     a = shaded_alpha if shaded_here else alpha
-                    rgba = (1.0, 0.64, 0.24, 1.0) if sel else hex_rgba(m.color)[:3] + (
-                        a * max(0.0, min(1.0, float(s.wire_opacity))),)
-                    wd = max(0.5, float(s.wire_width))
-                    gpu.append((m, md, rgba, wd * 1.5 if sel else wd,
+                    rgba = hex_rgba(m.color)[:3] + (a * max(0.0, min(1.0, float(s.wire_opacity))),)
+                    gpu.append((m, md, rgba, max(0.5, float(s.wire_width)),
                                 bool(getattr(m, "hidden_lines", False)) and len(md.tris) > 0))
                     continue
             hide = self._gl_usable() and self._holdout(view, xf, m, occluders)
@@ -434,10 +431,8 @@ class PlateOverlay:
                 if not len(seg):
                     continue
             a = shaded_alpha if shaded_here else alpha
-            rgba = (1.0, 0.64, 0.24, 1.0) if sel else hex_rgba(m.color)[:3] + (
-                a * max(0.0, min(1.0, float(s.wire_opacity))),)
-            wd = max(0.5, float(s.wire_width))
-            layers.append((seg, rgba, wd * 1.5 if sel else wd))
+            rgba = hex_rgba(m.color)[:3] + (a * max(0.0, min(1.0, float(s.wire_opacity))),)
+            layers.append((seg, rgba, max(0.5, float(s.wire_width))))
         if gpu and not self._wire_gpu(p, xf, view, gpu):
             # the GPU path failed: draw those models the long way
             for m, _md, rgba, wd, hide in gpu:
@@ -1084,15 +1079,14 @@ class PlateOverlay:
             extra = {"viewport_px": (ww * dpr, wh * dpr),
                      "plate_rect": (x0 * dpr, y0 * dpr, x1 * dpr, y1 * dpr), "gain": 4.0}
             uv_cache = self.__dict__.setdefault("_uv_cache", {})
+            plain = mode != "projected" and not diff
             for m in self.meshes():
-                if m.display == "hidden" or not getattr(m, "show_polygons", True):
-                    continue
-                # the model's own setting wins over the view's display mode: a model set to
-                # wireframe shows no polygons (3DE: its Show Polygons toggle is off)
                 if not _polygons_shown(m):    # also in the projected and difference checks
                     continue
-                md = display_data(ctx, m)           # a lidar scan: its lighter copy
+                md = display_data(ctx, m)
                 if not len(md.tris):
+                    continue
+                if plain and self._shaded_gpu(r, GL, xf, view, m, md, mode):
                     continue
                 V = xform.apply(ctx.mesh_world(m), md.vertices)
                 _px, depth, front = plate_proj.project_vertices(view, V)
@@ -1121,8 +1115,7 @@ class PlateOverlay:
                     if mode == "projected" or diff:
                         tex_here = textured if (ref_img is not None and r.plate.upload(ref_img)) else 0
                         tuv = plate_proj.texture_coords(ref_view, V) if tex_here else None
-                        alpha = 1.0 if m.display != "transparent" else effective_alpha(
-                            m.display, float(getattr(m, "alpha", 1.0)))
+                        alpha = effective_alpha(m.alpha)
                         r.triangles(mvp, np.eye(4), P, tris, base[:3] + (alpha,), tuv, tex_here,
                                     write_depth=alpha >= 0.999, blend=alpha < 0.999, extra=extra)
                     else:
@@ -1131,7 +1124,7 @@ class PlateOverlay:
                         uv = md.uv if md.uv is not None and len(md.uv) == len(md.vertices) else None
                         draw_mesh_batches(
                             r, mvp, np.eye(4), P, tris,
-                            base_rgba=base, display=m.display,
+                            base_rgba=base,
                             mat_alpha=float(getattr(m, "alpha", 1.0)),
                             tex_mode=getattr(m, "texture_mapping", "none"),
                             uv_map=getattr(m, "uv_map", ""), uv=uv, vcols=vcols,
@@ -1161,6 +1154,50 @@ class PlateOverlay:
                 pass
             p.endNativePainting()
         return ok
+
+    def _shaded_gpu(self, r, GL, xf, view, m, md, mode) -> bool:
+        """Shaded polygons whose geometry lives on the GPU (uploaded once), so a
+        whole scan plays back: no per-vertex work on the CPU per frame. False for
+        a model with a texture or several materials."""
+        if (getattr(self, "_gpu_shade_broken", False) or m.texture_mapping != "none"
+                or (len(md.materials) > 1 and md.tri_material is not None and len(md.tri_material) == len(md.tris))):
+            return False
+        try:
+            M = np.asarray(view.world2cam, np.float64) @ self.ctx.mesh_world(m)
+            lo, hi = np.min(md.vertices, 0), np.max(md.vertices, 0)
+            corners = np.array([[x, y, z, 1.0] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+            d = -(corners @ M[2])
+            if d.max() <= 1e-6:
+                return True                          # wholly behind the camera
+            far = float(d.max()) * 1.5 + 1e-3
+            near = max(far * 1e-5, 1e-4)
+            alpha = effective_alpha(m.alpha, "transparent" if mode == "transparent" else None)
+            idx = np.asarray(md.tris).reshape(-1)
+            cols = (lambda: np.asarray(md.colors, np.float32)[idx, :3]) if (
+                m.vertex_colors and md.colors is not None and len(md.colors) == len(md.vertices)) else None
+            P = wu = None
+            if self._pinhole(view):
+                P = self._plate_projection(xf, view, near, far) @ M
+            else:
+                gkey, grid, dom, _cell = self._lens_grid(view)
+                r.set_warp(gkey, grid)
+                sx, sy, ww, wh = float(xf.sx), float(xf.sy), float(xf.ww), float(xf.wh)
+                wu = {"intr": (view.fx, view.fy, view.cx, view.cy), "dom": dom, "near": near, "far": far,
+                      "to_ndc": (2 * sx / ww, -2 * sy / wh, -2 * sx * float(xf.cx) / ww, 2 * sy * float(xf.cy) / wh)}
+            if m.culling != "off":
+                GL.glEnable(GL.GL_CULL_FACE)
+                GL.glCullFace(GL.GL_BACK if m.culling == "back" else GL.GL_FRONT)
+            try:
+                r.triangles_static((m.id, id(md), len(md.tris)), P, M, lambda: np.asarray(md.vertices, np.float32)[idx],
+                                   hex_rgba(m.color)[:3] + (alpha,), write_depth=alpha >= 0.999, blend=alpha < 0.999,
+                                   vcol=cols, wu=wu)
+            finally:
+                GL.glDisable(GL.GL_CULL_FACE)
+            return True
+        except Exception:
+            log.exception("Plate overlay GPU shading failed; projecting on the CPU")
+            self._gpu_shade_broken = True
+            return False
 
     def _frame_image(self, frame):
         cam = self.ctx.camera()
@@ -1221,11 +1258,14 @@ class LineupPick3D:
                 r.points(view.vc.mvp(), X, (1.0, 0.82, 0.24, 1.0), 12.0, depth=False)
 
 
-class LineupPlateTool:
+class LineupPlateTool(AltSelects):
     """2D viewport tool while lineup mode is on."""
 
     def __init__(self, lu: "Lineup"):
         self.lu = lu
+
+    def _window(self):
+        return self.lu.w
 
     def press(self, e, ix, iy) -> bool:
         if e is not None and e.button() != Qt.LeftButton:

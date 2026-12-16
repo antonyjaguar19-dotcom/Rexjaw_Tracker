@@ -28,19 +28,9 @@ POINT_3D_RGB = {
 _log = logging.getLogger("rexjaw.view3d")
 
 
-def mesh_uses_gl(m) -> bool:
-    """True when a mesh has surface shading, transparency, vertex colours, or texture mapping."""
-    return (getattr(m, "display", "wireframe") in ("shaded", "transparent")
-            or bool(getattr(m, "vertex_colors", False))
-            or getattr(m, "texture_mapping", "none") != "none"
-            or float(getattr(m, "alpha", 1.0)) < 0.999)
-
-
-def effective_alpha(display: str, mat_alpha: float = 1.0, overlay_mode: str | None = None) -> float:
-    """Effective surface opacity without double-multiplying transparent display mode with mat_alpha."""
+def effective_alpha(mat_alpha: float = 1.0, overlay_mode: str | None = None) -> float:
+    """How solid a model's polygons are: its Alpha, held down in the see-through view."""
     a = float(np.clip(mat_alpha, 0.0, 1.0))
-    if display == "transparent" and a >= 0.999:
-        a = 0.35
     if overlay_mode == "transparent":
         a = min(a, 0.4) if a < 0.999 else 0.4
     return a
@@ -84,12 +74,12 @@ def has_alpha_channel(img: np.ndarray | None) -> bool:
     return img is not None and img.ndim == 3 and img.shape[2] >= 4 and bool(np.min(img[..., 3]) < 0.999)
 
 
-def material_batches(tris: np.ndarray, base_rgba: tuple, display: str, mat_alpha: float,
+def material_batches(tris: np.ndarray, base_rgba: tuple, mat_alpha: float,
                      tex_mode: str, uv_map: str, materials, tri_material: np.ndarray | None,
                      overlay_mode: str | None = None) -> list[tuple[np.ndarray, tuple, float, str, str]]:
     """Split triangles into (tris, rgba, alpha, tex_mode, uv_map) batches, opaque before transparent."""
     if not materials or tri_material is None or len(tri_material) != len(tris) or len(materials) <= 1:
-        return [(tris, base_rgba, effective_alpha(display, mat_alpha, overlay_mode), tex_mode, uv_map)]
+        return [(tris, base_rgba, effective_alpha(mat_alpha, overlay_mode), tex_mode, uv_map)]
     tm = np.asarray(tri_material, np.int32)
     _, first_pos = np.unique(tm, return_index=True)
     order = tm[np.sort(first_pos)]
@@ -107,12 +97,12 @@ def material_batches(tris: np.ndarray, base_rgba: tuple, display: str, mat_alpha
             if mt.map_kd and (r, g, b) == (0.0, 0.0, 0.0):
                 r, g, b = 1.0, 1.0, 1.0
             b_rgba = (float(r), float(g), float(b), 1.0)
-            b_alpha = effective_alpha(display, float(mt.alpha) * float(mat_alpha), overlay_mode)
+            b_alpha = effective_alpha(float(mt.alpha) * float(mat_alpha), overlay_mode)
             b_map = uv_map if user_override_map else mt.map_kd
             b_tex = tex_mode if (tex_mode != "uv" or b_map) else "none"
         else:
             b_rgba = base_rgba
-            b_alpha = effective_alpha(display, mat_alpha, overlay_mode)
+            b_alpha = effective_alpha(mat_alpha, overlay_mode)
             b_tex, b_map = tex_mode, uv_map
         item = (sub, b_rgba, b_alpha, b_tex, b_map)
         (opaque if b_alpha >= 0.999 else trans).append(item)
@@ -120,7 +110,7 @@ def material_batches(tris: np.ndarray, base_rgba: tuple, display: str, mat_alpha
 
 
 def draw_mesh_batches(r, mvp, mv, verts: np.ndarray, tris: np.ndarray, *,
-                      base_rgba: tuple, display: str, mat_alpha: float,
+                      base_rgba: tuple, mat_alpha: float,
                       tex_mode: str, uv_map: str, uv: np.ndarray | None,
                       vcols: np.ndarray | None, materials, tri_material: np.ndarray | None,
                       uv_cache: dict, proj_view=None, proj_view_fn=None, plate_img_fn=None,
@@ -128,7 +118,7 @@ def draw_mesh_batches(r, mvp, mv, verts: np.ndarray, tris: np.ndarray, *,
     """Draw shaded/textured/vertex-colored mesh batches through a Renderer cleanly."""
     from rexjaw.core.geometry import plate_proj
 
-    batches = material_batches(tris, base_rgba, display, mat_alpha, tex_mode, uv_map,
+    batches = material_batches(tris, base_rgba, mat_alpha, tex_mode, uv_map,
                                materials, tri_material, overlay_mode=overlay_mode)
     tuv_uv = uv_texcoords(uv)
     lin = getattr(r, "lut", None) is not None
@@ -169,7 +159,6 @@ class MeshItem:
     tris: np.ndarray
     edges: np.ndarray
     rgba: tuple
-    display: str
     selected: bool = False
     key: tuple = ()            # same key = same world geometry: the GPU keeps it (gl_renderer)
     style: dict = field(default_factory=dict)   # Attribute Editor rendering: alpha, show_*, culling, ...
@@ -298,10 +287,13 @@ def display_data(ctx, mesh, scale: int = 1):
     `scale` times the plate overlay's budget (they keep geometry on the GPU).
     While the footage plays, the plate overlay (scale 1) uses a lighter copy
     still, so a lidar scan keeps up with the plate; the full copy is back as
-    soon as playback stops."""
+    soon as playback stops. A model with Keep Full Resolution on is always drawn
+    whole, also while playing."""
     from rexjaw.core.geometry import heavy
 
     md = ctx.mesh_data(mesh)
+    if getattr(mesh, "full_res", False):
+        return md
     b = display_budget(ctx)
     if b > 0 and scale == 1:
         pb = getattr(getattr(ctx, "window", None), "playback", None)
@@ -515,7 +507,7 @@ def build_scene(ctx, vcam=None) -> DrawList:
         from rexjaw.core.geometry.geo import is_geo
 
         for m in proj.meshes:
-            if m.display == "hidden":
+            if not m.visible:
                 continue
             mode = geo_mode if is_geo(m) else model_mode   # Show Geo / Show 3D Models
             if mode == "none" or (mode == "current" and vo is not None and not in_current(m.group_id)):
@@ -558,6 +550,6 @@ def build_scene(ctx, vcam=None) -> DrawList:
             else:
                 edges = md.edges
             dl.meshes.append(MeshItem(m.id, v, tris, edges, hex_rgba(m.color),
-                                      m.display, m.id in ctx.mesh_selection,
+                                      m.id in ctx.mesh_selection,
                                       (m.id, id(md), len(md.vertices), W.tobytes(), q, style["proxy"]), style))
     return dl

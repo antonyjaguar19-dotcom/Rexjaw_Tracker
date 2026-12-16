@@ -7,7 +7,8 @@ Stored in ``Project.extra["dgrid"][camera_id]``::
     {"frames": {"<frame>": {"cols": C, "rows": R,
                             "pts": [[x, y], ...],          # plate px, row by row (R * C)
                             "status": ["released" | "manual" | "auto", ...],
-                            "enabled": [true, ...]}}}
+                            "enabled": [true, ...],
+                            "fit": true}}}                 # still the small start grid
 
 Point (i, j) (column i, row j) sits on chart corner (i, j): its chart
 coordinates are (i, j) in squares. "released" points have not been placed
@@ -52,7 +53,8 @@ def _clean(m: dict) -> dict:
     n = m["cols"] * m["rows"]
     return {"cols": int(m["cols"]), "rows": int(m["rows"]),
             "pts": np.asarray(m["pts"], float).reshape(n, 2).tolist(),
-            "status": list(m["status"])[:n], "enabled": [bool(e) for e in m["enabled"]][:n]}
+            "status": list(m["status"])[:n], "enabled": [bool(e) for e in m["enabled"]][:n],
+            **({"fit": True} if m.get("fit") else {})}
 
 
 def regular(cols: int, rows: int, w: float, h: float, margin: float = 0.1) -> dict:
@@ -63,6 +65,74 @@ def regular(cols: int, rows: int, w: float, h: float, margin: float = 0.1) -> di
     n = cols * rows
     return {"cols": cols, "rows": rows, "pts": np.stack([gx.ravel(), gy.ravel()], 1).tolist(),
             "status": ["released"] * n, "enabled": [True] * n}
+
+
+SMALL = 4          # points a side of the start grid: three squares
+
+
+def small(w: float, h: float) -> dict:
+    """The start grid: three by three squares in the middle of the image. It is
+    moved and its corners are pulled onto a few squares of the chart (`fit`),
+    then rows and columns are added outwards."""
+    step = 0.06 * min(w, h)
+    k = (np.arange(SMALL) - (SMALL - 1) / 2) * step
+    gx, gy = np.meshgrid(w / 2 + k, h / 2 + k)
+    n = SMALL * SMALL
+    return {"cols": SMALL, "rows": SMALL, "pts": np.stack([gx.ravel(), gy.ravel()], 1).tolist(),
+            "status": ["released"] * n, "enabled": [True] * n, "fit": True}
+
+
+def corners(m: dict) -> list[int]:
+    """Indices of the outer corners: top left, top right, bottom right, bottom left."""
+    c, r = int(m["cols"]), int(m["rows"])
+    return [0, c - 1, c * r - 1, c * (r - 1)]
+
+
+def outline(m: dict) -> np.ndarray:
+    return np.asarray(m["pts"], float)[corners(m)]
+
+
+def inside(m: dict, xy) -> bool:
+    import cv2
+
+    return cv2.pointPolygonTest(outline(m).astype(np.float32).reshape(-1, 1, 2),
+                                (float(xy[0]), float(xy[1])), False) >= 0
+
+
+def set_corner(m: dict, k: int, xy) -> dict:
+    """Pull outer corner `k` (of corners()) to `xy`; the others stay and the grid
+    between them follows in perspective. On the start grid the points in between
+    are laid out evenly again. Every point that moved counts as not placed."""
+    import cv2
+
+    src = outline(m)
+    dst = src.copy()
+    dst[k] = xy
+    P = np.asarray(m["pts"], float)
+    if m.get("fit"):
+        c, r = m["cols"] - 1, m["rows"] - 1
+        src = np.array([[0, 0], [c, 0], [c, r], [0, r]], float)
+        gx, gy = np.meshgrid(np.arange(c + 1), np.arange(r + 1))
+        P = np.stack([gx.ravel(), gy.ravel()], 1).astype(float)
+    side = np.roll(dst, -1, 0) - dst
+    nxt = np.roll(side, -1, 0)
+    turn = (side[:, 0] * nxt[:, 1] - side[:, 1] * nxt[:, 0]).tolist()
+    if min(turn) <= 1e-6 < max(turn) or max(abs(t) for t in turn) < 1e-6:
+        return m                                        # folded over itself: no such view of a chart
+    H = cv2.getPerspectiveTransform(src.astype(np.float32), dst.astype(np.float32))
+    Q = cv2.perspectiveTransform(P.reshape(-1, 1, 2), H).reshape(-1, 2)
+    out = copy.deepcopy(m)
+    out["pts"] = Q.tolist()
+    out["status"] = ["released"] * len(Q)
+    return out
+
+
+def shift(m: dict, dx: float, dy: float) -> dict:
+    """The whole grid moved; its points are no longer on their corners."""
+    out = copy.deepcopy(m)
+    out["pts"] = (np.asarray(m["pts"], float) + (dx, dy)).tolist()
+    out["status"] = ["released"] * len(out["pts"])
+    return out
 
 
 def grid(m: dict) -> np.ndarray:
@@ -81,13 +151,25 @@ def _pack(P: np.ndarray, S: np.ndarray, E: np.ndarray) -> dict:
 
 def add_side(m: dict, side: str) -> dict:
     """Add Points: one more column (left / right) or row (top / bottom),
-    continued from the two nearest ones."""
+    continued from the nearest ones."""
     P, S, E = grid(m), _arr(m, "status"), _arr(m, "enabled")
+
+    def after(a, b, c, placed) -> np.ndarray:
+        """The line after a, b, c (a outermost): where all three sit on the chart it
+        follows how the spacing changes (perspective, lens bend)."""
+        line = 2 * a - b
+        if c is not None:
+            line[placed] = (3 * a - 3 * b + c)[placed]
+        return line
+
+    on = S != "released"
     if side in ("left", "right"):
         if P.shape[1] < 2:
             return m
-        a, b = (P[:, 0], P[:, 1]) if side == "left" else (P[:, -1], P[:, -2])
-        new = (2 * a - b)[:, None]
+        i = (0, 1, 2) if side == "left" else (-1, -2, -3)
+        three = P.shape[1] > 2
+        new = after(P[:, i[0]], P[:, i[1]], P[:, i[2]] if three else None,
+                    on[:, list(i)].all(1) if three else None)[:, None]
         nS, nE = np.full((P.shape[0], 1), "released", object), np.ones((P.shape[0], 1), bool)
         P = np.concatenate([new, P] if side == "left" else [P, new], 1)
         S = np.concatenate([nS, S] if side == "left" else [S, nS], 1)
@@ -95,8 +177,9 @@ def add_side(m: dict, side: str) -> dict:
     else:
         if P.shape[0] < 2:
             return m
-        a, b = (P[0], P[1]) if side == "top" else (P[-1], P[-2])
-        new = (2 * a - b)[None]
+        i = (0, 1, 2) if side == "top" else (-1, -2, -3)
+        three = P.shape[0] > 2
+        new = after(P[i[0]], P[i[1]], P[i[2]] if three else None, on[list(i)].all(0) if three else None)[None]
         nS, nE = np.full((1, P.shape[1]), "released", object), np.ones((1, P.shape[1]), bool)
         P = np.concatenate([new, P] if side == "top" else [P, new], 0)
         S = np.concatenate([nS, S] if side == "top" else [S, nS], 0)
@@ -158,11 +241,25 @@ def spacing(m: dict) -> float:
     return float(np.median(np.concatenate(d))) if d else 20.0
 
 
+def _on_corner(g: np.ndarray, q, r: float) -> bool:
+    """Is there a chart corner at `q`? Round a corner (squares meeting, lines
+    crossing) the brightness is the same on opposite sides and changes on the
+    way; round an edge it is not the same, on a flat spot nothing changes."""
+    a = np.arange(32) * (2 * np.pi / 32)
+    x = np.clip(np.round(q[0] - 0.5 + r * np.cos(a)).astype(int), 0, g.shape[1] - 1)
+    y = np.clip(np.round(q[1] - 0.5 + r * np.sin(a)).astype(int), 0, g.shape[0] - 1)
+    v = g[y, x].astype(float)
+    if v.std() < 4.0:
+        return False
+    even, odd = (v[:16] + v[16:]) / 2, (v[:16] - v[16:]) / 2
+    return bool(even.std() > 1.5 * np.sqrt(np.mean(odd ** 2)))
+
+
 def snap(m: dict, img: np.ndarray, idx=None, noise: float = 0.2) -> tuple[dict, int]:
     """Snap: move matrix points onto the chart corner nearest to them
     (sub-pixel corner refinement). A point that would move further than
-    `noise` times the matrix spacing is left where it is. Returns the matrix
-    and how many points snapped."""
+    `noise` times the matrix spacing, or lands where there is no corner, is
+    left where it is. Returns the matrix and how many points snapped."""
     import cv2
 
     from rexjaw.core.lens.calib_grid import to_gray8
@@ -185,6 +282,8 @@ def snap(m: dict, img: np.ndarray, idx=None, noise: float = 0.2) -> tuple[dict, 
     for i, q, p0 in zip(idx, Q, P.reshape(-1, 2) + 0.5):
         h, w = g.shape[:2]
         if not (0 <= q[0] < w and 0 <= q[1] < h) or np.linalg.norm(q - p0) > max(1.0, noise * sp * 2.5):
+            continue
+        if not _on_corner(g, q, max(3.0, 0.2 * sp)):
             continue
         m["pts"][i] = [float(q[0]), float(q[1])]
         m["status"][i] = "auto"

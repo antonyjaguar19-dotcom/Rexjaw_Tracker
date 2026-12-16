@@ -96,6 +96,43 @@ def _gauge_terms(p: Problem, st: State, ra: int, rb: int | None):
     return out
 
 
+def place_infinite(p: Problem, st: State, rows_ok=None) -> np.ndarray:
+    """Turn the PX of every infinitely distant point into the direction its
+    tracks point in (the mean over the frames in `rows_ok`), p.scale long, and
+    switch the problem to directions. Returns which points got one."""
+    got = np.zeros(len(st.PX), bool)
+    p.inf_on = True
+    if not p.pt_inf.any():
+        return got
+    obs = np.nonzero(p.pt_inf[p.o_pt])[0]
+    if rows_ok is not None:
+        obs = obs[np.asarray(rows_ok, bool)[p.o_prow[obs]]]
+    if not len(obs):
+        return got
+    R, _C, intr = p.poses(st, obs)
+    uv = p.o_ideal[obs]
+    ray = np.stack([(uv[:, 0] - intr[:, 2]) / intr[:, 0], -(uv[:, 1] - intr[:, 3]) / intr[:, 1],
+                    -np.ones(len(obs))], 1)
+    d = np.einsum("nij,nj->ni", R, ray / np.linalg.norm(ray, axis=1, keepdims=True))
+    acc = np.zeros_like(st.PX)
+    np.add.at(acc, p.o_pt[obs], np.where(np.isfinite(d), d, 0.0))
+    n = np.linalg.norm(acc, axis=1)
+    got = n > 1e-9
+    st.PX[got] = acc[got] / n[got, None] * p.scale
+    return got
+
+
+def infinite_as_positions(p: Problem, st: State, rows_ok, depth: float) -> None:
+    """Back from directions to positions `depth` away from the cameras: the
+    frame by frame start works with positions only."""
+    p.inf_on = False
+    if p.pt_inf.any():
+        rows = np.nonzero(rows_ok)[0]
+        C = np.mean([row_pose(p, st, int(r))[1] for r in rows], 0) if len(rows) else np.zeros(3)
+        X = st.PX[p.pt_inf]
+        st.PX[p.pt_inf] = C + X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-300) * depth
+
+
 class Grower:
     """Incremental reconstruction of one camera group as seen by some cameras."""
 
@@ -236,7 +273,8 @@ class Grower:
             set_row_pose(p, st, row, R, C, near=None if nb is None else st.CH[nb, 3:6])
             self.reg[row] = True
             return True
-        if len(os_) < 6:
+        # far points say nothing about the position: a frame needs near ones too
+        if len(os_) < 6 or np.count_nonzero(~p.is_far(p.o_pt[os_])) < 3:
             return False
         X = st.PX[p.o_pt[os_]]
         uv = self.uv(os_)

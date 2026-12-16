@@ -2,6 +2,7 @@
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from rexjaw.core.adjust import params as P
@@ -119,6 +120,27 @@ def test_bad_settings():
     lens = s.project.lenses[0]
     with pytest.raises(ValueError):
         run_adjustment(s.project, AdjustSettings([ParamRange(f"{lens.id}:focal_mm", 30, 20, 60, 11, False)]))
-    with pytest.raises(ValueError):
-        run_adjustment(s.project, AdjustSettings([ParamRange(f"{lens.id}:focal_mm", 30, 20, 60, 300),
-                                                  ParamRange(f"{lens.id}:center_x", 0, -1, 1, 300)]))
+
+
+def test_a_huge_brute_force_starts_and_stop_keeps_the_best(shot):
+    """3DE never refuses a run: it takes long, and Stop keeps what was found."""
+    s, _ = shot
+    lens = s.project.lenses[0]
+    st = AdjustSettings([ParamRange(f"{lens.id}:focal_mm", 30, 20, 60, 300),
+                         ParamRange(f"{lens.id}:center_x", 0, -1, 1, 300)], mode="brute")
+    seen = []
+    res = run_adjustment(s.project, st, progress=lambda done, total, *_a: seen.append((done, total)),
+                         cancel=lambda: len(seen) >= 12)
+    assert res.cancelled and res.best is not None and res.best.ok
+    assert seen[-1][1] >= 90000 and res.tried >= 1
+    assert res.best.error == min(t.error for t in res.trials if t.ok)
+
+
+def test_brute_force_grid_is_complete_and_coarse_first():
+    from rexjaw.core.adjust.search import grid_sets
+
+    grids = [np.linspace(0, 1, 20), np.linspace(0, 1, 9), np.linspace(0, 1, 13)]
+    sets = [tuple(v.values()) for v in grid_sets(["a", "b", "c"], grids)]
+    assert len(sets) == len(set(sets)) == 20 * 9 * 13
+    first = np.array(sets[:40])
+    assert (first.max(0) - first.min(0)).min() > 0.5        # the early ones span the whole range

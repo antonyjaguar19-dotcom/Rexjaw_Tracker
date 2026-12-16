@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import threading
+import time
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
@@ -62,6 +63,8 @@ from rexjaw.ui.qt_safe import top_level_widgets
 log = logging.getLogger("rexjaw.adjust")
 
 LIVE_ROWS = 100
+LIVE_TRIALS = 5000            # samples drawn while a run is on (the best ones of a long run)
+LONG_RUN = 20000              # trials: the estimate says that Adaptive needs far fewer
 PARAM_COLS = ("On", "Parameter", "Current", "Method", "Range", "Min", "Max", "Steps")
 COL_ON, COL_NAME, COL_CURRENT, COL_METHOD, COL_RANGE, COL_MIN, COL_MAX, COL_STEPS = range(8)
 
@@ -74,7 +77,7 @@ DEV_SLIDER_SCALE = 100.0   # slider integer = px * 100 (0.10 .. 100.00 px)
 
 
 class _Bridge(QObject):
-    progress = Signal(int, int, object)     # done, total, best trial
+    progress = Signal(str, str, object)     # done, total, best trial
     finished = Signal(object, object)       # result, error
 
 
@@ -151,6 +154,15 @@ class ErrorChart(QWidget):
         p.drawText(QRectF(r.right() - 120, r.bottom() + 2, 120, 20), Qt.AlignRight, f"{x1:.4g}")
         p.drawText(QRectF(0, r.top() - 6, 44, 16), Qt.AlignRight, f"{e1:.3g}")
         p.drawText(QRectF(0, r.bottom() - 10, 44, 16), Qt.AlignRight, "0 px")
+
+
+def time_left(seconds: float) -> str:
+    """"40 s", "12 min", "3.5 h", "9 days", "2,000 years"."""
+    for size, unit in ((365.25 * 86400, "years"), (86400, "days"), (3600, "h"), (60, "min")):
+        if seconds >= 2 * size or (size == 3600 and seconds >= size):
+            v = seconds / size
+            return f"{v:,.1f} {unit}" if v < 10 and unit == "h" else f"{v:,.0f} {unit}"
+    return f"{seconds:.0f} s"
 
 
 def _sample_color(frac: float) -> QColor:
@@ -845,6 +857,7 @@ class AdjustWindow(QWidget):
         self.b_measure = QPushButton("Measure current error")
         self.b_measure.clicked.connect(self.measure)
         self.estimate = QLabel("")
+        self.estimate.setWordWrap(True)
         trow.addWidget(self.refine)
         trow.addWidget(self.use_panel)
         trow.addWidget(QLabel("Processes"))
@@ -1334,8 +1347,13 @@ class AdjustWindow(QWidget):
             from rexjaw.core.adjust.search import plan
 
             n = plan(AdjustSettings(r, mode=mode, rounds=self.rounds.value()))
-        self.estimate.setText(f"{n} trial{'s' if n != 1 else ''}"
-                              + (" + refinement" if mode != "straight" and self.polish.isChecked() else ""))
+        text = (f"{n:,} trial{'s' if n != 1 else ''}"
+                + (" + refinement" if mode != "straight" and self.polish.isChecked() else ""))
+        if n > LONG_RUN:
+            few = plan(AdjustSettings([dataclasses.replace(p, method="adaptive") for p in r], mode="adaptive",
+                                      rounds=self.rounds.value()))
+            text += f" - long run: Stop keeps the best so far, Adaptive All needs about {few:,}"
+        self.estimate.setText(text)
 
     # ------------------------------------------------------------------- net & modal
     def _refresh_net_stats(self, active: bool = False) -> None:
@@ -1423,6 +1441,7 @@ class AdjustWindow(QWidget):
         self._stop.clear()
         self.result = None
         self._live = []
+        self._t_first = None
         self._prompt_on_finish = (not wait) if prompt is None else bool(prompt)
         for b in (self.b_brute, self.b_adjust, self.b_none, self.b_every, self.b_remove_all,
                   self.b_apply_best, self.b_apply_row):
@@ -1435,12 +1454,18 @@ class AdjustWindow(QWidget):
         self.bar.setRange(0, 0)
         self.status.setText("Starting worker processes...")
 
+        def on_trial(done, total, trial, best) -> None:
+            from rexjaw.core.adjust.search import keep_best
+
+            self._live.append(trial)
+            self._live = keep_best(self._live, LIVE_TRIALS)
+            # the counts go as text: a brute force grid can pass a signal's 32 bit integers
+            self.bridge.progress.emit(str(done), str(total), best)
+
         def run():
             from rexjaw.core.adjust.search import run_adjustment
             try:
-                res = run_adjustment(project, st, progress=lambda d, n, t, b: (self._live.append(t),
-                                                                               self.bridge.progress.emit(d, n, b)),
-                                     cancel=self._stop.is_set)
+                res = run_adjustment(project, st, progress=on_trial, cancel=self._stop.is_set)
                 self.bridge.finished.emit(res, None)
             except Exception as exc:
                 self.bridge.finished.emit(None, exc)
@@ -1459,11 +1484,18 @@ class AdjustWindow(QWidget):
             self._stop.set()
             self.status.setText("Stopping...")
 
-    def _progress(self, done: int, total: int, best) -> None:
-        self.bar.setRange(0, max(total, done))
-        self.bar.setValue(done)
+    def _progress(self, done: str, total: str, best) -> None:
+        done, total = int(done), int(total)
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(int(1000 * done / max(total, done, 1)))
         b = f", best {best.error:.4f} px" if best is not None else ""
-        self.status.setText(f"{done} / {total} trials{b}")
+        if self._t_first is None:
+            self._t_first = (time.perf_counter(), done)
+        t0, d0 = self._t_first
+        left = ""
+        if done - d0 >= 10:
+            left = ", " + time_left((time.perf_counter() - t0) / (done - d0) * max(0, total - done)) + " left"
+        self.status.setText(f"{done:,} / {total:,} trials{left}{b}")
         self._dirty_results = True
 
     def _flush_results(self) -> None:
@@ -1493,7 +1525,7 @@ class AdjustWindow(QWidget):
         self._show(res)
         b = res.best
         failed = sum(not t.ok for t in res.trials)
-        msg = (f"{'Stopped' if res.cancelled else 'Done'}: {len(res.trials)} trials in {res.seconds:.1f} s"
+        msg = (f"{'Stopped' if res.cancelled else 'Done'}: {res.tried or len(res.trials):,} trials in {res.seconds:.1f} s"
                + (f", best {b.error:.4f} px" if b else ", no trial solved")
                + (f", {failed} failed" if failed else ""))
         if res.messages:

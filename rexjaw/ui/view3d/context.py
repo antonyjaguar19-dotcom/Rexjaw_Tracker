@@ -210,7 +210,7 @@ class View3DContext(QObject):
         pts = [q.id for q in p.points() if q.solved] if s.select_tracks else []
         mids: list[str] = []
         for m in p.meshes:
-            if m.display == "hidden":
+            if not m.visible:
                 continue
             if is_geo(m):
                 if self.allow_geo:
@@ -332,17 +332,21 @@ class View3DContext(QObject):
         return len(ids)
 
     def show_meshes(self, display: str, every: bool = False) -> None:
-        """Display mode of the selected models (all of them when none is selected)."""
+        """"wireframe" (Show Lines only), "shaded" (Show Polygons) or "hidden", for the
+        selected models (all of them when none is selected)."""
+        look = {"wireframe": {"visible": True, "show_lines": True, "show_polygons": False},
+                "shaded": {"visible": True, "show_polygons": True}, "hidden": {"visible": False}}[display]
         ms = [] if every else self.selected_meshes()
-        self.session.set_attrs([(m.id, "display", display) for m in (ms or self.project.meshes)
-                                if m.display != display], label="Model display")
+        edits = [(m.id, k, v) for m in (ms or self.project.meshes) for k, v in look.items() if getattr(m, k) != v]
+        if edits:
+            self.session.set_attrs(edits, label="Model display")
 
     def hide_selected(self) -> None:
         if self.selected_meshes():
             self.show_meshes("hidden")
 
     def show_hidden_meshes(self) -> int:
-        cmds = [(m.id, "display", "shaded") for m in self.project.meshes if m.display == "hidden"]
+        cmds = [(m.id, "visible", True) for m in self.project.meshes if not m.visible]
         if cmds:
             self.session.set_attrs(cmds, label="Show hidden models")
         return len(cmds)

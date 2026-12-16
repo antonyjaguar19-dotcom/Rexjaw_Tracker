@@ -137,7 +137,7 @@ class ObjectBrowser(QWidget):
             if is_geo(m):
                 self._item(subs[gid]["geo"], m, self._geo_state(p, m))
             else:
-                self._item(subs[gid]["models"], m, "hidden" if m.display == "hidden" else "")
+                self._item(subs[gid]["models"], m, "" if m.visible else "hidden")
         owners = {pt.id: g for g in p.groups for pt in g.points}   # a constraint may name a deleted point
         for c in p.constraints:
             g = next((owners[i] for i in c.point_ids if i in owners), None)

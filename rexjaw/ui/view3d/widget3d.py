@@ -327,20 +327,19 @@ class View3DWidget(QOpenGLWidget):
 
                 GL.glEnable(GL.GL_CULL_FACE)
                 GL.glCullFace(GL.GL_BACK if cull == "back" else GL.GL_FRONT)
-            if st.get("hidden_lines") and len(m.tris) and m.display not in ("shaded", "transparent"):
+            if st.get("hidden_lines") and len(m.tris) and not st.get("polygons", True):
                 bg = (0.16, 0.17, 0.19, 1.0)        # Hidden Lines: faces in the background hide lines behind
                 r.triangles(mvp, view, m.verts, m.tris, bg, None, 0)
             tex, vcols = st.get("texture", "none"), st.get("vcolors")
             mats, tri_mat = st.get("materials") or (), st.get("tri_material")
             mat_alpha = float(st.get("alpha", 1.0))
             multi_mat = len(mats) > 1 and tri_mat is not None and len(tri_mat) == len(m.tris)
-            # the model's own setting decides, as 3DE's Show Polygons does: a wireframe model
-            # draws lines only, whatever colours, texture or materials it carries
-            wants_faces = st.get("polygons", True) and len(m.tris) and (
-                proj_view is not None or m.display in ("shaded", "transparent"))
+            # 3DE's Show Polygons decides, whatever colours, texture or materials the model
+            # carries; projecting the plate on the models needs their faces
+            wants_faces = len(m.tris) and (proj_view is not None or st.get("polygons", True))
             if wants_faces:
                 if proj_view is None and tex == "none" and vcols is None and not multi_mat and m.key:
-                    alpha = effective_alpha(m.display, mat_alpha)
+                    alpha = effective_alpha(mat_alpha)
                     r.triangles_static(m.key, mvp, view, lambda m=m: m.verts[m.tris.reshape(-1)],
                                        m.rgba[:3] + (alpha,), write_depth=alpha >= 0.999, blend=alpha < 0.999)
                 else:
@@ -348,7 +347,7 @@ class View3DWidget(QOpenGLWidget):
                     ref_f = (ctx.settings.ref_frame or ctx.frame) if proj_view is not None else ctx.frame
                     draw_mesh_batches(
                         r, mvp, view, m.verts, m.tris,
-                        base_rgba=m.rgba, display=m.display, mat_alpha=mat_alpha,
+                        base_rgba=m.rgba, mat_alpha=mat_alpha,
                         tex_mode=eff_tex, uv_map=st.get("uv_map", ""), uv=st.get("uv"),
                         vcols=vcols, materials=mats, tri_material=tri_mat,
                         uv_cache=self.__dict__.setdefault("_uv_cache", {}),

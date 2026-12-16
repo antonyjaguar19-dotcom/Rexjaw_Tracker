@@ -22,6 +22,7 @@ from PySide6.QtGui import QColor, QPen, QPolygonF
 from PySide6.QtWidgets import QMessageBox
 
 from rexjaw.core.geometry import extract, heavy, point_project, xform
+from rexjaw.ui.extensions.track_tools import AltSelects
 from rexjaw.ui.view3d.context import get_context
 
 log = logging.getLogger("rexjaw.view3d")
@@ -42,7 +43,7 @@ class ProjectedPoints:
         self._found: dict = {}
 
     def meshes(self):
-        ms = [m for m in self.ctx.project.meshes if m.display != "hidden"]
+        ms = [m for m in self.ctx.project.meshes if m.visible]
         if sum(len(self.ctx.mesh_data(m).tris) for m in ms) > MAX_LIVE_TRIS:
             ms = [m for m in ms if m.id in self.ctx.mesh_selection]
         return ms
@@ -112,7 +113,7 @@ class Models:
         ids = ctx.selected_point_ids()
         if not ids and cam is not None:
             ids = [p.id for p in ctx.project.points() if cam.id in p.tracks]
-        meshes = ctx.selected_meshes() or [m for m in ctx.project.meshes if m.display != "hidden"]
+        meshes = ctx.selected_meshes() or [m for m in ctx.project.meshes if m.visible]
         return ids, meshes
 
     def project_points(self, survey: bool = True) -> int:
@@ -155,12 +156,7 @@ class Models:
             self.ctx.tool3d = self.tool3d
             if self.ctx.settings.overlay_mode == "off":
                 self.ctx.set(overlay_mode="wireframe")
-            tracked = on == "vertex" and any(
-                extract.is_tracked(p) for p in (self.ctx.project.try_find(i) for i in self.ctx.selected_point_ids())
-                if p is not None)
-            done = "One pick, then it switches off (as in 3DE); click again or Esc to stop without one."
-            self.message(f"{LABELS[on]}: click the vertex to put the selected track on it. {done}"
-                         if tracked else f"{LABELS[on]}: click the {on} on a model. {done}")
+            self.say_what_a_click_does(on)
         else:
             if vp.tool is self.plate_tool:
                 vp.set_tool(self._prev_tool)
@@ -170,6 +166,23 @@ class Models:
         self.sync()
         self.ctx.changed.emit()
         vp.update()
+
+    def selected_tracks(self) -> list:
+        return [p for p in (self.ctx.project.try_find(i) for i in self.ctx.selected_point_ids())
+                if p is not None and extract.is_tracked(p)]
+
+    def say_what_a_click_does(self, kind: str = "") -> None:
+        kind = kind or self.kind
+        if not kind:
+            return
+        done = "One pick, then it switches off (as in 3DE); click again or Esc to stop without one."
+        tracked = self.selected_tracks() if kind == "vertex" else []
+        if tracked:
+            who = tracked[0].name if len(tracked) == 1 else f"{len(tracked)} tracks"
+            self.message(f"{LABELS[kind]}: {who} selected, a click puts it on the vertex. For a new lineup point "
+                         "Alt+click an empty spot of the plate first (selects none).")
+        else:
+            self.message(f"{LABELS[kind]}: click the {kind} on a model for new lineup points. {done}")
 
     def sync(self) -> None:
         """Buttons show the tool that is really on (another tool may have replaced it)."""
@@ -181,8 +194,7 @@ class Models:
     def extract(self, mesh, vertices) -> list[str]:
         ctx = self.ctx
         if self.kind == "vertex" and len(vertices) == 1:
-            tracked = [p for p in (ctx.project.try_find(i) for i in ctx.selected_point_ids())
-                       if p is not None and extract.is_tracked(p)]
+            tracked = self.selected_tracks()
             if len(tracked) > 1:
                 self.message("Select one 3D track to put it on a vertex (or none to make new points)")
                 return []
@@ -253,7 +265,7 @@ class Models:
         `plate_key`: the camera state when `to_screen` is the plate's (vertex
         projections are then kept between mouse moves)."""
         best = None
-        ms = meshes or [m for m in self.ctx.project.meshes if m.display != "hidden"]
+        ms = meshes or [m for m in self.ctx.project.meshes if m.visible]
         for m in ms:
             md = self.ctx.mesh_data(m)
             if not len(md.vertices):
@@ -290,7 +302,7 @@ class Models:
             if not cand:
                 continue
             # of several vertices on top of each other, the one in front is meant
-            solid = m.display != "wireframe" and len(md.tris)
+            solid = m.show_polygons and len(md.tris)
             for dist, verts, X in cand:
                 depth = float(np.linalg.norm(X - center)) if center is not None else 0.0
                 hidden = bool(solid and center is not None and not heavy.visible(md, W, center, [X])[0])
@@ -301,7 +313,7 @@ class Models:
 
     def pick_face(self, origin, direction, meshes=None):
         best = None
-        for m in meshes or [m for m in self.ctx.project.meshes if m.display != "hidden"]:
+        for m in meshes or [m for m in self.ctx.project.meshes if m.visible]:
             md = self.ctx.mesh_data(m)
             if not len(md.tris):
                 continue
@@ -380,11 +392,18 @@ class Models:
         p.setBrush(Qt.NoBrush)
 
 
-class ExtractPlate:
+class ExtractPlate(AltSelects):
     """2D viewport tool while an extract tool is on."""
 
     def __init__(self, models: Models):
         self.m = models
+
+    def _window(self):
+        return self.m.w
+
+    def alt_release(self, e) -> None:
+        super().alt_release(e)
+        self.m.say_what_a_click_does()       # the selection decides between a new point and the track's
 
     def _xy(self, ix, iy):
         return self.m.w.viewport.view_to_plate(np.array([[ix, iy]], np.float64))[0]

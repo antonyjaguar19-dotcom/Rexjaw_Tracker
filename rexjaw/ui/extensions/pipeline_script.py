@@ -137,10 +137,12 @@ class ScriptEditor(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
         lay.addWidget(split, 1)
-        QShortcut(QKeySequence("Ctrl+Return"), self.code, self.run, context=Qt.WidgetShortcut)
-        QShortcut(QKeySequence("Ctrl+Enter"), self.code, self.run, context=Qt.WidgetShortcut)
-        QShortcut(QKeySequence("Ctrl+Up"), self.code, lambda: self.walk(-1), context=Qt.WidgetShortcut)
-        QShortcut(QKeySequence("Ctrl+Down"), self.code, lambda: self.walk(1), context=Qt.WidgetShortcut)
+        for key, slot in (("Ctrl+Return", self.run), ("Ctrl+Enter", self.run),
+                          ("Ctrl+Up", lambda: self.walk(-1)), ("Ctrl+Down", lambda: self.walk(1))):
+            sc = QShortcut(QKeySequence(key), self.code, slot)
+            # only while the code is typed in. Set on its own: PySide ignores the constructor's
+            # context= here, and the keys were then taken from the whole window
+            sc.setContext(Qt.WidgetShortcut)
         self.history = self._load_history()
         self._pos = len(self.history)
 

@@ -60,17 +60,17 @@ def install(window):
                      SetAttr(i, "mask_end", int(last)), SetAttr(i, "image_mask_on", True)]
         s.batch("Autotracking mask footage", cmds)
 
-    def toggle_mesh(ids):
-        cmds = []
-        for i in ids:
-            m = s.project.find(i)
-            cmds.append(SetAttr(i, "display", "wireframe" if m.display == "hidden" else "hidden"))
-        s.batch("Show 3D model", cmds)
+    def live_view():
+        from rexjaw.ui.view3d.context import get_context
 
+        get_context(window).changed.emit()
+        window.viewport.update()
+
+    ed.live_view = live_view
     ed.row_actions.update({
         "browse_mask": browse_mask,
         "pick_near": pick("invert_near_id"), "pick_far": pick("invert_far_id"),
         "pick_motion1": pick_motion(0), "pick_motion2": pick_motion(1), "pick_motion3": pick_motion(2),
-        "toggle_mesh": toggle_mesh, "pick_snap_point": pick("snap_point_id"),
+        "pick_snap_point": pick("snap_point_id"),
     })
     return ed.row_actions

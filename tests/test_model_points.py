@@ -255,3 +255,70 @@ def test_extract_vertex_puts_the_selected_track_on_it(shot):
     win.view3d.select_points(two)
     assert models.extract(mesh, [3]) == [] and len(list(p.points())) == n0
     win.reg["lineup.extract_vertex"].trigger()
+
+
+def test_alt_click_beside_the_tracks_selects_none_while_extracting(shot):
+    """A selected track takes the picked vertex; Alt+click on the empty plate
+    selects none, and the same pick then makes a new lineup point."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    win, cam, mesh = shot
+    win.apply_layout("Lineup")
+    win.resize(1500, 900)
+    win.show()
+    QApplication.processEvents()
+    vp, models, p = win.viewport, win.view3d.models, win.session.project
+    track = next(q for q in p.points() if extract.is_tracked(q))
+
+    def alt_click(x, y):
+        for kind, buttons in ((QMouseEvent.MouseButtonPress, Qt.LeftButton), (QMouseEvent.MouseButtonRelease, Qt.NoButton)):
+            pos = QPointF(x, y)
+            e = QMouseEvent(kind, pos, vp.mapToGlobal(pos), Qt.LeftButton, buttons, Qt.AltModifier)
+            (vp.mousePressEvent if kind == QMouseEvent.MouseButtonPress else vp.mouseReleaseEvent)(e)
+
+    tool = win.track.point_tool
+    spots = tool.to_widget([q.tracks[cam.id].at(1) for q in p.points()
+                            if cam.id in q.tracks and q.tracks[cam.id].at(1) is not None])
+    grid = np.array([(x, y) for x in range(10, vp.width() - 10, 15) for y in range(10, vp.height() - 10, 15)], float)
+    empty = grid[np.argmax(np.min(np.linalg.norm(grid[:, None] - spots[None], axis=2), axis=1))]
+    for aid in ("", "lineup.extract_vertex", "view3d.lineup"):
+        if aid:
+            win.reg[aid].trigger()
+        win.view3d.select_points([track.id])
+        before = vp.xf.widget_to_image(0, 0)
+        alt_click(*empty)
+        assert win.view3d.selected_point_ids() == [], aid
+        assert vp.xf.widget_to_image(0, 0) == before          # nothing panned
+        at = tool.to_widget([track.tracks[cam.id].at(1)])[0]
+        if 0 < at[0] < vp.width() and 0 < at[1] < vp.height():
+            alt_click(*at)                                    # on a track: that one
+            assert len(win.view3d.selected_point_ids()) == 1, aid
+    win.view3d.lineup.set_active(False)
+    win.view3d.select_points([])
+    models.set_kind("vertex")
+    n0 = len(list(p.points()))
+    ids = models.extract(mesh, [0])
+    assert len(list(p.points())) == n0 + 1 and track.id not in ids
+    QApplication.processEvents()                              # the tool switches off after the pick
+
+
+def test_projections_button_in_the_3d_orientation_window(shot):
+    win, *_ = shot
+    win.apply_layout("Orientation")
+    from PySide6.QtWidgets import QToolButton
+
+    b = next(x for c in win.edges.cols for x in c.findChildren(QToolButton) if x.text() == "Projections")
+    ctx = win.view3d
+    drawn = []
+    ctx.models.projected.draw_gl = lambda r, view: drawn.append(1)
+    for want in (False, True):
+        b.click()
+        assert ctx.settings.show_projected is want and b.isChecked() is want
+        drawn.clear()
+        for fn in ctx.extra_draw:
+            try:
+                fn(None, None)
+            except Exception:
+                pass
+        assert bool(drawn) is want

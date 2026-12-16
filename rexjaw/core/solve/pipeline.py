@@ -15,7 +15,8 @@ from rexjaw.core.solve import focal_tries
 from rexjaw.core.solve.build import OBJ_CH, Build, build_problem, undistort_observations
 from rexjaw.core.solve.bundle import Bundle
 from rexjaw.core.solve.initialize import (COVER_ENOUGH, FREE_MIN_POINTS, FREE_WEAK_ANGLE, Grower, init_free, init_rotation,
-                                          most_common_points, radial_prior, row_intr, row_pose, set_row_pose)
+                                          most_common_points, place_infinite, infinite_as_positions, radial_prior,
+                                          row_intr, row_pose, set_row_pose)
 from rexjaw.core.solve.problem import CamSpec, Problem, State
 from rexjaw.core.solve.transforms import (channels_from_transform, compose, euler_to_matrix, invert,
                                           matrix_to_euler, rotvec_to_matrix, transform_from_channels)
@@ -212,18 +213,36 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
     p = b.problem
     p.o_active = np.ones(p.n_obs, bool)
     p.extra_terms = []
+    p.inf_on = False
     p.fPX = ~b.pt_fixed        # an earlier try frees only the points it placed
-    gobs = np.nonzero(world & ~partner)[0]
+    # Infinitely Distant points do not say where the camera is, so the start is
+    # made without them; they join the bundle below, as directions.
+    far = p.pt_inf[p.o_pt]
+    gobs_all = np.nonzero(world & ~partner)[0]
+    gobs = np.nonzero(world & ~partner & ~far)[0]
+    only_far = bool(len(gobs_all)) and not len(gobs)
     known_rows = b.held_row | (b.has_value & bool(opts.refine))
     for c in p.cams:   # stereo partners take their pose from the master
         if c.master >= 0:
             known_rows[c.row0:c.row0 + len(c.frames)] = False
-    known_pts = b.pt_known & (p.point_obj < 0)
+    known_pts = b.pt_known & (p.point_obj < 0) & ~p.pt_inf
     solve_cams = [i for i, c in enumerate(p.cams) if c.role == "solve" and c.master < 0]
     counts = {i: int(np.sum(p.o_cam[gobs] == i)) for i in solve_cams}
     primary = max(solve_cams, key=lambda i: counts[i]) if solve_cams else None
-    fCH = b.final_fCH.copy()
+    final_fCH = b.final_fCH.copy()
     rot = primary is not None and p.cams[primary].pose_mode in ROT_MODES + ("nodal_offset",)
+    if rot or only_far:
+        gobs = gobs_all                 # a turning camera sees every point as a direction
+        counts = {i: int(np.sum(p.o_cam[gobs] == i)) for i in solve_cams}
+        primary = max(solve_cams, key=lambda i: counts[i]) if solve_cams else None
+    if only_far and not rot:
+        rot = primary is not None
+        final_fCH[:, :3] = False
+        note = ("every point is Infinitely Distant: only the camera's rotation can be calculated, its position "
+                "stays as it is")
+        if note not in b.warnings:
+            b.warnings.append(note)
+    fCH = final_fCH.copy()
     all_rows = np.unique(p.o_prow[gobs])
     p.scale = _scale_guess(p, st, known_pts)
     anchored = known_rows.any() or known_pts.sum() >= 6
@@ -254,7 +273,15 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
                     # too few known points in view: start from scratch and align
                     g, anchored = None, False
         if g is None and not rot:
-            g = _start_free(b, st, primary, gobs, fCH, animated, cancel, fG_grow)
+            try:
+                g = _start_free(b, st, primary, gobs, fCH, animated, cancel, fG_grow)
+            except ValueError:
+                if len(gobs) == len(gobs_all):
+                    raise
+                # too few near points to start from: the far ones help with the first frames
+                gobs = gobs_all
+                all_rows = np.unique(p.o_prow[gobs])
+                g = _start_free(b, st, primary, gobs, fCH, animated, cancel, fG_grow)
             g.grow(all_rows)
         if g is None:
             raise ValueError("could not start the solve")
@@ -265,17 +292,20 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
     # final bundle: everything that is registered
     prog(0.4, "bundle adjustment")
     if g is not None:
-        reg, tri = g.reg | b.held_row, g.tri | b.pt_fixed & (p.point_obj < 0)
+        reg = g.reg | b.held_row
+        g.tri[p.pt_inf] = False
+        tri = g.tri | b.pt_fixed & (p.point_obj < 0) | place_infinite(p, st, reg)
         g.tri[:] = tri
         g.reg[:] = reg
     else:
         reg = np.ones(len(st.CH), bool)
         tri = np.ones(len(st.PX), bool)
+        tri[p.pt_inf] = place_infinite(p, st)[p.pt_inf]
     _restore_locked(b, st, CH0)
     act = world & reg[p.o_prow] & tri[p.o_pt]
     act &= _partner_ok(p, reg)
     p.o_active = act
-    p.fCH = b.final_fCH & (reg[:, None])
+    p.fCH = final_fCH & (reg[:, None])
     p.fPX = ~b.pt_fixed & tri
     p.fG = b.final_fG.copy()
     p.fOCH = np.zeros_like(b.final_fOCH)
@@ -291,16 +321,19 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
             g.st = st
             g.bad[:] = False
             terms_saved = g.extra
-            g.extra = p.extra_terms
+            g.extra = [t for t in p.extra_terms if not isinstance(t, T.DirectionLength)]
+            infinite_as_positions(p, st, g.reg, p.scale * (1.0 if rot else 1e3))
             n0 = int(g.reg.sum()) + int(g.tri.sum())
             g.grow(all_rows)
             g.extra = terms_saved
             st = g.st
+            g.tri[p.pt_inf] = False
+            g.tri |= place_infinite(p, st, g.reg | b.held_row)
             p.fPX = ~b.pt_fixed & g.tri
             if int(g.reg.sum()) + int(g.tri.sum()) > n0:
                 reg, tri = g.reg | b.held_row, g.tri
                 p.o_active = world & reg[p.o_prow] & tri[p.o_pt]
-                p.fCH = b.final_fCH & (reg[:, None])
+                p.fCH = final_fCH & (reg[:, None])
                 p.fPX = ~b.pt_fixed & tri
                 p.fG = b.final_fG.copy()
                 p.fOCH = np.zeros_like(b.final_fOCH)
@@ -428,7 +461,7 @@ def _focal_tries_here(b: Build, CH0, opts, cancel, progress):
 def _keep(p: Problem) -> dict:
     """What one solve leaves in the problem."""
     return {k: copy.copy(getattr(p, k)) for k in ("o_active", "o_ideal", "fCH", "fPX", "fG", "fOCH",
-                                                  "extra_terms", "scale")}
+                                                  "extra_terms", "scale", "inf_on")}
 
 
 def _restore_locked(b: Build, st: State, CH0):
@@ -686,6 +719,10 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
         if c.g_piv >= 0:
             gi = np.arange(c.g_piv, c.g_piv + 3)
             out.append(T.GlobalValue(gi, st.G[gi].copy(), 1.0 / sc))
+    if p.inf_on:
+        fp = np.nonzero(p.pt_inf & p.fPX)[0]
+        if len(fp):
+            out.append(T.DirectionLength(fp, sc, k_pos))
     for term in b.point_terms:
         if term[0] == "approx":
             _, i, X, w = term
@@ -736,7 +773,7 @@ def _terms(b: Build, st: State, ref, rot, world_only=False):
                 if w > 0:
                     out.append(T.LogDifference(rows, 6, w, order=3))
     if rot:
-        wp = np.nonzero(p.fPX & (p.point_obj < 0))[0]
+        wp = np.nonzero(p.fPX & (p.point_obj < 0) & ~p.pt_inf)[0]
         prim = [i for i, c in enumerate(p.cams) if c.pose_mode in ROT_MODES + ("nodal_offset",)]
         if len(wp) and prim:
             w = (1e-2 if p.cams[prim[0]].pose_mode in ROT_MODES else 1e-4) * k_pos

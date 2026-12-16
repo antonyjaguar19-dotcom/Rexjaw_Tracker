@@ -296,7 +296,7 @@ class OrientationWindow(ControlWindow):
             ("Center View", ["or.center_view.none", "or.center_view.selected", "or.center_view.parent"]),
             "or.view.camera", "or.view.front", "or.view.side", "or.view.top", "or.view.perspective",
             "or.view.persp", None,
-            "or.show_grid", "or.all_cameras",
+            "or.show_grid", "lineup.show_projected", "or.all_cameras",
             ("Show Cameras", ["or.cameras.current", "or.cameras.ref", "or.cameras.seq", "or.cameras.all"]),
             ("Show Camera Paths", ["or.cpaths.none", "or.cpaths.current", "or.cpaths.all"]),
             ("Show Imageplanes", ["or.iplanes.none", "or.iplanes.current", "or.iplanes.all"]),
@@ -865,7 +865,7 @@ class OrientationWindow(ControlWindow):
         names = {"strip": "Line Strip", "loop": "Line Loop", "locators": "Locators"}
         params = {"size": float(size if size is not None else 0.01 * self._scene_size())} if kind == "locators" else {}
         m = Mesh(name=self.project.unique_name("mesh", names[kind]), source=geo.source_for(kind, ids),
-                 display="wireframe", color="#ffd84a", group_id=build.common_group(self.project, ids), params=params)
+                 show_polygons=False, color="#ffd84a", group_id=build.common_group(self.project, ids), params=params)
         self._batch(f"Geo {names[kind]}", [AddNode(m)])
         return m
 
