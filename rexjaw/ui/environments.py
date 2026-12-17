@@ -70,6 +70,7 @@ class Environment:
     edge_rows: tuple = ()
     deck: bool = True          # the frame deck (Key- -1 frame Play> ...) under the main menus
     top_full: bool = False     # panels across the top run over the left column too (3DE Lineup)
+    right_full: bool = False   # the right column runs full height, beside the panels across the top
 
     @property
     def aid(self) -> str:
@@ -161,7 +162,8 @@ ENVIRONMENTS: tuple[Environment, ...] = (
                 left=(*_BROWSERS, "dock.deviation_browser"), right=("dock.attributes",), top=("dock.timeline",),
                 **_MT),
     Environment("Lens", "Edit Distortion", "F3", "Lens model, calibration and the undistorted plate", "single",
-                ("2d",), left=("dock.browser",), top=("dock.graph_editor",), graph="normal",
+                ("2d",), left=("dock.browser",), right=("dock.lens_calibration",), top=("dock.graph_editor",),
+                right_full=True, graph="normal",
                 edge_left=(("*dg.smart_reset", "Smart Reset"), ("*dg.image_warp", "Image Warp"),
                            ("*dg.animate", "Animate Distortion"), ("*dg.lookup", "2D Lookup Table"), None,
                            ("dg.enable_btn", "Enable Points"), ("dg.disable_btn", "Disable Points")),
@@ -803,5 +805,8 @@ class HintLabel(QLabel):
         self.setText(text)
         # 3DE's status line starts with the project; in that look the next step is
         # kept as the status line's tool tip
-        self.setVisible(not theme.studio())
+        if theme.studio():
+            self.hide()
+        elif not self.win.statusBar().currentMessage():      # (it would lie over the message)
+            self.show()
         self.win.statusBar().setToolTip(f"Next step: {text}" if theme.studio() else "")

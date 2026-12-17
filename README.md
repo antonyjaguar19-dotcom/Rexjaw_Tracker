@@ -31,7 +31,9 @@ that means and what it does not.
   radial with decentering, anamorphic (degree 4 and 6, with rotation and squeeze),
   fisheye
 - Dynamic distortion keyed by focus distance or focal length, solved per frame
-- Distortion grid calibration, ST-map export, lens library
+- Step-by-step lens calibration from a checkerboard (found automatically, at any size)
+  or from straight edges in the shot; see [Lens calibration](#lens-calibration)
+- ST-map export, lens library
 
 **Solving**
 - Camera, object and mocap point groups in one bundle adjustment
@@ -43,6 +45,7 @@ that means and what it does not.
 **Scene and lineup**
 - Lineup environment with poses, plate grid, horizon, wipe and difference compare
 - 3D Orientation with OBJ / LIDAR / Alembic models, geo lines, materials and textures
+- Camera Size slider, so that the camera model fits scenes of any scale
 - Curve Editor and Timeline Editor for every channel
 
 **Export**
@@ -55,7 +58,26 @@ that means and what it does not.
 | | |
 |---|---|
 | ![Track](docs/images/basic.jpg) **Track** - tracking with the browsers | ![Orient](docs/images/orientation.jpg) **Orient** - 3D orientation |
-| ![Lens](docs/images/edit_distortion.jpg) **Lens** - edit distortion | ![Motion Curves](docs/images/motion_curves.jpg) **Motion Curves** |
+| ![Lens](docs/images/edit_distortion.jpg) **Lens** - calibration from a chart | ![Motion Curves](docs/images/motion_curves.jpg) **Motion Curves** |
+
+## Lens calibration
+
+The Lens environment (F3) has a guide beside the plate with two ways to measure a lens:
+
+- **Grid Chart**: *Find Chart* lays the grid over a checkerboard, also when the chart
+  runs out of the image. *Calculate Lens* solves the distortion, and the focal length
+  when the chart is seen at an angle.
+- **Straight Lines**: no chart needed. Click both ends of edges that are straight in
+  reality; each line follows its edge. *Calculate Lens* finds the distortion that makes
+  them straight and marks a line that does not fit. Lines do not show the focal length.
+
+Both report how good the fit is, and *Show Undistorted Plate* lets you check it.
+
+![Lens calibration from straight lines](docs/images/lens_lines.jpg)
+
+On computer-made plates with a known 24 mm lens the chart gives the distortion to about
+0.1 px and the focal length to 0.01 mm; lines on a building give the distortion to
+within 1 px. `tools/make_lens_test_plates.py` makes these plates.
 
 ## Looks
 

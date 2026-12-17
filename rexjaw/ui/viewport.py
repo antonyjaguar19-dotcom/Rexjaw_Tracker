@@ -6,7 +6,7 @@ import logging
 
 import numpy as np
 from OpenGL import GL
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -718,6 +718,16 @@ class Viewport2D(QOpenGLWidget):
         pos = e.position()
         if self._tool_call("double_click", e, *self.xf.widget_to_image(pos.x(), pos.y())):
             self.update()
+
+    def event(self, e) -> bool:
+        # A shape being drawn takes Enter, Backspace and Esc before the shortcuts on
+        # those keys do (Enter is Set Next Camera)
+        if e.type() == QEvent.ShortcutOverride and not e.modifiers() & ~Qt.KeypadModifier \
+                and e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Backspace, Qt.Key_Escape) \
+                and getattr(self.tool, "drawing", False):
+            e.accept()
+            return True
+        return super().event(e)
 
     def keyPressEvent(self, e) -> None:
         if self._drag and self._drag[0] == "grab" and e.key() == Qt.Key_Escape:

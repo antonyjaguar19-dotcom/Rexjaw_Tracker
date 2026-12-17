@@ -88,6 +88,11 @@ class Views:
             a = show.addAction(label, lambda key=key: self.ctx.set(**{key: not getattr(self.ctx.settings, key)}))
             a.setCheckable(True)
             a.setChecked(bool(getattr(s, key)))
+        cs = show.addMenu(f"Camera size: {s.camera_size * 100:.0f} %")
+        for v in (2.0, 1.0, 0.5, 0.25, 0.1, 0.05, 0.02):
+            a = cs.addAction(f"{v * 100:.0f} %", lambda v=v: self.ctx.set(camera_size=v))
+            a.setCheckable(True)
+            a.setChecked(abs(s.camera_size - v) < 1e-6)
         tr = show.addMenu("Trail range")
         for span, label in ((0, "Whole shot"), (10, "10 frames around"), (25, "25 frames around"),
                             (50, "50 frames around")):

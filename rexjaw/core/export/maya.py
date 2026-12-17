@@ -163,7 +163,9 @@ def _group(ma: _Ma, names: Namer, g: GroupExport, parent: str, snap: Snapshot) -
 
 
 def _locator_scale(snap: Snapshot) -> float:
-    pts = [g.world(0) for g in snap.groups if g.points]
+    # Infinitely Distant points are only a direction: they say nothing about the scene's size
+    pts = [g.world(0)[near] for g in snap.groups
+           if any(near := [not getattr(p.node, "infinite", False) for p in g.points])]
     if not pts:
         return 1.0
     allp = np.concatenate(pts)

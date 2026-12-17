@@ -20,8 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPen, QTextDocumentFragment
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QMenu)
 
@@ -80,23 +80,28 @@ class MatrixTool:
         # ("point", index) | ("corner", which) | ("move", None), where pressed, where now
         self.drag: tuple[str, int | None, tuple[float, float], tuple[float, float]] | None = None
 
-    def _hit(self, ix, iy):
+    def _plate(self, ix, iy) -> tuple[float, float] | None:
+        """Where the mouse is on the plate (the view may show it undistorted)."""
+        x, y = np.asarray(self.win.w.viewport.view_to_plate([[ix, iy]]), float)[0]
+        return (float(x), float(y)) if np.isfinite(x) and np.isfinite(y) else None
+
+    def _hit(self, at):
         m = self.win.matrix()
         if m is None:
             return None, None
         xf = self.win.w.viewport.xf
         r = 8.0 / max(abs(xf.sx), 1e-9)
-        return m, MX.nearest(m, (ix, iy), r)
+        return m, MX.nearest(m, at, r)
 
     def press(self, e, ix, iy) -> bool:
         if e.button() != Qt.LeftButton:
             return False
-        m, i = self._hit(ix, iy)
+        at = self._plate(ix, iy)
+        m, i = self._hit(at) if at is not None else (None, None)
         if m is None:
             return False
         whole = (bool(m.get("fit")) or bool(e.modifiers() & Qt.ControlModifier)) \
             and not e.modifiers() & Qt.ShiftModifier
-        at = (float(ix), float(iy))
         if whole and i in MX.corners(m):
             self.drag = ("corner", MX.corners(m).index(i), at, at)
             return True
@@ -117,7 +122,9 @@ class MatrixTool:
     def move(self, e, ix, iy) -> bool:
         if self.drag is None:
             return False
-        self.drag = self.drag[:3] + ((float(ix), float(iy)),)
+        at = self._plate(ix, iy)
+        if at is not None:
+            self.drag = self.drag[:3] + (at,)
         self.win.w.viewport.update()
         return True
 
@@ -219,13 +226,23 @@ class DistortionWindow(ControlWindow):
 
     def _environment_changed(self, name: str) -> None:
         """The matrix takes the mouse in its own window only."""
-        vp = self.w.viewport
+        vp, pan = self.w.viewport, self.panel
         if name == ENV:
-            if self.matrix() is not None:
-                vp.set_tool(self.tool)
-        elif vp.tool is self.tool:
+            self.take_mouse()
+            return
+        mine = vp.tool is self.tool or (pan is not None and vp.tool is pan.tool)
+        if pan is not None:
+            pan.set_drawing(False)
+        if mine:
             ctl = getattr(self.w, "track", None)
             vp.set_tool(getattr(ctl, "point_tool", None))
+
+    def take_mouse(self) -> None:
+        """The mouse works on the grid, when this window shows one."""
+        pan = self.panel
+        if getattr(self.w, "environment", "") == ENV and (pan is None or pan.method == "grid") \
+                and self.matrix() is not None:
+            self.w.viewport.set_tool(self.tool)
 
     # --------------------------------------------------------------- matrix
 
@@ -329,16 +346,11 @@ class DistortionWindow(ControlWindow):
         cam = self._cam()
         if cam is None:
             return
-        pan = self.panel
-        det = pan.detections.get(self._frame()) if pan is not None else None
-        if det is None and pan is not None:
-            img = self._image()
-            if img is not None:
-                from rexjaw.core.lens.calib_grid import detect_grid
-
-                det = detect_grid(img, (int(cam.grid_columns), int(cam.grid_rows)), self._frame())
-        if det is not None:
-            self._store(MX.from_detection(det), "Smart reset matrix (chart)")
+        img = self._image()
+        found = MX.find(img, float(cam.snap_noise)) if img is not None else None
+        if found is not None:
+            self._store(found, "Smart reset matrix (chart)")
+            self.take_mouse()
             return
         st = self._lens()
         m = self.matrix() or MX.regular(int(cam.grid_columns), int(cam.grid_rows), cam.width or 1920,
@@ -363,34 +375,22 @@ class DistortionWindow(ControlWindow):
             self._store(m2, "Snap matrix points")
             self.message(f"Snap: {n} matrix point(s) snapped")
             return n
-        pan = self.panel
-        pan.add_current_frame()
-        n = pan.detect()
-        self.message(f"Snap: chart found on {n} of {len(pan.frames())} frame(s)")
-        return n
-
-    def _matrix_detections(self) -> list:
-        cam = self._cam()
-        if cam is None:
-            return []
-        out = []
-        for f, m in sorted(MX.all_matrices(self.w.session.project).get(cam.id, {}).get("frames", {}).items(),
-                           key=lambda kv: int(kv[0])):
-            d = MX.to_detection(m, int(f))
-            if d is not None:
-                out.append(d)
-        return out
+        return self.panel.find_chart()
 
     def calc(self):
+        """Calc Distortion/Camera Geometry: from the straight lines when the guide
+        is on them, else from the grids (with none, the chart is looked for)."""
         pan = self.panel
-        dets = self._matrix_detections()
-        if dets:
-            pan.detections = {d.frame: d for d in dets}
-        elif not pan.detections:
-            self.snap()
-        res = pan.calibrate()
+        if pan.method == "lines" and pan.lines():
+            res, label = pan.straighten(), pan.line_label
+        else:
+            if not pan.detections:
+                self.snap()
+            res, label = pan.calibrate(), pan.grid_label
         if res is None:
-            self.message(pan.grid_label.text() or "Calc Distortion: detect a chart or snap matrix points first.")
+            self.message(QTextDocumentFragment.fromHtml(label.text()).toPlainText())
+        elif label is pan.line_label:
+            self.message(f"Lines straightened: {res.rms_px:.3f} px RMS")
         else:
             self.message(f"Distortion calibration: {res.rms_px:.3f} px RMS ({res.max_px:.3f} px max)")
         return res
@@ -581,21 +581,27 @@ class DistortionWindow(ControlWindow):
         m = self.tool.shown(m)
         handles = set(MX.corners(m)) if m.get("fit") else set()
         P = np.asarray(m["pts"], float)
-        W = np.array([xf.image_to_widget(*q) for q in P])
+        V = np.nan_to_num(np.asarray(self.w.viewport.plate_to_view(P), float), nan=-1e5, posinf=-1e5, neginf=-1e5)
+        W = np.array([xf.image_to_widget(*q) for q in V])       # (undistorted: the grid goes with the plate)
         G = W.reshape(m["rows"], m["cols"], 2)
         en = np.asarray(m["enabled"], bool).reshape(m["rows"], m["cols"])
         col = {"white": (235, 235, 235), "red": (255, 80, 80), "green": (80, 230, 110), "blue": (90, 150, 255),
                "yellow": (250, 220, 70), "black": (20, 20, 20)}.get(cam.grid_color, (235, 235, 235))
         p.save()
-        p.setPen(QPen(QColor(*col, 150), 1))
+        lines = []
         for j in range(m["rows"]):
             for i in range(m["cols"]):
                 if not en[j, i] and not self.o.show_disabled:
                     continue
                 if i + 1 < m["cols"] and (en[j, i + 1] or self.o.show_disabled):
-                    p.drawLine(QPointF(*G[j, i]), QPointF(*G[j, i + 1]))
+                    lines.append(QLineF(*G[j, i], *G[j, i + 1]))
                 if j + 1 < m["rows"] and (en[j + 1, i] or self.o.show_disabled):
-                    p.drawLine(QPointF(*G[j, i]), QPointF(*G[j + 1, i]))
+                    lines.append(QLineF(*G[j, i], *G[j + 1, i]))
+        # dark round light: a chart is black and white, and the grid shows on both
+        edge = QColor(235, 235, 235, 150) if cam.grid_color == "black" else QColor(0, 0, 0, 150)
+        for pen in (QPen(edge, 3), QPen(QColor(*col, 220), 1)):
+            p.setPen(pen)
+            p.drawLines(lines)
         stc = {"released": QColor(200, 200, 200), "manual": QColor(255, 70, 60), "auto": QColor(80, 230, 110)}
         for k, (q, s_, e) in enumerate(zip(W, m["status"], m["enabled"])):
             if not e and not self.o.show_disabled:
@@ -603,11 +609,13 @@ class DistortionWindow(ControlWindow):
             c = QColor(stc.get(s_, QColor(200, 200, 200)))
             if not e:
                 c.setAlpha(90)
-            p.setPen(QPen(c, 2 if k in self.selected else 1))
+            wide = 2 if k in self.selected else 1
             r = 4 if k in self.selected else 3
-            p.drawRect(QRectF(q[0] - r, q[1] - r, 2 * r, 2 * r))
-            if k in handles:                           # pulled to fit the start grid
-                p.drawEllipse(QPointF(*q), 8, 8)
+            for pen in (QPen(QColor(0, 0, 0, 150 if e else 60), wide + 2), QPen(c, wide)):
+                p.setPen(pen)
+                p.drawRect(QRectF(q[0] - r, q[1] - r, 2 * r, 2 * r))
+                if k in handles:                       # pulled to fit the start grid
+                    p.drawEllipse(QPointF(*q), 8, 8)
         p.restore()
 
     def overscan_box(self) -> None:
@@ -658,19 +666,18 @@ class DistortionWindow(ControlWindow):
     def reset_matrix(self) -> None:
         cam = self._cam()
         pan = self.panel
-        pan.detections.clear()
         pan.grid_result = None
-        pan.frame_list.clear()
         pan.grid_label.clear()
+        pan.set_method("grid")
         self.selected = set()
         if cam is not None:
             w, h = cam.width or 1920, cam.height or 1080
-            pan.show_matrix = True
+            pan.show_matrix = self.o.show_matrix = True
             self._store(MX.small(w, h), "Reset matrix")
             self.w.viewport.set_tool(self.tool)
             self._sync_checks()
-            self.message("Drag inside the grid to move it, drag its corners onto squares of the chart, then "
-                         "Ctrl+arrow adds and Alt+arrow deletes a row or column on that side.", 20000)
+            self.message("Drag the grid's corners onto corners of the chart, then press Grow to Fill. "
+                         "(Ctrl+arrow adds and Alt+arrow deletes a row or column on that side.)", 20000)
         else:
             self.message("Reset Matrix: no camera.")
         self.w.viewport.update()

@@ -92,7 +92,7 @@ panel, nothing modal left open, a project edit is exactly one undo step
 | --- | --- | --- |
 | Lens > Lens Editor (F7) panel: lens combo, model combo, focal, focus, per-parameter value / mode / Table..., Reset All, Save to / Load from Library, Export / Import Lens File, Open Library Folder | each | values written (animated = key at frame; dynamic = table), one undo step; files round-trip |
 | Lens > Save / Load Lens Library, Export / Import Lens File | each | as the panel buttons |
-| Lens > Lens Calibration panel: parameter list, chart rows/cols, Detect Chart, Add / Remove Frame, Calibrate from Chart, also focal; Draw Lines, Delete / Clear Lines, Straighten Lines | chart and line calibration | distortion solved; < 0.2 px chart residual (gate) |
+| Lens Calibration guide (right side of F3): Model; Grid Chart: Find Chart, Place by Hand, Grow to Fill, frame list, Remove Grid, Calculate Lens, also focal; Straight Lines: Draw Lines, Follow the edge, Delete / Clear Lines, Calculate Lens; Show Undistorted Plate | chart and line calibration on the plates of `tools/make_lens_test_plates.py` | distortion solved; < 0.2 px chart residual (gate); a bent line is marked; a grid that fits no lens changes nothing |
 | Lens > Draw Straight Lines (Alt+F7) | toggle; draw (M) | line tool on/off; point tool returns after |
 
 ## 7. Timeline and graph editor (Phase 4)

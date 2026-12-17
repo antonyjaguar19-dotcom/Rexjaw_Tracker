@@ -164,10 +164,7 @@ def test_chart_calibration_from_panel(win):
     for f, tilt in ((1, (20, -15, 5)), (2, (-18, 20, -4))):
         H = chart_homography(true_ctx, (14, 9), 0.8, tilt)
         imgs[f] = render_chart("radial_standard_deg4", truth, true_ctx, H, (14, 9), 3)
-        panel.add_current_frame(f)
-    panel.cols.setValue(13)
-    panel.rows.setValue(8)
-    assert panel.detect(imgs) == 2
+    assert panel.find_chart(list(imgs), imgs) == 2 and panel.frames() == [1, 2]
     panel.set_solve_names(list(truth))
     res = panel.calibrate()
     assert res.rms_px < 0.2

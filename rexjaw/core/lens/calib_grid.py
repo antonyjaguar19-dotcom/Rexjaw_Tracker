@@ -47,6 +47,7 @@ class CalibResult:
     residuals: list[np.ndarray] = field(default_factory=list)  # per detection, (N, 2) plate px
     success: bool = True
     message: str = ""
+    focal_sd: float = 0.0             # how sure the focal is, as a share of it (inf: the chart does not show it)
 
 
 def to_gray8(img: np.ndarray) -> np.ndarray:
@@ -88,6 +89,27 @@ def detect_grid(img: np.ndarray, pattern: tuple[int, int], frame: int = 0) -> Gr
     gx, gy = np.meshgrid(np.arange(cols, dtype=np.float64), np.arange(rows, dtype=np.float64))
     board = np.stack([gx, gy], -1).reshape(-1, 2)
     return GridDetection(frame, (cols, rows), pts, board)
+
+
+def detect_any(img: np.ndarray, frame: int = 0) -> GridDetection | None:
+    """Find a checkerboard of unknown size: the part of it that OpenCV sees
+    whole (at least 4 x 4 corners; matrix.grow() then follows it outwards)."""
+    import cv2
+
+    gray = to_gray8(img)
+    if not hasattr(cv2, "findChessboardCornersSBWithMeta"):
+        return None
+    flags = cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY | cv2.CALIB_CB_LARGER
+    for size in (4, 3):
+        ok, c, meta = cv2.findChessboardCornersSBWithMeta(gray, (size, size), flags)
+        if ok and meta is not None:
+            rows, cols = meta.shape[:2]
+            pts = c.reshape(-1, 2).astype(np.float64) + 0.5
+            if len(pts) != rows * cols:
+                continue
+            gx, gy = np.meshgrid(np.arange(cols, dtype=np.float64), np.arange(rows, dtype=np.float64))
+            return GridDetection(frame, (cols, rows), pts, np.stack([gx, gy], -1).reshape(-1, 2))
+    return None
 
 
 # ------------------------------------------------------------------ solving
@@ -243,6 +265,16 @@ def calibrate_grid(model_name: str, detections: list[GridDetection], ctx: LensCo
     sol = least_squares(residual, x0, bounds=(lo_arr, hi_arr), method="trf", x_scale="jac", max_nfev=400 * len(x0))
     p, f, k = unpack(sol.x)
     c = dataclasses.replace(ctx, focal_mm=f)
+    focal_sd = 0.0
+    if solve_focal:
+        J = sol.jac / np.maximum(np.linalg.norm(sol.jac, axis=0), 1e-12)
+        size = max(float(np.linalg.norm(sol.jac[:, n_d])), 1e-12)
+        s2 = 2 * sol.cost / max(1, len(sol.fun) - len(sol.x))
+        try:
+            var = np.linalg.inv(J.T @ J + 1e-14 * np.eye(J.shape[1]))[n_d, n_d]
+        except np.linalg.LinAlgError:
+            var = np.inf
+        focal_sd = float(np.sqrt(max(var, 0.0) * max(s2, 0.02 ** 2)) / size)
     res, per_frame = [], {}
     for i, d in enumerate(detections):
         plate = model.distort(project(sol.x, f, k, i), p, c)
@@ -255,7 +287,36 @@ def calibrate_grid(model_name: str, detections: list[GridDetection], ctx: LensCo
         params={n: p[n] for n in names}, focal_mm=f,
         rms_px=float(np.sqrt(np.nanmean(dist ** 2))), max_px=float(np.nanmax(dist)),
         per_frame_rms=per_frame, residuals=res, success=bool(sol.success),
-        message=str(sol.message))
+        message=str(sol.message), focal_sd=focal_sd)
+
+
+FOCAL_SURE = 0.02      # a focal length known to 2 % or better is taken over
+
+
+def calibrate_robust(model_name: str, detections: list[GridDetection], ctx: LensContext,
+                     start: dict[str, float] | None = None, solve: list[str] | None = None,
+                     solve_focal: bool = True) -> tuple[CalibResult, list[GridDetection], int]:
+    """calibrate_grid, then once more without the points that are clearly on a
+    wrong corner. A chart seen square-on does not show the focal length: it
+    then stays as it was (the result's focal_sd is above FOCAL_SURE). Returns
+    the result, the detections used and how many points were left out."""
+    res = calibrate_grid(model_name, detections, ctx, start, solve, solve_focal)
+    out = 0
+    for _ in range(3):
+        e = [np.linalg.norm(r, axis=1) for r in res.residuals]
+        limit = max(1.0, 5.0 * float(np.median(np.concatenate(e))))
+        keep = [np.isfinite(x) & (x <= limit) for x in e]
+        bad = sum(int((~k).sum()) for k in keep)
+        if not bad or any(k.sum() < 6 for k in keep):
+            break
+        detections = [dataclasses.replace(d, corners=d.corners[k], board=d.board[k]) for d, k in zip(detections, keep)]
+        out += bad
+        res = calibrate_grid(model_name, detections, ctx, start, solve, solve_focal)
+    if solve_focal and res.focal_sd > FOCAL_SURE:
+        sd = res.focal_sd
+        res = calibrate_grid(model_name, detections, ctx, start, solve, False)
+        res.focal_sd = sd
+    return res, detections, out
 
 
 DEFAULT_SOLVE = {

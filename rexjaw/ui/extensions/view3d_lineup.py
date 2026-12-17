@@ -31,8 +31,8 @@ from rexjaw.core.commands import SetData
 from rexjaw.core.geometry import heavy, lineup, plate_proj, xform
 from rexjaw.ui.extensions.track_tools import AltSelects
 from rexjaw.ui.view3d.context import COMPARE_MODES, OVERLAY_MODES, get_context
-from rexjaw.ui.view3d.scene_draw import (display_data, draw_mesh_batches, effective_alpha, frustum_lines, grid_lines,
-                                        grid_spacing, hex_rgba, scene_extent)
+from rexjaw.ui.view3d.scene_draw import (camera_depth, display_data, draw_mesh_batches, effective_alpha, frustum_lines,
+                                        grid_lines, grid_spacing, hex_rgba, scene_extent)
 
 log = logging.getLogger("rexjaw.view3d")
 
@@ -984,13 +984,13 @@ class PlateOverlay:
         p.restore()
 
     def _draw_cones(self, p, xf, view, cam) -> None:
-        ext = scene_extent(self.ctx)
+        depth = camera_depth(self.ctx)
         p.setPen(QPen(QColor(140, 200, 255, 150), 1))
         for c in self.ctx.project.cameras:
             if c.id == cam.id or not xform.has_motion(c):
                 continue
             other = self.ctx.camera_view(c)
-            seg = frustum_lines(other, ext * 0.08).reshape(-1, 2, 3)
+            seg = frustum_lines(other, depth).reshape(-1, 2, 3)
             px, front = view.project(seg.reshape(-1, 3))
             px = px.reshape(-1, 2, 2)
             ok = front.reshape(-1, 2).all(1)

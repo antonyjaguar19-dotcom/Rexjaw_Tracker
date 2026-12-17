@@ -255,10 +255,20 @@ def _on_corner(g: np.ndarray, q, r: float) -> bool:
     return bool(even.std() > 1.5 * np.sqrt(np.mean(odd ** 2)))
 
 
+def local_spacing(m: dict) -> np.ndarray:
+    """Distance of every matrix point to its neighbours: on a chart seen at an
+    angle the far squares are much smaller than the near ones."""
+    P = grid(m)
+    D = np.full((4, *P.shape[:2]), np.nan)
+    a, b = np.linalg.norm(P[:, 1:] - P[:, :-1], axis=2), np.linalg.norm(P[1:] - P[:-1], axis=2)
+    D[0, :, 1:], D[1, :, :-1], D[2, 1:], D[3, :-1] = a, a, b, b
+    return np.nanmedian(D, 0).ravel()
+
+
 def snap(m: dict, img: np.ndarray, idx=None, noise: float = 0.2) -> tuple[dict, int]:
     """Snap: move matrix points onto the chart corner nearest to them
     (sub-pixel corner refinement). A point that would move further than
-    `noise` times the matrix spacing, or lands where there is no corner, is
+    `noise` times the spacing of the matrix there, or lands where there is no corner, is
     left where it is. Returns the matrix and how many points snapped."""
     import cv2
 
@@ -266,29 +276,139 @@ def snap(m: dict, img: np.ndarray, idx=None, noise: float = 0.2) -> tuple[dict, 
 
     m = copy.deepcopy(m)
     g = to_gray8(img)
-    sp = spacing(m)
-    win = int(np.clip(sp * 0.3, 3, 25))
+    sp = local_spacing(m)
+    win = np.clip(sp * 0.3, 3, 25).astype(int)
     idx = list(range(len(m["pts"]))) if idx is None else list(idx)
-    idx = [i for i in idx if m["enabled"][i]]
+    h, w = g.shape[:2]
+    idx = [i for i in idx if m["enabled"][i] and 1 <= m["pts"][i][0] < w - 1 and 1 <= m["pts"][i][1] < h - 1]
     if not idx:
         return m, 0
     P = np.asarray([m["pts"][i] for i in idx], np.float32).reshape(-1, 1, 2) - 0.5
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.01)
     try:
-        Q = cv2.cornerSubPix(g, P.copy(), (win, win), (-1, -1), crit).reshape(-1, 2) + 0.5
+        Q = np.zeros((len(idx), 2))
+        for n in set(win[idx].tolist()):
+            at = win[idx] == n
+            Q[at] = cv2.cornerSubPix(g, P[at].copy(), (n, n), (-1, -1), crit).reshape(-1, 2) + 0.5
     except cv2.error:
         return m, 0
     n = 0
     for i, q, p0 in zip(idx, Q, P.reshape(-1, 2) + 0.5):
-        h, w = g.shape[:2]
-        if not (0 <= q[0] < w and 0 <= q[1] < h) or np.linalg.norm(q - p0) > max(1.0, noise * sp * 2.5):
+        if not (0 <= q[0] < w and 0 <= q[1] < h) or np.linalg.norm(q - p0) > max(1.0, noise * sp[i] * 2.5):
             continue
-        if not _on_corner(g, q, max(3.0, 0.2 * sp)):
+        if not _on_corner(g, q, max(3.0, 0.2 * sp[i])):
             continue
         m["pts"][i] = [float(q[0]), float(q[1])]
         m["status"][i] = "auto"
         n += 1
     return m, n
+
+
+GROW_LIMIT = 60        # rows or columns
+
+
+def grow(m: dict, img: np.ndarray, noise: float = 0.2) -> dict:
+    """Grow the grid over the whole chart: rows and columns are added on every
+    side for as long as at least three of their points (and a quarter of them)
+    land on corners. Points where the chart is covered or leaves the image stay
+    unplaced and are not used by the calibration."""
+    from rexjaw.core.lens.calib_grid import to_gray8
+
+    img = to_gray8(img)                                      # (once, not for every row)
+    h, w = img.shape[:2]
+    sides = ["right", "bottom", "left", "top"]
+    todo, before = list(sides), m
+    while todo:
+        for side in list(todo):
+            m2 = add_side(m, side)
+            n = m2["rows"] if side in ("left", "right") else m2["cols"]
+            new = [i for i, s in enumerate(m2["status"]) if s == "released" and _outer(m2, i, side)]
+            seen = [i for i in new if 0 <= m2["pts"][i][0] < w and 0 <= m2["pts"][i][1] < h]
+            hit = 0
+            if len(seen) >= min(3, n) and max(m2["cols"], m2["rows"]) <= GROW_LIMIT:
+                m2, hit = snap(m2, img, seen, noise)
+            if hit < max(min(3, n), 0.25 * n):
+                todo.remove(side)
+            else:
+                m = m2
+        if not todo and m is not before:       # a side that stopped early may go on now
+            todo, before = list(sides), m
+    return m
+
+
+def _outer(m: dict, i: int, side: str) -> bool:
+    j, k = divmod(i, m["cols"])
+    return {"left": k == 0, "right": k == m["cols"] - 1, "top": j == 0, "bottom": j == m["rows"] - 1}[side]
+
+
+def find(img: np.ndarray, noise: float = 0.2) -> dict | None:
+    """Find a checkerboard without knowing its size, also when it runs out of
+    the image, and lay the grid over all of it. None when there is no chart.
+
+    On a chart that is cut off OpenCV's detector may leave a whole row out, so
+    only single squares of what it finds are taken, and grown from there."""
+    import cv2
+
+    from rexjaw.core.lens.calib_grid import detect_any, to_gray8
+
+    g = to_gray8(img)
+    even = cv2.createCLAHE(4.0, (8, 8)).apply(g)            # dim, flat or unevenly lit charts
+    half = cv2.resize(even, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)      # soft or grainy ones
+    best = None
+    for pic, scale in ((g, 1.0), (even, 1.0), (half, 2.0)):
+        det = detect_any(pic)
+        for cell in _cells(grid(from_detection(det)), pic)[:4] if det is not None else ():
+            m, n = snap(_pack(cell * scale, np.full((2, 2), "released", object), np.ones((2, 2), bool)), g, None, noise)
+            if n < 4:
+                continue
+            m = grow(m, g, noise)
+            if min(m["cols"], m["rows"]) >= 3 and m["status"].count("auto") >= 12 and alternating(m, g) > 0.9 \
+                    and (best is None or m["status"].count("auto") > best["status"].count("auto")):
+                best = m
+        if best is not None:
+            break
+    return best
+
+
+def _cells(P: np.ndarray, g: np.ndarray) -> list[np.ndarray]:
+    """The single chart squares among the meshes of a detected grid, most regular
+    first, each turned so that its columns run left to right and its rows down."""
+    out = []
+    for j in range(P.shape[0] - 1):
+        for i in range(P.shape[1] - 1):
+            Q = P[j:j + 2, i:i + 2]
+            a, b = Q[0, 1] - Q[0, 0], Q[1, 0] - Q[0, 0]
+            step = min(np.linalg.norm(a), np.linalg.norm(b))
+            skew = float(np.linalg.norm(Q[1, 1] - Q[0, 1] - b)) / max(float(step), 1e-6)
+            if step < 8 or skew > 0.35:
+                continue
+            mid = [(Q[0, 0] + Q[0, 1]) / 2, (Q[1, 0] + Q[1, 1]) / 2, (Q[0, 0] + Q[1, 0]) / 2, (Q[0, 1] + Q[1, 1]) / 2,
+                   Q.mean((0, 1))]
+            if any(_on_corner(g, q, max(3.0, 0.2 * step)) for q in mid):
+                continue                                         # it spans more than one square
+            if a[0] * b[1] - a[1] * b[0] < 0:
+                Q = Q[:, ::-1]
+            turn = max(range(4), key=lambda k: float((np.rot90(Q, k)[0, 1] - np.rot90(Q, k)[0, 0])[0]))
+            out.append((skew, len(out), np.rot90(Q, turn).copy()))
+    return [q for _s, _n, q in sorted(out, key=lambda c: c[:2])]
+
+
+def alternating(m: dict, img: np.ndarray) -> float:
+    """Share of neighbouring grid squares that change between dark and light
+    (1 = the grid sits on every corner of a checkerboard, none left out)."""
+    from rexjaw.core.lens.calib_grid import to_gray8
+
+    g = to_gray8(img).astype(float)
+    P, on = grid(m), _arr(m, "status") != "released"
+    full = on[1:, 1:] & on[:-1, :-1] & on[1:, :-1] & on[:-1, 1:]
+    c = (P[1:, 1:] + P[:-1, :-1] + P[1:, :-1] + P[:-1, 1:]) / 4
+    x = np.clip(c[..., 0].astype(int), 0, g.shape[1] - 1)
+    y = np.clip(c[..., 1].astype(int), 0, g.shape[0] - 1)
+    v = g[y, x]
+    sign = np.indices(v.shape).sum(0) % 2 * 2 - 1
+    pairs = [((v[1:] - v[:-1]) * sign[1:])[full[1:] & full[:-1]], ((v[:, 1:] - v[:, :-1]) * sign[:, 1:])[full[:, 1:] & full[:, :-1]]]
+    d = np.concatenate(pairs)
+    return float(max((d > 8).mean(), (d < -8).mean())) if len(d) else 0.0
 
 
 def from_detection(det) -> dict:

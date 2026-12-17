@@ -870,7 +870,7 @@ class OrientationWindow(ControlWindow):
         return m
 
     def _scene_size(self) -> float:
-        _p, xyz = xform.solved_points_world(self.project, self._frame())
+        xyz = xform.finite_points_world(self.project, self._frame())
         if len(xyz) < 2:
             return 100.0
         return float(np.linalg.norm(np.ptp(np.asarray(xyz), 0))) or 100.0

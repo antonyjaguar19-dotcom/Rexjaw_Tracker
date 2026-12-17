@@ -11,6 +11,8 @@ Zoom strip beside them.
   scene scale is uniform, so any of the three Scale fields sets all three.
 - Locked: the scene transformation cannot be changed (fields, the Translate /
   Rotate / Scale handles and the Move/Align menu entries refuse with a hint).
+- Camera Size: how big the cameras are drawn in the 3D views, in percent
+  (double-click to type a value). Kept with the other view settings.
 - Zoom: drag left or right to dolly the 3D view in or out.
 """
 from __future__ import annotations
@@ -22,8 +24,9 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton, QWidg
 
 from rexjaw.core.commands import SetAttr
 from rexjaw.core.geometry import orient
+from rexjaw.ui.delta_slider import DeltaSlider
 from rexjaw.ui.fields import Typed
-from rexjaw.ui.view3d.context import get_context
+from rexjaw.ui.view3d.context import CAMERA_SIZE, get_context
 
 ROW_H = 18
 BAR_H = 3 * ROW_H + 10
@@ -105,6 +108,13 @@ class OrientBar(QWidget):
         self.zoom_strip.setStyleSheet("QLabel#orientZoom { border: 1px solid #5a5a5a; background: #2e2e2e;"
                                       " font-style: italic; }")
         g.addWidget(self.zoom_strip, 2, 5)
+        self.camera_size = DeltaSlider(CAMERA_SIZE[0] * 100, CAMERA_SIZE[1] * 100, 0, " %", label="Camera Size")
+        self.camera_size.setFixedHeight(ROW_H)
+        self.camera_size.setFocusPolicy(Qt.NoFocus)        # the arrow keys keep stepping frames
+        self.camera_size.setToolTip("How big the cameras are drawn in the 3D views (double-click to type a value)")
+        self.camera_size.moved.connect(self._camera_size_live)
+        self.camera_size.committed.connect(lambda v: self.ctx.set(camera_size=v / 100.0))
+        g.addWidget(self.camera_size, 1, 5)
         g.setColumnStretch(6, 1)
         self.parentWidget().installEventFilter(self)
         window.session.subscribe(self.refresh)
@@ -170,6 +180,7 @@ class OrientBar(QWidget):
     def refresh(self, *_a) -> None:
         if self.isHidden():
             return
+        self.camera_size.setValue(self.ctx.settings.camera_size * 100)
         v, m = self.values(), self.model()
         for (k, i), typed in self._typed.items():
             typed.show_text(f"{float(v[k][i]):.4f}", m.id if m is not None else "")
@@ -178,6 +189,11 @@ class OrientBar(QWidget):
             self.locked.blockSignals(True)
             self.locked.setChecked(is_lock)
             self.locked.blockSignals(False)
+
+    def _camera_size_live(self, percent: float) -> None:
+        """While dragging: redraw only, the setting is saved on release."""
+        self.ctx.settings.camera_size = percent / 100.0
+        self.ctx.changed.emit()
 
     def is_locked(self) -> bool:
         return bool((self.ctx.project.extra or {}).get("scene_locked"))

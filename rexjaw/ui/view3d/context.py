@@ -16,6 +16,7 @@ from rexjaw.core.geometry import loader, xform
 log = logging.getLogger("rexjaw.view3d")
 
 OVERLAY_MODES = ("off", "wireframe", "shaded", "transparent", "projected")
+CAMERA_SIZE = (0.01, 2.0)      # smallest and largest Camera Size
 COMPARE_MODES = ("off", "wipe", "flicker", "difference")
 
 
@@ -36,6 +37,7 @@ class Settings:
     flicker_ms: int = 300
     ref_frame: int = 0             # projected texture frame for compare (0 = current frame)
     point_size: float = 6.0
+    camera_size: float = 1.0       # drawn size of the cameras in 3D views (1 = 8 % of the scene)
     show_projected: bool = True    # where the 2D points of this frame land on the models
     plate_grid: bool = True        # Lineup (F5): the 3D ground grid over the plate, bent by the lens
     camera_distort: bool = True    # through-camera panes: raw plate, 3D bent by the lens (as 3DE's lineup)
@@ -75,6 +77,7 @@ class Settings:
         if s.overlay_mode not in OVERLAY_MODES or s.overlay_mode == "projected":
             s.overlay_mode = "wireframe"
         s.compare = "off"
+        s.camera_size = min(CAMERA_SIZE[1], max(CAMERA_SIZE[0], s.camera_size))
         return s
 
 

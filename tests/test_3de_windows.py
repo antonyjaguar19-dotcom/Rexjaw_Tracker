@@ -106,10 +106,11 @@ def test_distortion_grid_window(win):
 
 def test_distortion_snap_and_reset_matrix(win, monkeypatch):
     dw = win.distortion_window
-    monkeypatch.setattr(dw.panel, "detect", lambda images=None: 1)
-    assert dw.snap() == 1 and dw.panel.frames() == [int(win.playback.frame)]
+    called = []
+    monkeypatch.setattr(dw.panel, "find_chart", lambda: called.append(1) or 1)
+    assert dw.snap() == 1 and called                     # no grid yet: it looks for the chart
     dw.reset_matrix()
-    assert dw.panel.frames() == [] and not dw.panel.detections
+    assert dw.panel.frames() == [int(win.playback.frame)] and not dw.panel.detections    # a grid, nothing placed
 
 
 # ---------------------------------------------------------------------- F5 Lineup

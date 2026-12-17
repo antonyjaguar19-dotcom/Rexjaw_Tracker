@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 EDGE_STEPS = 8
+SHORT_EDGE = 12.0          # px: a shorter edge is drawn straight, the lens bends it less than can be seen
+PX_LIMIT = 1e6             # keeps far-off ends of a line inside OpenCV's whole numbers
 CONE_SEGMENTS = 12
 WIRE_BGR = (90, 200, 250)
 
@@ -36,7 +38,7 @@ class OverlayContext:
     @classmethod
     def build(cls, project, camera, settings) -> "OverlayContext":
         from rexjaw.core.geometry.loader import try_mesh_data
-        from rexjaw.core.geometry.xform import solved_points_world
+        from rexjaw.core.geometry.xform import finite_points_world
 
         meshes = []
         if settings.wireframe:
@@ -48,10 +50,62 @@ class OverlayContext:
                     meshes.append((m, d))
         size = float(settings.cone_size)
         if size <= 0:
-            _pts, X = solved_points_world(project, float(camera.first_frame))
+            X = finite_points_world(project, float(camera.first_frame))
             spread = float(np.ptp(X, axis=0).max()) if len(X) > 1 else 100.0
             size = max(spread * 0.02, 1e-6)
         return cls(meshes, size)
+
+
+def plate_bounds(view) -> np.ndarray:
+    """Undistorted pixels the plate covers, with a margin: (low, high) corners."""
+    W, H = float(view.width), float(view.height)
+    n = np.linspace(0.0, 1.0, 33)
+    edge = np.concatenate([np.stack([n * W, 0 * n], 1), np.stack([n * W, 0 * n + H], 1),
+                           np.stack([0 * n, n * H], 1), np.stack([0 * n + W, n * H], 1)])
+    uv = view.undistort(edge)
+    uv = np.concatenate([uv[np.isfinite(uv).all(1)], [(0.0, 0.0), (W, H)]])
+    lo, hi = uv.min(0), uv.max(0)
+    pad = 0.1 * (hi - lo)
+    return np.array([lo - pad, hi + pad])
+
+
+def wire_segments(view, verts: np.ndarray, edges: np.ndarray) -> list[np.ndarray]:
+    """Mesh edges as plate polylines, batches of (N, points, 2). Edges off the
+    plate are left out, short ones are one straight piece, and long ones follow
+    the lens in EDGE_STEPS pieces. A lidar scan has hundreds of thousands of
+    edges, so nothing here goes edge by edge."""
+    edges = np.asarray(edges, np.int64).reshape(-1, 2)
+    if not len(edges):
+        return []
+    ideal, front = view.project_ideal(verts)
+    lo, hi = plate_bounds(view)
+    a, b = ideal[edges[:, 0]], ideal[edges[:, 1]]
+    fa, fb = front[edges[:, 0]], front[edges[:, 1]]
+    both = fa & fb
+    with np.errstate(invalid="ignore"):
+        off = both & (((a < lo) & (b < lo)) | ((a > hi) & (b > hi))).any(1)
+        short = both & ~off & (np.abs(b - a).max(1) <= SHORT_EDGE)
+    out = []
+    if short.any():
+        e = edges[short]
+        used, inv = np.unique(e, return_inverse=True)
+        seg = view.distort(ideal[used])[inv.reshape(-1, 2)]
+        out.append(seg[np.isfinite(seg).all((1, 2))])
+    rest = edges[(fa | fb) & ~off & ~short]
+    if len(rest):
+        p, q = verts[rest[:, 0]], verts[rest[:, 1]]
+        s = np.linspace(0.0, 1.0, EDGE_STEPS + 1)
+        pts = p[:, None, :] + (q - p)[:, None, :] * s[None, :, None]           # (E, S+1, 3)
+        uv, ok = view.project(pts.reshape(-1, 3))
+        uv = uv.reshape(len(rest), EDGE_STEPS + 1, 2)
+        ok = ok.reshape(len(rest), EDGE_STEPS + 1) & np.isfinite(uv).all(-1)
+        whole = ok.all(1)
+        out.append(uv[whole])
+        # partly behind the camera: the pieces that are in front
+        part, keep = uv[~whole], ok[~whole]
+        pieces = np.stack([part[:, :-1], part[:, 1:]], 2)
+        out.append(pieces[keep[:, :-1] & keep[:, 1:]])
+    return [np.clip(x, -PX_LIMIT, PX_LIMIT) for x in out if len(x)]
 
 
 def overlay(rgb: np.ndarray, project, camera, frame: int, w: int, h: int, settings,
@@ -71,18 +125,9 @@ def overlay(rgb: np.ndarray, project, camera, frame: int, w: int, h: int, settin
     for mesh, data in ctx.meshes:
         m = X.mesh_to_world(project, mesh, float(frame))
         v = X.apply(m, data.vertices)
-        a, b = v[data.edges[:, 0]], v[data.edges[:, 1]]
-        t = np.linspace(0.0, 1.0, EDGE_STEPS + 1)
-        seg = a[:, None, :] + (b - a)[:, None, :] * t[None, :, None]       # (E, S+1, 3)
-        uv, front = view.project(seg.reshape(-1, 3))
-        uv = uv.reshape(len(a), EDGE_STEPS + 1, 2)
-        ok = front.reshape(len(a), EDGE_STEPS + 1) & np.isfinite(uv).all(-1)
         col = tuple(int(c) for c in _rgb(getattr(mesh, "color", "#5ac8fa"))[::-1])
-        for e in range(len(a)):
-            for s0 in range(EDGE_STEPS):
-                if ok[e, s0] and ok[e, s0 + 1]:
-                    p, q = pts_px(uv[e, s0]), pts_px(uv[e, s0 + 1])
-                    cv2.line(img, tuple(map(int, p)), tuple(map(int, q)), col, 1, cv2.LINE_AA, sh)
+        for seg in wire_segments(view, v, data.edges):
+            cv2.polylines(img, list(pts_px(seg)), False, col, 1, cv2.LINE_AA, sh)
 
     if settings.cones or settings.points:
         light = np.array([0.4, 0.8, 0.45])

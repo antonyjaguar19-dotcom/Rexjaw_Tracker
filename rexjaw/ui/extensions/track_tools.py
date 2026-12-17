@@ -347,6 +347,11 @@ class MaskTool(_Geo):
         self.selected: set[str] = set()
         self.cv_sel: set[tuple[str, int]] = set()
 
+    @property
+    def drawing(self) -> bool:
+        """A mask is begun: Enter and Esc are for it (see Viewport2D.event)."""
+        return bool(self.pending)
+
     def cancel(self) -> None:
         self.pending, self.drag, self.preview_poly, self.edit = [], None, None, None
 

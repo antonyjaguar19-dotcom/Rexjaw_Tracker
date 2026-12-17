@@ -251,6 +251,13 @@ def solved_points_world(project, frame: float, only_solved: bool = True):
     return pts, (np.concatenate(chunks) if chunks else np.zeros((0, 3)))
 
 
+def finite_points_world(project, frame: float) -> np.ndarray:
+    """World positions (N, 3) of the solved points that show how big the scene
+    is: Infinitely Distant points are only a direction, drawn very far away."""
+    pts, xyz = solved_points_world(project, frame)
+    return xyz[[not getattr(p, "infinite", False) for p in pts]] if pts else xyz
+
+
 # ------------------------------------------------------------------------- meshes
 
 

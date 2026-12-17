@@ -326,11 +326,17 @@ def inherit_positions(project, verts_world: np.ndarray, frame: float) -> np.ndar
 
 
 def scene_extent(ctx) -> float:
-    _pts, xyz = xform.solved_points_world(ctx.project, ctx.frame)
+    """Size of the scene: what the grid, axes and cameras are scaled by."""
+    xyz = xform.finite_points_world(ctx.project, ctx.frame)
     if len(xyz) < 2:
         return 1000.0
     lo, hi = np.percentile(xyz, 5, 0), np.percentile(xyz, 95, 0)
     return float(max(np.linalg.norm(hi - lo), 1.0))
+
+
+def camera_depth(ctx) -> float:
+    """Length of a drawn camera: 8 % of the scene, times the Camera Size slider."""
+    return scene_extent(ctx) * 0.08 * float(ctx.settings.camera_size)
 
 
 CONSTRAINT_COL = (1.0, 0.85, 0.25, 0.9)
@@ -403,6 +409,7 @@ def build_scene(ctx, vcam=None) -> DrawList:
                     dl.labels.append((x, p.name, (0.8, 0.82, 0.85, 1.0)))
 
     tick = ext * 0.004
+    cam_size = float(s.camera_size)          # Camera Size slider: cone, image plane and the path's marks
     active = ctx.camera()
     for cam in proj.cameras:
         if not xform.has_motion(cam):
@@ -420,10 +427,10 @@ def build_scene(ctx, vcam=None) -> DrawList:
         if planes and (vcam is None or vcam.kind != "camera" or not is_active):
             pview = ctx.camera_view(cam, frame)
             if pview is not None:
-                dl.planes.append((cam.id, pv(image_plane(pview, ext * 0.25)), is_active))
+                dl.planes.append((cam.id, pv(image_plane(pview, ext * 0.25 * cam_size)), is_active))
         if shown and (vcam is None or vcam.kind != "camera" or not is_active):
             view = ctx.camera_view(cam, frame)
-            fseg = pv(frustum_lines(view, ext * 0.08))
+            fseg = pv(frustum_lines(view, ext * 0.08 * cam_size))
             dl.lines.append(Lines(fseg, col, 1.5 if is_active else 1.0))
             dl.cam_segs.append((cam.id, fseg))
             dl.labels.append((pv(view.center)[0], cam.name, col))
@@ -431,7 +438,7 @@ def build_scene(ctx, vcam=None) -> DrawList:
             a, b = trail_range(ctx, cam)
             frames = np.arange(a, b + 1)
             C = T.cameras_to_world(cam, frames)[:, :3, 3]
-            seg, ticks, cur = path_lines(pv(C), frames, frame, tick)
+            seg, ticks, cur = path_lines(pv(C), frames, frame, tick * cam_size)
             dl.lines.append(Lines(seg, col[:3] + (0.8,)))
             dl.lines.append(Lines(ticks, col[:3] + (0.55,)))
             if len(cur):

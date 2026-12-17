@@ -119,7 +119,9 @@ class View3DWidget(QOpenGLWidget):
 
     def _all_points(self) -> np.ndarray:
         dl = build_scene(self.ctx, self.vc)
-        chunks = [_without_strays(dl.pts)] + [m.verts for m in dl.meshes]
+        near = [i for i, pid in enumerate(dl.pt_ids)
+                if not getattr(self.ctx.project.try_find(pid), "infinite", False)]
+        chunks = [_without_strays(dl.pts[near])] + [m.verts for m in dl.meshes]
         cam = self.ctx.camera()
         if cam is not None:
             v = self.ctx.camera_view(cam)

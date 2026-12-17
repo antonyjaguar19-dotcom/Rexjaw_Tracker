@@ -1306,6 +1306,7 @@ class MainWindow(QMainWindow):
             d.hide()
         # 3DE's Lineup runs its top row (Timeline, Curve Editors) over the left column too
         self.setCorner(Qt.TopLeftCorner, Qt.TopDockWidgetArea if env.top_full else Qt.LeftDockWidgetArea)
+        self.setCorner(Qt.TopRightCorner, Qt.RightDockWidgetArea if env.right_full else Qt.TopDockWidgetArea)
         L, R, T, B = (Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.TopDockWidgetArea,
                       Qt.BottomDockWidgetArea)
 
