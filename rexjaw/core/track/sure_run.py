@@ -54,12 +54,13 @@ class SureRun(TrackRun):
             of = (id(plate.plate(source.camera.footage)), source.camera.footage, lut)
         else:
             of = id(getattr(source, "frames", source))
-        key = (of, recipe)
+        key = (of, recipe) if self.recipe_at is None else (of, recipe, id(self))     # animated image controls
         have = _KEPT.get(key)
         if have is None:
             def load(f):
                 view = source.get(f)
-                return None if view is None else to_track_image(view.rgba, recipe, view.lut)
+                at = recipe if self.recipe_at is None else picture_recipe(self.recipe_at(self._settings, f))
+                return None if view is None else to_track_image(view.rgba, at, view.lut)
 
             held = None if plate is None else plate.plate(source.camera.footage)     # its id stays taken
             have = (Pictures(load), PictureMotion(*size), set(), held)
@@ -79,6 +80,20 @@ class SureRun(TrackRun):
         self.shutter = mo.shutter
         return pic, mo
 
+    def open(self, project, source, frames, progress=None, cancel=None):
+        """(pictures, motion) of the plate with the camera's image settings, before there is
+        a point to track. ``tracker`` works after it."""
+        from rexjaw.core.track.data import TrackSettings
+
+        recipe = picture_recipe(ImageRecipe.for_settings(project.find(self.camera_id), TrackSettings()))
+        pic, mo = self._pictures(source, recipe, list(frames), source.size(), progress, cancel)
+        self.trackers.setdefault((31.0, 31.0, 0.0), SureTracker(pic, mo, masks=self.masks))
+        return pic, mo
+
+    def tracker(self) -> SureTracker:
+        """One of the run's trackers, for track_and_solve."""
+        return next(iter(self.trackers.values()))
+
     def execute(self, source, progress=None, cancel: threading.Event | None = None) -> None:
         size = source.size()
         if size is None:
@@ -91,6 +106,7 @@ class SureRun(TrackRun):
         passes: dict[str, dict] = {"forward": {}, "backward": {}}
         side = {id(j): name for name, js in self.jobs.items() for j in js}
         for recipe, js in groups.items():
+            self._settings = js[0].settings
             lo = min(min(j.start, j.end) for j in js)
             hi = max(max(j.start, j.end) for j in js)
             pic, mo = self._pictures(source, recipe, list(range(lo, hi + 1)), size, progress, cancel)
