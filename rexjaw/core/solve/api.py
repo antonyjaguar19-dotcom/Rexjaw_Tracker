@@ -74,6 +74,8 @@ class SolveReport:
     lost_points: list[str] = field(default_factory=list)   # point ids without a position
     weak_points: dict = field(default_factory=dict)        # point id -> degrees of parallax (under 1)
 
+    weak_frames: list = field(default_factory=list)        # (camera id, first, last, why) from the shot check
+
     def summary(self) -> str:
         return (f"average {self.average_px:.3f} px, worst {self.worst_px:.3f} px, "
                 f"{self.frames_solved} frames, {self.seconds:.2f} s"

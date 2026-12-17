@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
+SURE_MISS = 0.5            # flow that explains less than this much of the picture is tried again
 WORK_WIDTH = 1920          # larger plates are measured at this width
 KEEP = 4                   # the field is kept at 1/KEEP of the working size
 JAC_STEP = 14.0            # plate pixels between the samples of a patch's stretch
@@ -23,7 +24,36 @@ SHUTTERS = np.arange(0.0, 1.01, 0.1)
 
 
 def _flow(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    return cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(a, b, None)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    F = dis.calc(a, b, None)
+    miss = _miss(a, b, F)
+    if miss > SURE_MISS:
+        # a picture of small details only, on a fast pan: start from the shift of the whole picture
+        wide = a.shape[1] // 4 * 4, a.shape[0] // 4 * 4
+        lo = [cv2.resize(g[:wide[1], :wide[0]], (wide[0] // 4, wide[1] // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+              for g in (a, b)]
+        (x, y), _ = cv2.phaseCorrelate(lo[0], lo[1], cv2.createHanningWindow((lo[0].shape[1], lo[0].shape[0]), cv2.CV_32F))
+        start = np.empty_like(F)
+        start[...] = (4 * x, 4 * y)
+        again = dis.calc(a, b, start)
+        if _miss(a, b, again) < miss:
+            F = again
+    return F
+
+
+def _miss(a: np.ndarray, b: np.ndarray, F: np.ndarray) -> float:
+    """How badly ``b``, moved back along the flow, looks like ``a``: 0 the same, 1 nothing alike."""
+    s = 4
+    h, w = a.shape[0] // s, a.shape[1] // s
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32) * s
+    f = F[::s, ::s][:h, :w]
+    mx, my = x + f[..., 0], y + f[..., 1]
+    inside = (mx >= 0) & (my >= 0) & (mx < a.shape[1] - 1) & (my < a.shape[0] - 1)
+    if inside.sum() < 100:
+        return 1.0
+    p = a[::s, ::s][:h, :w][inside].astype(np.float32)
+    q = cv2.remap(b, mx, my, cv2.INTER_LINEAR)[inside].astype(np.float32)
+    return float(np.abs(p - q).mean() / max(np.abs(p - np.median(p)).mean(), 1.0))
 
 
 class PictureMotion:

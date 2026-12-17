@@ -133,9 +133,9 @@ class SureTracker:
         self._win: dict = {}
 
     # ---------------------------------------------------------------- pattern
-    def _take(self, frame: int, c, A=None) -> Pattern | None:
+    def _take(self, frame: int, c, streak=None) -> Pattern | None:
         c = np.asarray(c, float)
-        streak = self.mo.blur(frame, c)
+        streak = self.mo.blur(frame, c) if streak is None else streak
         w, h = self.most + 2 * PAD, self.most + 2 * PAD
         x0, y0 = int(np.floor(c[0] - w / 2)) - 3, int(np.floor(c[1] - h / 2)) - 3
         raw = self.pic.crop(frame, x0, y0, x0 + w + 7, y0 + h + 7)
@@ -173,14 +173,14 @@ class SureTracker:
 
     # ------------------------------------------------------------------ match
     def look(self, frame: int, p: Pattern, at, A, reach: float | None = None, want: int | None = None,
-             model: str = "affine") -> list[Place]:
+             model: str = "affine", streak=None) -> list[Place]:
         """The best places of pattern ``p`` on ``frame`` near plate position ``at``."""
         reach = self.reach if reach is None else reach
         want = self.paths if want is None else want
         at = np.asarray(at, float)
         if not (0 <= at[0] <= self.mo.w and 0 <= at[1] <= self.mo.h):
             return []
-        mine = self.mo.blur(frame, at)
+        mine = self.mo.blur(frame, at) if streak is None else streak
         w, h = self._size(mine, p.streak)
         T = self._template(p, A, mine, (w, h))
         other = _short((A @ p.streak.T).T)

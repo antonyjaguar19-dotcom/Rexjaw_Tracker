@@ -235,7 +235,19 @@ def track_and_solve(project, tracker, camera_id: str, options: SolveOptions | No
             cmds += D.track_edit_cmds(project, p, camera_id, b, D.quality_curve(q, camera_id), "Track and Solve")
     work.point_finetune = keep_finetune
     res.report.messages.insert(0, "Track and Solve: " + rep.text())
+    add_check(work, res.report, opts)
     return SolveResult(res.report, cmds + res.commands()), rep
 
 
-__all__ = ["track_and_solve", "TeamReport", "predict"]
+def add_check(project, report, options=None) -> None:
+    """The shot check (confidence.py) of a solved project, written into its report."""
+    from rexjaw.core.solve.confidence import check
+
+    c = check(project, options)
+    if c is None:
+        return
+    report.weak_frames = [(cid, w.first, w.last, w.why) for cid, cc in c.cameras.items() for w in cc.weak]
+    report.messages += ["Shot check: " + ln if k == 0 else ln for k, ln in enumerate(c.lines(project))]
+
+
+__all__ = ["track_and_solve", "add_check", "TeamReport", "predict"]

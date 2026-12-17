@@ -48,25 +48,32 @@ class SureRun(TrackRun):
 
     def _pictures(self, source, recipe, frames, size, progress, cancel):
         """Pictures and motion of the plate, from an earlier run when there was one."""
-        key = (getattr(source, "key", None) or id(getattr(source, "frames", source)), recipe)
+        plate = getattr(source, "plates", None)
+        if plate is not None:                         # the app: the plate as it was loaded, and its display transform
+            lut = None if source.lut is None else hash(np.asarray(source.lut).tobytes())
+            of = (id(plate.plate(source.camera.footage)), source.camera.footage, lut)
+        else:
+            of = id(getattr(source, "frames", source))
+        key = (of, recipe)
         have = _KEPT.get(key)
         if have is None:
             def load(f):
                 view = source.get(f)
                 return None if view is None else to_track_image(view.rgba, recipe, view.lut)
 
-            have = (Pictures(load), PictureMotion(*size), set())
+            held = None if plate is None else plate.plate(source.camera.footage)     # its id stays taken
+            have = (Pictures(load), PictureMotion(*size), set(), held)
             while len(_KEPT) >= _KEPT_MOST:
                 _KEPT.pop(next(iter(_KEPT)))
             _KEPT[key] = have
-        pic, mo, seen = have
+        pic, mo, seen, _held = have
         new = [f for f in frames if f not in mo.ahead or f not in mo.back]
         if new:
             say = None if progress is None else (
                 lambda k, n: progress({"done": k, "total": n, "frame": frames[0], "points": {}, "active": 0,
                                        "what": "Measuring the picture's motion"}))
             mo.measure(frames, pic.small8, say, None if cancel is None else cancel.is_set)
-        if not set(frames) <= seen and not (cancel is not None and cancel.is_set()):
+        if len(set(frames) - seen) > (8 if seen else 0) and not (cancel is not None and cancel.is_set()):
             find_shutter(pic, mo, frames)
             seen.update(frames)
         self.shutter = mo.shutter
