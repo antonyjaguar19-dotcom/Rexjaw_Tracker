@@ -30,6 +30,8 @@ from rexjaw.core.track.motion import SHUTTERS, PictureMotion, smear
 PATHS = 3                 # places kept per frame
 REACH = 14                # search reach around the picture's motion, plate pixels
 GOOD = 0.90               # below this a fresh pattern is taken from the last good frame
+BEHIND = 0.35             # a place this much less alike than the best one is not looked at closer
+ITERATIONS, CLOSE = 30, 5e-4      # of the fine match: steps at most, and the step (px) that ends it
 KEEP = 0.62               # below this the feature is lost
 AGREE = 1.5               # px the way back may differ from the way there
 GROW = 1.5                # pattern pixels added per pixel of motion blur ...
@@ -200,25 +202,47 @@ class SureTracker:
             M = np.array(kernels.ncc_map(S, T))
             for _ in range(want + 1):
                 i, j = np.unravel_index(int(np.argmax(M)), M.shape)
-                if M[i, j] < 0.35:
+                if M[i, j] < 0.35 or (starts and M[i, j] < top - BEHIND):
                     break
+                top = max(M[i, j], 0.0) if not starts else top
                 starts.append(local + A @ np.array([j - r, i - r], float))
                 M[max(0, i - 4):i + 5, max(0, j - 4):j + 5] = -1
         else:
             starts.append(local)
         out: list[Place] = []
+        coarse = w >= 45 and h >= 45 and len(starts) > 0
         for s in starts:
-            r_ = kernels.lk_refine(img, T, s, A, model, weights=self._window(w, h), max_shift=6.0)
-            if r_["diverged"] and model != "translation":
-                r_ = kernels.lk_refine(img, T, s, A, "translation", weights=self._window(w, h), max_shift=6.0)
-            if r_["diverged"]:
+            r_ = self._fit(img, np.ascontiguousarray(T[::2, ::2]) if coarse else T, s, A * 2 if coarse else A, model)
+            if r_ is None:
                 continue
-            c = np.array(r_["c"]) + 0.5 + [x0, y0]
-            if any(np.hypot(*(c - o.c)) < 0.75 for o in out):
+            c = np.array(r_["c"])
+            if any(np.hypot(*(c + 0.5 + [x0, y0] - o.c)) < 0.75 for o in out):
                 continue
-            out.append(Place(c, np.array(r_["A"]).reshape(2, 2), float(r_["ncc"]), pattern=p))
+            out.append(Place(c + 0.5 + [x0, y0], np.array(r_["A"]).reshape(2, 2) / (2 if coarse else 1), float(r_["ncc"]),
+                             pattern=p))
+        if coarse:                                # every second pixel found them; all pixels place them
+            out.sort(key=lambda o: -o.q)
+            fine = []
+            for o in out[:want]:
+                if fine and o.q < out[0].q - 0.1:
+                    fine.append(o)
+                    continue
+                r_ = self._fit(img, T, o.c - 0.5 - [x0, y0], o.A, model)
+                if r_ is not None:
+                    o.c, o.A, o.q = np.array(r_["c"]) + 0.5 + [x0, y0], np.array(r_["A"]).reshape(2, 2), float(r_["ncc"])
+                fine.append(o)
+            out = fine
         out.sort(key=lambda o: -o.q)
         return out[:want]
+
+    def _fit(self, img, T, c, A, model):
+        """The fine match of one start, or None where it ran away."""
+        for m in (model, "translation"):
+            r_ = kernels.lk_refine(img, T, c, A, m, weights=self._window(T.shape[1], T.shape[0]), max_shift=6.0,
+                                   max_iter=ITERATIONS, eps=CLOSE)
+            if not r_["diverged"]:
+                return r_
+        return None
 
     def inside(self, c) -> bool:
         return self.tw / 2 <= c[0] <= self.mo.w - self.tw / 2 and self.th / 2 <= c[1] <= self.mo.h - self.th / 2

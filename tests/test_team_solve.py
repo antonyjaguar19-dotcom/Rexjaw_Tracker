@@ -127,3 +127,38 @@ def test_cut_leaves_out_a_slipped_stretch_and_keeps_keyframes():
     t = D.track_of(s.project.find(p.id), c.id)
     ok = {int(f): bool(v) for f, v in zip(t.frames, t.valid)}
     assert ok[fr[0]] and not any(ok[f] for f in fr[1:])
+
+
+def test_track_and_solve_button_from_a_bare_plate(tmp_path):
+    """The panel's button on a small shot: points are picked, the camera is solved, one undo
+    takes it all back."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from rexjaw.core import image_io
+    from rexjaw.core.config import Hotkeys, Prefs
+    from rexjaw.ui.main_window import MainWindow
+
+    # a textured wall and a nearer one, seen by a camera that slides sideways
+    far, near = _texture(1, 1200, 700), _texture(2, 1200, 700)
+    for f in range(16):
+        img = far[100:460, 100 + 5 * f:740 + 5 * f].copy()
+        img[180:] = near[280:460, 100 + 11 * f:740 + 11 * f]
+        image_io.write(str(tmp_path / f"w.{1001 + f}.exr"), np.repeat((img ** 2.2)[..., None], 3, 2), half=False)
+    QApplication.instance() or QApplication([])
+    win = MainWindow(Prefs(decode_processes=-1), Hotkeys())
+    try:
+        win.footage._set_footage(str(tmp_path / "w.1001.exr"))
+        panel = win.extensions["solve_panel"]["panel"]
+        panel.n_points.setValue(30)
+        depth = win.session.undo_stack.depth
+        panel.start_shot(wait=True)
+        pts = list(win.session.project.points())
+        assert len(pts) >= 20 and sum(p.solved for p in pts) >= 0.7 * len(pts), panel.status.text()
+        assert panel.last_result.report.average_px < 0.3
+        assert win.session.undo_stack.depth == depth + 1
+        win.session.undo()
+        assert not list(win.session.project.points())
+        assert panel.b_shot.text() == "Track and Solve"
+    finally:
+        win.deleteLater()

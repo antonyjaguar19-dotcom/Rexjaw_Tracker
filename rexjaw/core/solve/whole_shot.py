@@ -9,6 +9,7 @@ The project is not changed. Keyframes the artist set are kept as they are. No Qt
 from __future__ import annotations
 
 import copy
+import time
 
 import numpy as np
 
@@ -85,6 +86,7 @@ def whole_shot(project, camera_id: str, source, options: SolveOptions | None = N
     """``retrack``: also the points that have tracks already are tracked again from their
     keyframes. ``points``: wanted on every frame; 0 uses only the points there are.
     ``cancel``: a threading.Event."""
+    t0 = time.perf_counter()
     work = copy.deepcopy(project)
     cam = work.find(camera_id)
     first = int(cam.first_frame if first is None else first)
@@ -174,6 +176,7 @@ def whole_shot(project, camera_id: str, source, options: SolveOptions | None = N
     res, rep = track_and_solve(work, run.tracker(), camera_id, options, first, last,
                                progress=lambda a, t: say(0.55 + 0.45 * a, t),
                                cancel=None if cancel is None else cancel.is_set)
+    res.report.seconds = time.perf_counter() - t0
     if added:
         res.report.messages.insert(1, f"{added} new points were picked where the picture had too few")
     return SolveResult(res.report, cmds + res.commands())

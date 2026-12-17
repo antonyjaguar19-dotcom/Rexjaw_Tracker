@@ -74,6 +74,7 @@ class TrackController(QObject):
         self.direction = "forward"      # Direction menu: forward | backward | both
         self.follow = True              # move the playhead with the run
         self.manual_mode = False
+        self.new_tracker = True         # Track menu: New Tracker (off: the classic one)
         self.center_2d = False          # Center 2D toggle
         self.show_names = False         # names and errors only on selected points
         self.show_trails = True
@@ -177,7 +178,10 @@ class TrackController(QObject):
             self.message("Select the points to track.")
             return None
         first, last = frames if frames is not None else self.frame_range()
-        run = TrackRun.prepare(self.project, cam.id, ids, direction, self.frame, first, last)
+        kind = TrackRun
+        if self.new_tracker and last - first > 1:
+            from rexjaw.core.track.sure_run import SureRun as kind
+        run = kind.prepare(self.project, cam.id, ids, direction, self.frame, first, last)
         mt = getattr(self.window, "manual_tracking", None)
         run.neighbors = mt is not None and getattr(mt.o, "extrapolate", "current") == "neighbors"
         if run.point_count == 0:
@@ -539,7 +543,12 @@ def install(window):
     a["one_fwd"] = add("track.one_forward", "Track One Frame Forward", lambda: ctl.track_one(1), "Q")
     a["one_bwd"] = add("track.one_back", "Track One Frame Back", lambda: ctl.track_one(-1), "W")
     a["flip"] = add("track.flip_direction", "Flip Track Direction", ctl.flip_direction, "R")
-    for k in ("fwd", "bwd", "both", "stop", "one_fwd", "one_bwd", "flip"):
+    a["new"] = add("track.new_tracker", "New Tracker (Blur and Fast Pans)",
+                   lambda: setattr(ctl, "new_tracker", a["new"].isChecked()), "", True)
+    a["new"].setToolTip("Finds points through motion blur and whip pans, and cuts a track where it slipped.\n"
+                        "Off: the classic tracker.")
+    a["new"].setChecked(ctl.new_tracker)
+    for k in ("fwd", "bwd", "both", "stop", "one_fwd", "one_bwd", "flip", "new"):
         m.addAction(a[k])
     m.addSeparator()
 

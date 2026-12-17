@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
+import threading
 import time
 
 import numpy as np
@@ -101,6 +102,35 @@ class _Worker(QObject):
         try:
             res = solve(self.project, self.options, progress=lambda f, t: self.progress.emit(float(f), str(t)),
                         cancel=lambda: self.cancelled)
+            self.finished.emit(res, None)
+        except Exception as exc:  # reported in the panel
+            self.finished.emit(None, exc)
+
+
+class _ShotWorker(_Worker):
+    """Track and Solve: the whole shot from the plate (core/solve/whole_shot.py)."""
+
+    def __init__(self, project, options, camera_id, source, first, last, retrack, points):
+        super().__init__(project, options)
+        self.job = (camera_id, source, first, last, retrack, points)
+        self._stop = threading.Event()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._stop.is_set()
+
+    @cancelled.setter
+    def cancelled(self, on: bool) -> None:
+        if on:
+            self._stop.set()
+
+    def run(self):
+        from rexjaw.core.solve.whole_shot import whole_shot
+
+        cid, source, first, last, retrack, points = self.job
+        try:
+            res = whole_shot(self.project, cid, source, self.options, first, last, retrack, points,
+                             progress=lambda f, t: self.progress.emit(float(f), str(t)), cancel=self._stop)
             self.finished.emit(res, None)
         except Exception as exc:  # reported in the panel
             self.finished.emit(None, exc)
@@ -221,6 +251,32 @@ class SolverPanel(QWidget):
         self.run_box.setLayout(btns)
         lay.addWidget(self.run_box)
         self.run_box.hide()
+        # the whole shot in one go
+        self.shot_box = QGroupBox("Track and Solve")
+        sl = QVBoxLayout(self.shot_box)
+        self.c_retrack = QCheckBox("Track my points again from their keyframes")
+        self.c_retrack.setChecked(True)
+        self.c_retrack.setToolTip("Unticked: points that are tracked already keep their tracks, apart from\n"
+                                  "positions that do not fit the camera. Keyframes are never changed.")
+        self.c_pick = QCheckBox("Pick new points where there are too few")
+        self.c_pick.setChecked(True)
+        self.n_points = QSpinBox()
+        self.n_points.setRange(12, 400)
+        self.n_points.setValue(60)
+        self.n_points.setToolTip("Points wanted on every frame")
+        self.c_pick.toggled.connect(self.n_points.setEnabled)
+        pick = QHBoxLayout()
+        pick.addWidget(self.c_pick, 1)
+        pick.addWidget(self.n_points)
+        self.b_shot = QPushButton("Track and Solve")
+        self.b_shot.setToolTip("From the plate to a solved camera in one go: tracks the points, picks more where there\n"
+                               "are too few, solves, and lets the camera and the tracks correct each other.\n"
+                               "Uses the settings above (focal length, zoom, rolling shutter, frames).")
+        self.b_shot.clicked.connect(lambda: self.start_shot())
+        sl.addWidget(self.c_retrack)
+        sl.addLayout(pick)
+        sl.addWidget(self.b_shot)
+        lay.addWidget(self.shot_box)
         btns = QHBoxLayout()
         self.b_use = QPushButton("Use Result")
         self.b_use.setToolTip("Apply the finished solve to the project (one undo step)")
@@ -252,6 +308,10 @@ class SolverPanel(QWidget):
             b.setVisible(False)
             b.clicked.connect(lambda _c=False, k=kind: self.select_reported(k))
             pts.addWidget(b)
+        self.b_frames = QPushButton()
+        self.b_frames.setVisible(False)
+        self.b_frames.clicked.connect(self.next_weak)
+        pts.addWidget(self.b_frames)
         pts.addStretch(1)
         lay.addLayout(pts)
         self.show_overlay = QCheckBox("Show solved points in the viewport")
@@ -394,10 +454,42 @@ class SolverPanel(QWidget):
             log.error("%s", exc)
             self.solve_failed.emit(str(exc))
             return
-        project = copy.deepcopy(self.win.session.project)
+        self._launch(_Worker(copy.deepcopy(self.win.session.project), opts), wait)
+
+    def start_shot(self, wait: bool = False, use: bool | None = None) -> None:
+        """Track and Solve on the active camera; the result is held like any other calc."""
+        if self.running:
+            return
+        track = getattr(self.win, "track", None)
+        cam = self.win.active_camera()
+        if cam is None or track is None or track.plate_size() is None:
+            self.status.setText("Track and Solve needs a camera with footage.")
+            return
+        if track.busy:
+            self.status.setText("A tracking run is still going. Stop it first (Ctrl+.).")
+            return
+        try:
+            opts = self.options()
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self._drop_pending()
+        self._use_now = bool(wait if use is None else use)
+        opts.cameras = [cam.id]
+        rng = self.frame_range()
+        first, last = (max(cam.first_frame, rng[0]), min(cam.last_frame, rng[1])) if rng else (None, None)
+        from rexjaw.core.track.engine import PlateSource
+
+        source = PlateSource(self.win.plates, cam, track.display_lut(cam))
+        self._launch(_ShotWorker(copy.deepcopy(self.win.session.project), opts, cam.id, source, first, last,
+                                 self.c_retrack.isChecked(),
+                                 self.n_points.value() if self.c_pick.isChecked() else 0), wait, "Track and Solve")
+
+    def _launch(self, worker, wait: bool, label: str = "Solve") -> None:
+        self._label = label
         self._depth = self.win.session.undo_stack.depth
         self._t0 = time.perf_counter()
-        self.worker = _Worker(project, opts)
+        self.worker = worker
         self.thread = QThread(self)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
@@ -405,6 +497,9 @@ class SolverPanel(QWidget):
         self.worker.finished.connect(self._finished)
         self.b_solve.setEnabled(False)
         self.b_refine.setEnabled(False)
+        self.b_shot.setText("Stop")
+        self.b_shot.clicked.disconnect()
+        self.b_shot.clicked.connect(self.cancel)
         self.b_cancel.setEnabled(True)
         self.bar.setValue(0)
         self.bar.setVisible(True)
@@ -437,6 +532,9 @@ class SolverPanel(QWidget):
         self.bar.setVisible(False)
         self.b_solve.setEnabled(True)
         self.b_refine.setEnabled(True)
+        self.b_shot.setText("Track and Solve")
+        self.b_shot.clicked.disconnect()
+        self.b_shot.clicked.connect(lambda: self.start_shot())
         self.b_cancel.setEnabled(False)
         from rexjaw.core.solve import SolveCancelled
         if err is not None:
@@ -466,6 +564,37 @@ class SolverPanel(QWidget):
         for b, ids, word in ((self.b_lost, rep.lost_points, "Missing"), (self.b_weak, rep.weak_points, "Weak Depth")):
             b.setVisible(bool(ids))
             b.setText(f"Select {len(ids)} {word} Point{'s' if len(ids) != 1 else ''}")
+        self._weak_at = -1
+        n = len(rep.weak_frames)
+        self.b_frames.setVisible(n > 0)
+        self.b_frames.setText(f"Go to Weak Frames ({n})")
+        self.b_frames.setToolTip("\n".join(f"{a}-{b}: {why}" for _c, a, b, why in rep.weak_frames))
+
+    def next_weak(self) -> None:
+        """Jump to the next range of frames the shot check calls weak."""
+        weak = self.last_result.report.weak_frames if self.last_result is not None else []
+        if not weak:
+            return
+        self._weak_at = (self._weak_at + 1) % len(weak)
+        _cid, a, b, why = weak[self._weak_at]
+        self.win.playback.seek((a + b) // 2)
+        self.status.setText(f"Frames {a}-{b}: {why}")
+
+    def check_shot(self) -> None:
+        """The shot check alone, on the solve the project holds."""
+        from rexjaw.core.solve.api import SolveReport, SolveResult, evaluate_error
+        from rexjaw.core.solve.team import add_check
+
+        project = self.win.session.project
+        rep = SolveReport(average_px=evaluate_error(project))
+        add_check(project, rep, self.options())
+        if not rep.messages:
+            self.status.setText("Check Shot: nothing is solved yet.")
+            return
+        self.last_result = SolveResult(rep, [])
+        self.report.setPlainText("\n".join(rep.messages))
+        self._show_point_buttons(rep)
+        self.status.setText(rep.messages[0])
 
     def select_reported(self, kind: str) -> None:
         """Select the points the last calc could not place ("lost_points") or that have a
@@ -484,7 +613,7 @@ class SolverPanel(QWidget):
         if s.undo_stack.depth != self._depth:
             log.warning("The project changed during the solve; applying the solve on top")
         try:
-            s.batch("Solve", res.commands())
+            s.batch(getattr(self, "_label", "Solve"), res.commands())
         except Exception as exc:
             self._drop_pending()
             self.status.setText(f"Could not apply the solve: {exc}")
@@ -711,6 +840,10 @@ def install(window):
     m.addAction(reg.add("solve.current_frame", "Calc &Current Frame",
                         lambda: panel.start(True, frames=[int(window.playback.frame)]),
                         "Re-solve only the current frame", default="Ctrl+F5"))
+    m.addAction(reg.add("solve.track_and_solve", "&Track and Solve", lambda: panel.start_shot(),
+                        "From the plate to a solved camera in one go", default="Ctrl+Alt+C"))
+    m.addAction(reg.add("solve.check_shot", "Chec&k Shot", panel.check_shot,
+                        "Name the frames where the solved camera is loose, and why"))
     m.addAction(reg.add("solve.cancel", "Ca&ncel Calc", panel.cancel, default="Alt+F5"))
     m.addSeparator()
     m.addAction(reg.add("solve.find_outliers", "Find &outliers", outliers.find_and_show, default="F8"))
