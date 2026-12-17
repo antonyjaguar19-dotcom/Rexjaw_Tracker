@@ -171,27 +171,35 @@ class Problem:
     def velocity(self, CH) -> np.ndarray:
         """Per row: centre velocity (units/frame) and body angular rate
         (rad/frame), from the neighbouring rows of the same camera."""
-        VEL = np.zeros((len(CH), 6))
+        return self.motion(CH)[0]
+
+    def motion(self, CH) -> tuple[np.ndarray, np.ndarray]:
+        """Per row, speed and acceleration of the camera in the middle of the frame: centre
+        (units) and body rotation (radians, camera axes), from the path through the frame and
+        its two neighbours. A whip pan speeds up and slows down within one frame's readout,
+        so speed alone puts the first and last rows in the wrong place."""
+        VEL, ACC = np.zeros((len(CH), 6)), np.zeros((len(CH), 6))
         for c in self.cams:
             r = c.rows
             n = len(c.frames)
             if n < 2:
                 continue
             P = CH[r, :6]
-            f = c.frames.astype(np.float64)
-            v = np.zeros((n, 6))
-            v[1:-1, :3] = (P[2:, :3] - P[:-2, :3]) / (f[2:] - f[:-2])[:, None]
-            v[0, :3] = (P[1, :3] - P[0, :3]) / (f[1] - f[0])
-            v[-1, :3] = (P[-1, :3] - P[-2, :3]) / (f[-1] - f[-2])
-            # body angular rate (radians per frame, camera axes)
+            h = np.diff(c.frames.astype(np.float64))[:, None]
             R = euler_to_matrix(P[:, 3:6], c.order)
-            step = matrix_to_rotvec(np.einsum("nji,njk->nik", R[:-1], R[1:])) / np.diff(f)[:, None]
-            w = np.zeros((n, 3))
-            w[1:-1] = 0.5 * (step[:-1] + step[1:])
-            w[0], w[-1] = step[0], step[-1]
-            v[:, 3:] = w
-            VEL[r] = v
-        return VEL
+            step = np.empty((n - 1, 6))                # mean speed between neighbours
+            step[:, :3] = np.diff(P[:, :3], axis=0) / h
+            step[:, 3:] = matrix_to_rotvec(np.einsum("nji,njk->nik", R[:-1], R[1:])) / h
+            v, a = np.zeros((n, 6)), np.zeros((n, 6))
+            v[0], v[-1] = step[0], step[-1]
+            if n > 2:
+                h0, h1 = h[:-1], h[1:]
+                v[1:-1] = (step[:-1] * h1 + step[1:] * h0) / (h0 + h1)
+                a[1:-1] = 2 * (step[1:] - step[:-1]) / (h0 + h1)
+                near = ((h0 <= 1.5) & (h1 <= 1.5)).astype(float)      # across a gap it says nothing
+                a[1:-1] *= near
+            VEL[r], ACC[r] = v, a
+        return VEL, ACC
 
     def has_rs(self) -> bool:
         return any(c.g_rs >= 0 or c.rs != 0 for c in self.cams)
@@ -260,11 +268,12 @@ class Problem:
         R = Rrows[pr]
         chs = CH[pr, :6]
         if np.any(dt != 0):
-            # rolling shutter: each row's own time, first order in the frame's motion
-            vel = self.velocity(st.CH)[pr]
+            # rolling shutter: each row's own time, along the path through the frame
+            vel, acc = self.motion(st.CH)
+            way = vel[pr] * dt[:, None] + 0.5 * acc[pr] * (dt * dt)[:, None]
             chs = chs.copy()
-            chs[:, :3] += vel[:, :3] * dt[:, None]
-            R = np.einsum("nij,njk->nik", R, small_rotation(vel[:, 3:] * dt[:, None]))
+            chs[:, :3] += way[:, :3]
+            R = np.einsum("nij,njk->nik", R, small_rotation(way[:, 3:]))
         C = chs[:, :3].copy()
         modes = np.array([c.pose_mode in ("nodal", "nodal_offset") for c in self.cams])
         if len(sel) and np.any(modes):

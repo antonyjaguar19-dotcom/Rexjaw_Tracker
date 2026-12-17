@@ -287,24 +287,39 @@ def row_time(camera, y: float, height: float) -> float:
     return rs * (float(y) / float(height) - 0.5) if rs > 0 and height else 0.0
 
 
+def frame_motion(camera, frame: float):
+    """(pose, speed, acceleration) of the camera in the middle of ``frame``: 4x4 camera to
+    world, then 6 numbers each: centre (units per frame) and turn (radians per frame, camera
+    axes), from the path through the frame and its neighbours, as the solver sees it."""
+    f = float(frame)
+    M = T.camera_to_world(camera, f)
+    steps = []
+    for a, b in ((f - 1.0, f), (f, f + 1.0)):
+        if a < float(camera.first_frame) or b > float(camera.last_frame):
+            continue
+        A, B = (M if a == f else T.camera_to_world(camera, a)), (M if b == f else T.camera_to_world(camera, b))
+        steps.append(np.r_[B[:3, 3] - A[:3, 3], T.matrix_to_rotvec((A[:3, :3].T @ B[:3, :3])[None])[0]])
+    if not steps:
+        return M, np.zeros(6), np.zeros(6)
+    return M, np.mean(steps, 0), (steps[1] - steps[0] if len(steps) == 2 else np.zeros(6))
+
+
+def moved(M: np.ndarray, speed: np.ndarray, acc: np.ndarray, dt: np.ndarray):
+    """(rotations (n, 3, 3), centres (n, 3)) of a camera ``dt`` (n,) frames after its pose M."""
+    dt = np.asarray(dt, float).reshape(-1, 1)
+    way = speed * dt + 0.5 * acc * dt * dt
+    return M[:3, :3] @ T.rotvec_to_matrix(way[:, 3:]), M[:3, 3] + way[:, :3]
+
+
 def camera_pose_at(camera, frame: float, dt: float) -> np.ndarray:
     """Camera-to-world ``dt`` frames after ``frame``, moved the way the solver moves a
-    rolling-shutter row: from the frame's own pose along the motion of the frames around it."""
-    M = T.camera_to_world(camera, float(frame))
+    rolling-shutter row."""
+    M, v, a = frame_motion(camera, frame)
     if dt == 0.0:
         return M
-    a = max(float(camera.first_frame), float(frame) - 1.0)
-    b = min(float(camera.last_frame), float(frame) + 1.0)
-    if b <= a:
-        return M
-    A, B = T.camera_to_world(camera, a), T.camera_to_world(camera, b)
-    w = np.zeros(3)
-    steps = [(P, Q) for P, Q, n in ((A, M, frame - a), (M, B, b - frame)) if n > 0]
-    for P, Q in steps:
-        w += T.matrix_to_rotvec((P[:3, :3].T @ Q[:3, :3])[None])[0] / len(steps)
+    R, C = moved(M, v, a, np.array([dt]))
     out = M.copy()
-    out[:3, 3] = M[:3, 3] + (B[:3, 3] - A[:3, 3]) / (b - a) * dt
-    out[:3, :3] = M[:3, :3] @ T.rotvec_to_matrix(w * dt)
+    out[:3, :3], out[:3, 3] = R[0], C[0]
     return out
 
 

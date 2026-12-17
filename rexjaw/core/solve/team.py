@@ -23,7 +23,6 @@ import numpy as np
 
 from rexjaw.core.commands import Command
 from rexjaw.core.geometry import xform
-from rexjaw.core.solve import transforms as T
 from rexjaw.core.solve.api import SolveOptions, SolveResult, solve
 from rexjaw.core.solve.bundle import SolveCancelled
 from rexjaw.core.track import data as D
@@ -61,16 +60,12 @@ def predict(project, cam, frames, X) -> np.ndarray:
         view = xform.camera_view(project, cam, float(f))
         px, front = view.project(X)
         if rs > 0:
-            M = view.cam2world
-            # the motion of one whole frame, as the solver moves a row
-            N = xform.camera_pose_at(cam, float(f), 1.0)
-            vel = N[:3, 3] - M[:3, 3]
-            w = T.matrix_to_rotvec((M[:3, :3].T @ N[:3, :3])[None])[0]
+            M, vel, acc = xform.frame_motion(cam, float(f))
             for _ in range(4):
                 dt = rs * (np.clip(np.nan_to_num(px[:, 1], nan=view.height / 2), -view.height, 2 * view.height)
                            / view.height - 0.5)
-                R = M[:3, :3] @ T.rotvec_to_matrix(w[None] * dt[:, None])
-                pc = np.einsum("nji,nj->ni", R, X - M[:3, 3] - vel[None] * dt[:, None])
+                R, C = xform.moved(M, vel, acc, dt)
+                pc = np.einsum("nji,nj->ni", R, X - C)
                 px, front = view.project(pc @ M[:3, :3].T + M[:3, 3])
         out[k] = np.where(front[:, None], px, np.nan)
     return out
