@@ -62,6 +62,16 @@ def test_follows_a_whip_pan_with_and_without_blur(shutter):
     assert max(err) < (0.35 if shutter else 0.1), err
 
 
+def test_stop_keeps_the_frames_tracked_so_far():
+    plate, _x = _plate()
+    t = _tracker(plate)
+    steps = []
+    t.cancel = lambda: len(steps) >= 4
+    tr = t.there_and_back(2, (330.0, 180.0), N - 1, lambda f, xy, q: steps.append(f))
+    assert steps == [3, 4, 5, 6]
+    assert tr.frames == [2, 3, 4, 5, 6] and tr.stopped == "stopped"
+
+
 def test_smear_moves_the_picture_the_right_way():
     img = np.zeros((61, 61), np.float32)
     img[30, 30] = 1.0

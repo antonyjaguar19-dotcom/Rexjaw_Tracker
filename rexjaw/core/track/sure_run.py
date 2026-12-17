@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
@@ -105,6 +106,7 @@ class SureRun(TrackRun):
         total, done, lock = max(1, len(jobs)), [0], threading.Lock()
         passes: dict[str, dict] = {"forward": {}, "backward": {}}
         side = {id(j): name for name, js in self.jobs.items() for j in js}
+        show = _Live(progress, total, done, lock)
         for recipe, js in groups.items():
             self._settings = js[0].settings
             lo = min(min(j.start, j.end) for j in js)
@@ -120,7 +122,9 @@ class SureRun(TrackRun):
                 t = trackers.get(k)
                 if t is None:
                     t = trackers[k] = SureTracker(pic, mo, (s.pattern_w, s.pattern_h), masks=self.masks, keep=k[2])
-                steps, stopped = _follow_keys(t, j, self.check)
+                t.cancel = None if cancel is None else cancel.is_set
+                steps, stopped = _follow_keys(t, j, self.check, show.of(j))
+                show.end(j)
                 with lock:
                     passes[side[id(j)]][j.point_id] = replace(j, tracker=_Done(steps, stopped))
                     done[0] += 1
@@ -135,7 +139,44 @@ class SureRun(TrackRun):
         self._combine(passes)
 
 
-def _follow_keys(t: SureTracker, j: PointJob, check: bool) -> tuple[list[Step], str]:
+class _Live:
+    """Shows a run while it goes: the points on the frame that all of them have reached."""
+
+    EVERY = 0.1                # seconds between two messages
+
+    def __init__(self, progress, total, done, lock):
+        self.progress, self.total, self.done, self.lock = progress, total, done, lock
+        self.way: dict = {}    # job -> {frame: (xy, quality)}, jobs at work only
+        self.last = 0.0
+
+    def of(self, j: PointJob):
+        if self.progress is None:
+            return None
+        mine: dict = {}
+        with self.lock:
+            self.way[id(j)] = (j, mine)
+
+        def tell(f, xy, q):
+            with self.lock:
+                mine[f] = ((float(xy[0]), float(xy[1])), float(q))
+                now = time.monotonic()
+                if now - self.last < self.EVERY:
+                    return
+                self.last = now
+                same = [(k, m) for k, m in self.way.values() if m and (k.end > k.start) == (j.end > j.start)]
+                at = min((list(m)[-1] for _k, m in same), key=lambda g: g if j.end > j.start else -g)
+                self.progress({"done": self.done[0], "total": self.total, "frame": at, "what": "Tracking",
+                               "points": {k.point_id: m[at] for k, m in same if at in m},
+                               "active": self.total - self.done[0]})
+
+        return tell
+
+    def end(self, j: PointJob) -> None:
+        with self.lock:
+            self.way.pop(id(j), None)
+
+
+def _follow_keys(t: SureTracker, j: PointJob, check: bool, tell=None) -> tuple[list[Step], str]:
     """One job: from its start to its end, starting afresh at every keyframe on the way."""
     d = 1 if j.end > j.start else -1
     stops = sorted((f for f in j.anchors if (f - j.start) * d > 0 and (j.end - f) * d >= 0), key=lambda f: f * d)
@@ -145,11 +186,13 @@ def _follow_keys(t: SureTracker, j: PointJob, check: bool) -> tuple[list[Step], 
     for goal in stops + [j.end]:
         if goal != at:
             key = goal in j.anchors
-            got: SureTrack = t.there_and_back(at, xy, goal) if check else t.follow(at, xy, goal)
+            got: SureTrack = (t.there_and_back if check else t.follow)(at, xy, goal, tell)
             for f, p, q in list(zip(got.frames, got.xy, got.quality))[1:]:
                 if not (key and f == goal):
                     steps.append(Step(int(f), float(p[0]), float(p[1]), float(q), TRACKED))
             stopped = got.stopped
+            if stopped == "stopped":
+                break
         if goal in j.anchors and goal != at:
             at, xy = goal, np.asarray(j.anchors[goal], float)
             steps.append(Step(at, float(xy[0]), float(xy[1]), 1.0, KEYED))

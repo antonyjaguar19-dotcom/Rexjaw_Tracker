@@ -131,6 +131,7 @@ class SureTracker:
         self.tw, self.th = (max(9, int(round(v)) | 1) for v in pattern)
         self.reach, self.paths, self.masks = float(reach), int(paths), masks
         self.keep = float(keep)
+        self.cancel = None             # () -> bool: stop where the track is, and keep it
         self.most = max(MOST, self.tw, self.th) | 1
         self._win: dict = {}
 
@@ -248,7 +249,10 @@ class SureTracker:
         return self.tw / 2 <= c[0] <= self.mo.w - self.tw / 2 and self.th / 2 <= c[1] <= self.mo.h - self.th / 2
 
     # ------------------------------------------------------------------ follow
-    def follow(self, start: int, xy, end: int) -> SureTrack:
+    def _stop(self) -> bool:
+        return self.cancel is not None and self.cancel()
+
+    def follow(self, start: int, xy, end: int, tell=None) -> SureTrack:
         """One way: from ``start`` to ``end`` (either side), the best path through the places."""
         d = 1 if end >= start else -1
         first = self._take(start, xy)
@@ -259,6 +263,9 @@ class SureTracker:
         states = [Place(np.asarray(xy, float), np.eye(2), 1.0, pattern=first)]
         f = start
         while f != end:
+            if self._stop():
+                out.stopped = "stopped"
+                break
             g = f + d
             if not self.mo.has(f, d):
                 out.stopped = "missing frame"
@@ -297,6 +304,8 @@ class SureTracker:
                     break
             states = keep
             f = g
+            if tell is not None:
+                tell(f, keep[0].c, keep[0].q)
         best = min(states, key=lambda o: o.cost)
         chain = []
         while best is not None:
@@ -308,11 +317,13 @@ class SureTracker:
         out.quality = [p.q for p in chain]
         return out
 
-    def there_and_back(self, start: int, xy, end: int) -> SureTrack:
+    def there_and_back(self, start: int, xy, end: int, tell=None) -> SureTrack:
         """``follow``, checked by following the feature back from where it ended."""
-        there = self.follow(start, xy, end)
+        there = self.follow(start, xy, end, tell)
         while len(there.frames) > 1:
             back = self.follow(there.frames[-1], there.xy[-1], start).as_dict()
+            if self._stop():                 # half a way back says nothing
+                return there
             off = [np.hypot(*(back[f][0] - p)) if f in back else np.inf for f, p in zip(there.frames, there.xy)]
             if off[0] <= AGREE:
                 return there
@@ -325,6 +336,8 @@ class SureTracker:
                 break
             # one more look at the shorter piece, at most
             back = self.follow(there.frames[-1], there.xy[-1], start).as_dict()
+            if self._stop():
+                return there
             off = [np.hypot(*(back[f][0] - p)) if f in back else np.inf for f, p in zip(there.frames, there.xy)]
             good = 0
             while good < len(off) and off[good] <= AGREE:
