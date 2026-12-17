@@ -1,0 +1,136 @@
+"""A tracking run with the sure tracker (sure.py): the same plan, result and undo step as
+TrackRun (engine.py), with another way of finding the feature.
+
+    run = SureRun.prepare(project, camera_id, point_ids, "both", frame, first, last)
+    run.execute(source, progress=..., cancel=threading.Event())
+    session.batch(run.label, run.commands(session.project))
+
+The picture's motion is measured once per plate and kept, so tracking more points on the
+same shot starts at once.
+"""
+from __future__ import annotations
+
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from rexjaw.core.track.engine import PointJob, TrackRun
+from rexjaw.core.track.image import ImageRecipe, to_track_image
+from rexjaw.core.track.matcher import KEYED, TRACKED, Step
+from rexjaw.core.track.motion import PictureMotion
+from rexjaw.core.track.sure import Pictures, SureTrack, SureTracker, find_shutter
+
+_KEPT: dict = {}               # (footage key, recipe) -> (Pictures, PictureMotion, frames measured for the shutter)
+_KEPT_MOST = 2
+
+
+def picture_recipe(recipe: ImageRecipe) -> ImageRecipe:
+    """The tracking picture without smoothing: blur is compared, not added."""
+    return replace(recipe, blur=0.0, highpass=False)
+
+
+@dataclass
+class _Done:
+    """What TrackRun's blending reads from a finished job."""
+
+    steps: list
+    stopped: str = ""
+
+
+@dataclass
+class SureRun(TrackRun):
+    shutter: float = 0.0
+    check: bool = True          # follow every track back and cut it where it slipped
+
+    def _pictures(self, source, recipe, frames, size, progress, cancel):
+        """Pictures and motion of the plate, from an earlier run when there was one."""
+        key = (getattr(source, "key", None) or id(getattr(source, "frames", source)), recipe)
+        have = _KEPT.get(key)
+        if have is None:
+            def load(f):
+                view = source.get(f)
+                return None if view is None else to_track_image(view.rgba, recipe, view.lut)
+
+            have = (Pictures(load), PictureMotion(*size), set())
+            while len(_KEPT) >= _KEPT_MOST:
+                _KEPT.pop(next(iter(_KEPT)))
+            _KEPT[key] = have
+        pic, mo, seen = have
+        new = [f for f in frames if f not in mo.ahead or f not in mo.back]
+        if new:
+            say = None if progress is None else (
+                lambda k, n: progress({"done": k, "total": n, "frame": frames[0], "points": {}, "active": 0,
+                                       "what": "Measuring the picture's motion"}))
+            mo.measure(frames, pic.small8, say, None if cancel is None else cancel.is_set)
+        if not set(frames) <= seen and not (cancel is not None and cancel.is_set()):
+            find_shutter(pic, mo, frames)
+            seen.update(frames)
+        self.shutter = mo.shutter
+        return pic, mo
+
+    def execute(self, source, progress=None, cancel: threading.Event | None = None) -> None:
+        size = source.size()
+        if size is None:
+            raise RuntimeError("no footage to track on")
+        jobs = [j for js in self.jobs.values() for j in js]
+        groups: dict[ImageRecipe, list[PointJob]] = {}
+        for j in jobs:
+            groups.setdefault(picture_recipe(j.recipe), []).append(j)
+        total, done, lock = max(1, len(jobs)), [0], threading.Lock()
+        passes: dict[str, dict] = {"forward": {}, "backward": {}}
+        side = {id(j): name for name, js in self.jobs.items() for j in js}
+        for recipe, js in groups.items():
+            lo = min(min(j.start, j.end) for j in js)
+            hi = max(max(j.start, j.end) for j in js)
+            pic, mo = self._pictures(source, recipe, list(range(lo, hi + 1)), size, progress, cancel)
+            trackers: dict = {}
+
+            def one(j, trackers=trackers, pic=pic, mo=mo):
+                if cancel is not None and cancel.is_set():
+                    return
+                s = j.settings
+                k = (s.pattern_w, s.pattern_h, s.min_quality if s.stop_low else 0.0)
+                t = trackers.get(k)
+                if t is None:
+                    t = trackers[k] = SureTracker(pic, mo, (s.pattern_w, s.pattern_h), masks=self.masks, keep=k[2])
+                steps, stopped = _follow_keys(t, j, self.check)
+                with lock:
+                    passes[side[id(j)]][j.point_id] = replace(j, tracker=_Done(steps, stopped))
+                    done[0] += 1
+                    if progress is not None:
+                        last = steps[-1]
+                        progress({"done": done[0], "total": total, "frame": last.frame, "what": "Tracking",
+                                  "points": {j.point_id: ((last.x, last.y), last.quality)}, "active": total - done[0]})
+
+            with ThreadPoolExecutor(self.threads or min(12, os.cpu_count() or 2)) as ex:
+                list(ex.map(one, js))
+        self.cancelled = cancel is not None and cancel.is_set()
+        self._combine(passes)
+
+
+def _follow_keys(t: SureTracker, j: PointJob, check: bool) -> tuple[list[Step], str]:
+    """One job: from its start to its end, starting afresh at every keyframe on the way."""
+    d = 1 if j.end > j.start else -1
+    stops = sorted((f for f in j.anchors if (f - j.start) * d > 0 and (j.end - f) * d >= 0), key=lambda f: f * d)
+    at, xy = j.start, np.asarray(j.xy, float)
+    steps = [Step(at, float(xy[0]), float(xy[1]), 1.0, KEYED)]
+    stopped = ""
+    for goal in stops + [j.end]:
+        if goal != at:
+            key = goal in j.anchors
+            got: SureTrack = t.there_and_back(at, xy, goal) if check else t.follow(at, xy, goal)
+            for f, p, q in list(zip(got.frames, got.xy, got.quality))[1:]:
+                if not (key and f == goal):
+                    steps.append(Step(int(f), float(p[0]), float(p[1]), float(q), TRACKED))
+            stopped = got.stopped
+        if goal in j.anchors and goal != at:
+            at, xy = goal, np.asarray(j.anchors[goal], float)
+            steps.append(Step(at, float(xy[0]), float(xy[1]), 1.0, KEYED))
+            stopped = ""
+    return steps, stopped
+
+
+__all__ = ["SureRun", "picture_recipe"]
