@@ -33,7 +33,9 @@ def _views(project, point, group):
             uv = view.undistort(np.asarray(xy, float).reshape(1, 2))[0] if view.distorting else np.asarray(xy, float)
             if not np.all(np.isfinite(uv)):
                 continue
-            M = T.invert(T.group_to_world(project, group, float(f))) @ T.camera_to_world(cam, float(f))
+            # with rolling shutter the point's row was exposed a little before or after the frame's middle
+            C = xform.camera_pose_at(cam, float(f), xform.row_time(cam, xy[1], view.height))
+            M = T.invert(T.group_to_world(project, group, float(f))) @ C
             poses.append((M[:3, :3], M[:3, 3]))
             intrs.append((view.fx, view.fy, view.cx, view.cy))
             uvs.append(uv)

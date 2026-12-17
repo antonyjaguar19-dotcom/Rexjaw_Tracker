@@ -280,6 +280,34 @@ def mesh_to_world(project, mesh, frame: float) -> np.ndarray:
     return m
 
 
+def row_time(camera, y: float, height: float) -> float:
+    """How much later (frames) than the frame's middle the row at plate height ``y`` was
+    exposed; 0 without rolling shutter."""
+    rs = float(getattr(camera, "rs_readout", 0.0)) if getattr(camera, "rolling_shutter", False) else 0.0
+    return rs * (float(y) / float(height) - 0.5) if rs > 0 and height else 0.0
+
+
+def camera_pose_at(camera, frame: float, dt: float) -> np.ndarray:
+    """Camera-to-world ``dt`` frames after ``frame``, moved the way the solver moves a
+    rolling-shutter row: from the frame's own pose along the motion of the frames around it."""
+    M = T.camera_to_world(camera, float(frame))
+    if dt == 0.0:
+        return M
+    a = max(float(camera.first_frame), float(frame) - 1.0)
+    b = min(float(camera.last_frame), float(frame) + 1.0)
+    if b <= a:
+        return M
+    A, B = T.camera_to_world(camera, a), T.camera_to_world(camera, b)
+    w = np.zeros(3)
+    steps = [(P, Q) for P, Q, n in ((A, M, frame - a), (M, B, b - frame)) if n > 0]
+    for P, Q in steps:
+        w += T.matrix_to_rotvec((P[:3, :3].T @ Q[:3, :3])[None])[0] / len(steps)
+    out = M.copy()
+    out[:3, 3] = M[:3, 3] + (B[:3, 3] - A[:3, 3]) / (b - a) * dt
+    out[:3, :3] = M[:3, :3] @ T.rotvec_to_matrix(w * dt)
+    return out
+
+
 def rolling_shutter_project(project, camera, frame: float, X, width: int | None = None,
                             height: int | None = None, iterations: int = 6):
     """Plate pixels of world points as a rolling-shutter camera sees them: a

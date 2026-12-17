@@ -17,7 +17,7 @@ from rexjaw.core.commands import Command, SetResult
 from rexjaw.core.geometry import xform
 from rexjaw.core.solve import geometry as geo
 from rexjaw.core.solve import transforms as T
-from rexjaw.core.solve.triangulate_tool import _views, triangulate_cmds
+from rexjaw.core.solve.triangulate_tool import _views
 
 FAR = 10000.0          # infinite points: this many times the scene's size away
 
@@ -58,6 +58,33 @@ def infinite_cmds(project) -> list[Command]:
     return cmds
 
 
+def _better_position(project, pt):
+    """(position, average error px) that fits the point's tracks better with the cameras held,
+    or None when the calc's own position is at least as good."""
+    poses, intrs, uvs = _views(project, pt, project.group_of(pt.id))
+    if len(poses) < 2:
+        return None
+
+    def misses(X):
+        e = []
+        for (R, C), intr, uv in zip(poses, intrs, uvs):
+            q, z = geo.project(R, C, intr, X[None])
+            e.append(float(np.linalg.norm(q[0] - uv)) if z[0] > 0 else np.inf)
+        return np.array(e)
+
+    X0 = np.asarray(pt.pos, float)
+    e0 = misses(X0)
+    if not np.all(np.isfinite(e0)):
+        return None
+    X = geo.refine_point(X0, poses, intrs, uvs)
+    if not np.all(np.isfinite(X)):
+        return None
+    e = misses(X)
+    if not np.sum(e ** 2) < np.sum(e0 ** 2) * (1 - 1e-6) or np.median(e) > np.median(e0) * 1.02:
+        return None
+    return X, float(e.mean())
+
+
 def finetune_cmds(project, passes: int) -> list[Command]:
     # Point Finetuning refits free static points with the cameras held. Points whose position
     # the calc ties to something else keep the calc's result: mocap points (they move),
@@ -70,7 +97,12 @@ def finetune_cmds(project, passes: int) -> list[Command]:
            and p.id not in tied]
     cmds: list[Command] = []
     for _ in range(max(0, int(passes))):
-        got, _done, _failed = triangulate_cmds(project, ids)
+        got = []
+        for pid in ids:
+            better = _better_position(project, project.find(pid))
+            if better is not None:
+                X, err = better
+                got += [SetResult(pid, "pos", tuple(float(v) for v in X)), SetResult(pid, "error_px", err)]
         for c in got:
             c.do(project)
         cmds += got

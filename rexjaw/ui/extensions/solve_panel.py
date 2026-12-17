@@ -243,6 +243,17 @@ class SolverPanel(QWidget):
         self.status.setWordWrap(True)
         lay.addWidget(self.bar)
         lay.addWidget(self.status)
+        # points the calc could not place, or whose depth is weak: one click selects them
+        self.b_lost, self.b_weak = QPushButton(), QPushButton()
+        self.b_lost.setToolTip("These points have no 3D position: they need more frames, or their track does not fit")
+        self.b_weak.setToolTip("Seen from less than 1 degree apart: the direction is good, the distance is a rough guess")
+        pts = QHBoxLayout()
+        for b, kind in ((self.b_lost, "lost_points"), (self.b_weak, "weak_points")):
+            b.setVisible(False)
+            b.clicked.connect(lambda _c=False, k=kind: self.select_reported(k))
+            pts.addWidget(b)
+        pts.addStretch(1)
+        lay.addLayout(pts)
         self.show_overlay = QCheckBox("Show solved points in the viewport")
         self.show_overlay.setChecked(True)
         self.show_overlay.toggled.connect(lambda _on: self.win.viewport.update())
@@ -440,6 +451,7 @@ class SolverPanel(QWidget):
         self.bar.setValue(1000)
         self.report.setPlainText(format_report(rep, self.win.session.project))
         log.info("Solve: %s", rep.summary())
+        self._show_point_buttons(rep)
         self.pending = res
         if self._use_now or self.auto_use.isChecked():
             if not self.use_result():
@@ -449,6 +461,19 @@ class SolverPanel(QWidget):
             self.b_use.setEnabled(True)
             self.b_discard.setEnabled(True)
         self.solve_done.emit(res)
+
+    def _show_point_buttons(self, rep) -> None:
+        for b, ids, word in ((self.b_lost, rep.lost_points, "Missing"), (self.b_weak, rep.weak_points, "Weak Depth")):
+            b.setVisible(bool(ids))
+            b.setText(f"Select {len(ids)} {word} Point{'s' if len(ids) != 1 else ''}")
+
+    def select_reported(self, kind: str) -> None:
+        """Select the points the last calc could not place ("lost_points") or that have a
+        weak depth ("weak_points")."""
+        rep = self.last_result.report if self.last_result is not None else None
+        ids = [i for i in getattr(rep, kind, ()) if self.win.session.project.try_find(i) is not None]
+        if ids:
+            self.win.browser.select(ids)
 
     def use_result(self) -> bool:
         """Apply the held solve as one undo step."""

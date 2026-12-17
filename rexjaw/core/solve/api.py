@@ -71,6 +71,8 @@ class SolveReport:
     warnings: list[str] = field(default_factory=list)      # the result is suspect: read before using it
     focal_mm: dict = field(default_factory=dict)           # lens/camera name -> solved static focal
     extra: dict = field(default_factory=dict)              # rs readout, rig, nodal offset, ...
+    lost_points: list[str] = field(default_factory=list)   # point ids without a position
+    weak_points: dict = field(default_factory=dict)        # point id -> degrees of parallax (under 1)
 
     def summary(self) -> str:
         return (f"average {self.average_px:.3f} px, worst {self.worst_px:.3f} px, "
@@ -427,7 +429,15 @@ def _results(project, out):
         cmds.append(SetData(pt.id, "errors", errors, label="Solve errors"))
     if any(not out.pt_ok[i] for i in range(len(b.point_nodes))):
         n = sum(1 for i in range(len(b.point_nodes)) if not out.pt_ok[i])
-        rep.messages.append(f"{n} points could not be triangulated")
+        rep.lost_points = [b.point_nodes[i].id for i in range(len(b.point_nodes)) if not out.pt_ok[i]]
+        rep.messages.append(f"{n} point{'s' if n != 1 else ''} could not be calculated: "
+                            + _names(project, rep.lost_points))
+    weak = {b.point_nodes[i].id: v for i, v in getattr(out, "weak", {}).items() if out.pt_ok[i]}
+    if weak:
+        rep.weak_points = weak
+        n = len(weak)
+        rep.messages.append(f"{n} point{'s have' if n != 1 else ' has'} a weak depth (seen from less than "
+                            f"{WEAK_DEG:g} degree apart), the direction is good: " + _names(project, weak))
     if b.point_nodes:
         params.append(f"{int(out.pt_ok.sum())} points")
     # ---------------------------------------------------- passive / mocap
@@ -473,10 +483,16 @@ def _results(project, out):
 # failed solves: 2.31 and 163.8 px). Single points or frames are judged
 # against the solve's own median, so a few broken ones show up even when the
 # average still looks fine.
+WEAK_DEG = 1.0                  # rays opening up less than this give a weak depth (pipeline.WEAK_DEG)
 BAD_AVERAGE_PX = 1.0
 OUTLIER_FACTOR = 10.0           # x the median point / frame error ...
 OUTLIER_POINT_PX = 5.0          # ... and at least this many px for a point
 OUTLIER_FRAME_PX = 3.0          # ... or for a frame
+
+
+def _names(project, ids, most: int = 12) -> str:
+    names = [getattr(project.try_find(i), "name", i) if project is not None else i for i in ids]
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
 def quality_warnings(rep: SolveReport, project=None) -> list[str]:

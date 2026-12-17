@@ -15,7 +15,7 @@ from rexjaw.core.solve import focal_tries
 from rexjaw.core.solve.build import OBJ_CH, Build, build_problem, undistort_observations
 from rexjaw.core.solve.bundle import Bundle
 from rexjaw.core.solve.initialize import (COVER_ENOUGH, FREE_MIN_POINTS, FREE_WEAK_ANGLE, Grower, init_free, init_rotation,
-                                          most_common_points, place_infinite, infinite_as_positions, radial_prior,
+                                          most_common_points, obs_errors, place_infinite, infinite_as_positions, radial_prior,
                                           row_intr, row_pose, set_row_pose)
 from rexjaw.core.solve.problem import CamSpec, Problem, State
 from rexjaw.core.solve.transforms import (channels_from_transform, compose, euler_to_matrix, invert,
@@ -33,6 +33,7 @@ class Outcome:
         self.warnings: list[str] = []
         self.row_ok = np.zeros(len(st.CH), bool)
         self.pt_ok = np.zeros(len(st.PX), bool)
+        self.weak: dict[int, float] = {}   # point index -> degrees its rays open up (weak depth)
         self.obj_ok = np.zeros(len(st.OCH), bool)
         self.passive: list = []        # (point, group, X or None, {cam: (frames, err)})
         self.mocap: list = []          # (point, frames, X (n,3), {cam: (frames, err)})
@@ -83,6 +84,7 @@ def run(project, opts, progress=None, cancel=None) -> Outcome:
     if g is not None:
         out.row_ok[:] = g.reg
         out.pt_ok[:] = g.tri
+        out.weak = dict(getattr(g, "weak", {}))
     else:
         out.row_ok[:] = True
         out.pt_ok[:] = True
@@ -339,7 +341,120 @@ def _solve_world(b: Build, st: State, CH0, world, partner, opts, cancel, prog):
                 p.fOCH = np.zeros_like(b.final_fOCH)
                 p.extra_terms = _terms(b, st, ref, rot, world_only=True)
                 st = _bundle_outer(b, st, opts, cancel, prog)
+        if not rot:
+            st = _keep_weak_points(b, st, g, gobs, opts, cancel)
+            g.st = st
+            g.weak = _weak_depths(b, st, g, gobs)
     return st, g
+
+
+WEAK_DEG = 1.0             # a point seen from less than this much apart has a weak depth
+FAR_PX = 0.05              # parallax nobody can see: the point sits as far out as this allows
+
+
+def _keep_weak_points(b: Build, st: State, g: Grower, gobs, opts, cancel) -> State:
+    """Points the start left out because their rays hardly open up (distant ones).
+
+    Their direction is as good as any other point's, only the depth is weak. They are
+    placed with the cameras held, then join one more bundle: a distant point steadies the
+    camera's rotation. A point whose depth cannot be seen at all goes as far out as its
+    tracks allow. The result is used only when it fits the points found before as well."""
+    p = b.problem
+    reg = g.reg | b.held_row
+    left = [int(i) for i in np.unique(p.o_pt[gobs]) if not g.tri[i] and not b.pt_fixed[i] and not p.pt_inf[i]]
+    if not left:
+        return st
+    trial, placed = st.copy(), []
+    for i in left:
+        if i < len(getattr(p, "point_tri", ())) and p.point_tri[i] == "strict":
+            continue                       # the artist asked for wide rays only
+        os_ = np.array([o for o in g.by_pt.get(i, []) if reg[p.o_prow[o]]], np.int64)
+        if len(os_) < 2:
+            continue
+        X = _far_point(p, st, os_)
+        if X is not None:
+            trial.PX[i] = X
+            placed.append(i)
+    if not placed:
+        return st
+    old_obs = np.nonzero(p.o_active)[0]
+    before = float(np.mean(obs_errors(p, st, old_obs))) if len(old_obs) else np.inf
+    saved = p.o_active, p.fPX
+    new = np.zeros(len(st.PX), bool)
+    new[placed] = True
+    p.o_active = saved[0] | (new[p.o_pt] & (p.o_orow < 0) & reg[p.o_prow] & _partner_ok(p, reg))
+    p.fPX = ~b.pt_fixed & (g.tri | new)
+    joint, _ = Bundle(p, int(opts.max_iterations), cancel).run(trial.copy())
+    after = float(np.mean(obs_errors(p, joint, old_obs))) if len(old_obs) else 0.0
+    if after <= before * 1.02 + 1e-3:
+        trial = joint
+    else:
+        p.o_active = saved[0]              # the cameras stay as they were; the points keep their place
+    p.fPX = saved[1] | new
+    for i in placed:
+        os_ = np.array([o for o in g.by_pt[i] if reg[p.o_prow[o]]], np.int64)
+        e = obs_errors(p, trial, os_)
+        if not np.all(np.isfinite(e)) or np.median(e) > 8.0:
+            continue                       # not a distant point: its track does not fit
+        g.tri[i] = True
+    ok = new & ~g.tri
+    if ok.any():
+        p.o_active = p.o_active & ~ok[p.o_pt]
+        p.fPX = p.fPX & ~ok
+    return trial
+
+
+def _weak_depths(b: Build, st: State, g: Grower, gobs) -> dict[int, float]:
+    """Calculated points whose rays open up less than WEAK_DEG: {point: degrees}."""
+    p = b.problem
+    out = {}
+    obs = gobs[p.o_active[gobs]]
+    if not len(obs):
+        return out
+    _R, C, _i = p.poses(st, obs)
+    pt = p.o_pt[obs]
+    for i in np.unique(pt):
+        if g.tri[i] and not b.pt_fixed[i] and not p.pt_inf[i]:
+            a = geo.ray_angle_deg(st.PX[i], C[pt == i])
+            if a < WEAK_DEG:
+                out[int(i)] = a
+    return out
+
+
+def _far_point(p: Problem, st: State, os_) -> np.ndarray | None:
+    """Position of a point with nearly parallel rays, cameras held: the direction from the
+    mean of the rays, the inverse of the depth from what little they open up."""
+    R, C, intr = p.poses(st, os_)
+    uv = p.o_ideal[os_]
+    if not np.all(np.isfinite(uv)):
+        m = np.all(np.isfinite(uv), 1)
+        R, C, intr, uv = R[m], C[m], intr[m], uv[m]
+        if len(uv) < 2:
+            return None
+    ray = np.stack([(uv[:, 0] - intr[:, 2]) / intr[:, 0], -(uv[:, 1] - intr[:, 3]) / intr[:, 1],
+                    -np.ones(len(uv))], 1)
+    d = np.einsum("nij,nj->ni", R, ray)
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    C0 = C.mean(0)
+    u = d.mean(0)
+    u /= np.linalg.norm(u)
+    e1 = np.cross(u, [0.0, 1.0, 0.0] if abs(u[1]) < 0.9 else [1.0, 0.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(u, e1)
+    # seen from C the point C0 + (u + a e1 + b e2) / q lies along u + a e1 + b e2 - q (C - C0)
+    f = float(np.median(intr[:, 0]))
+    off = C - C0
+    reach = max(float(np.linalg.norm(off, axis=1).max()), 1e-9)
+    q_min = FAR_PX / f / reach
+    A, y = [], []
+    for e in (e1, e2):
+        s = (d @ e) / (d @ u)
+        A.append(np.stack([np.full(len(d), float(e is e1)), np.full(len(d), float(e is e2)), -(off @ e) + s * (off @ u)], 1))
+        y.append(s)
+    sol = np.linalg.lstsq(np.vstack(A), np.concatenate(y), rcond=None)[0]
+    q = max(float(sol[2]), q_min)
+    X = C0 + (u + sol[0] * e1 + sol[1] * e2) / q
+    return X if np.all(np.isfinite(X)) else None
 
 
 def _root_rows(b: Build, cam: int):
