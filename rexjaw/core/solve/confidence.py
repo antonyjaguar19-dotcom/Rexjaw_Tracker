@@ -28,6 +28,8 @@ FEW = 6                    # fewer points than this on a frame
 SMALL_AREA = 0.10          # the points cover less than this share of the picture
 TINY_AREA = 0.05           # below this the camera is loose whatever the equations say
 HIGH_ERROR = 3.0           # times the shot's usual error
+FOCAL_LOOSE = 0.02         # a solved focal length that may be this much off is not held by the shot
+SHOT_LOOSE_PX = 5.0        # usual slide above which the whole camera is doubtful
 LOOSE_PX = 0.5             # a frame looser than the others but below this slide is still fine
 
 
@@ -55,7 +57,23 @@ class CameraConfidence:
 class Confidence:
     noise_px: float
     cameras: dict[str, CameraConfidence] = field(default_factory=dict)
+    focal: dict[str, float] = field(default_factory=dict)       # lens / camera name -> likely error of the solved focal, share
     points: dict[str, float] = field(default_factory=dict)      # point id -> likely error, share of its distance
+
+    def warnings(self, project) -> list[str]:
+        """What makes the whole camera doubtful, not only a few frames."""
+        out = []
+        for name, v in self.focal.items():
+            if v > FOCAL_LOOSE:
+                out.append(f"this shot does not hold the focal length ({name}: +-{100 * v:.0f} % or worse): the camera "
+                           f"hardly moves past anything near. Type in the focal length from the set and do not solve it")
+        if not out:
+            for cid, c in self.cameras.items():
+                if float(np.median(c.slide_px)) > SHOT_LOOSE_PX:
+                    out.append(f"{getattr(project.try_find(cid), 'name', cid)} is loosely held on the whole shot (things "
+                               f"may slide by {np.median(c.slide_px):.0f} px): add points at other distances, or use the "
+                               f"known focal length")
+        return out
 
     def lines(self, project) -> list[str]:
         out = []
@@ -173,6 +191,16 @@ def check(project, options: SolveOptions | None = None) -> Confidence | None:
     sdX = np.sqrt((dX ** 2).sum(2).mean(0))
     _, depth = p.predict(st, sel)
     out = Confidence(noise)
+    for g, name in enumerate(p.gnames):
+        if name.startswith("focal:") and L.colG[g] >= 0:
+            lens = next((s for s in p.lenses if s.g_focal == g), None)
+            label = getattr(getattr(lens, "node", None), "name", "") or "lens"
+            out.focal[label] = float(np.sqrt((D[:, L.colG[g]] ** 2).mean()) / max(st.G[g], 1e-9))
+    for c in p.cams:
+        cols = L.colCH[c.rows, 6]
+        if (cols >= 0).any():
+            ds = D[:, cols[cols >= 0]] / st.CH[c.rows, 6][cols >= 0]
+            out.focal[f"{c.name} zoom"] = float(np.sqrt((ds.mean(1) ** 2).mean()))
     tgt = np.where(p.o_dist[sel, None], p.o_raw[sel], p.o_ideal[sel])
     for ci, c in enumerate(p.cams):
         if c.master >= 0 or c.role != "solve":

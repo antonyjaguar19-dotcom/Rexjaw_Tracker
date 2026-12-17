@@ -247,6 +247,7 @@ def add_check(project, report, options=None) -> None:
     if c is None:
         return
     report.weak_frames = [(cid, w.first, w.last, w.why) for cid, cc in c.cameras.items() for w in cc.weak]
+    report.warnings += c.warnings(project)
     report.messages += ["Shot check: " + ln if k == 0 else ln for k, ln in enumerate(c.lines(project))]
 
 
