@@ -408,7 +408,9 @@ def _weak_depths(b: Build, st: State, g: Grower, gobs) -> dict[int, float]:
     """Calculated points whose rays open up less than WEAK_DEG: {point: degrees}."""
     p = b.problem
     out = {}
-    obs = gobs[p.o_active[gobs]]
+    # every placed frame, not only the observations the cameras were solved from: a distant point
+    # that was placed with the cameras held is the weakest of all
+    obs = gobs[(g.reg | b.held_row)[p.o_prow[gobs]] & (p.o_orow[gobs] < 0)]
     if not len(obs):
         return out
     _R, C, _i = p.poses(st, obs)

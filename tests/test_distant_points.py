@@ -45,6 +45,27 @@ def test_distant_points_are_kept_and_named():
     assert len(near) >= 14                          # the others are not called weak
 
 
+def test_distant_points_are_named_when_the_cameras_are_left_alone(monkeypatch):
+    """Points placed with the cameras held take no part in the final bundle. They are the
+    weakest of all, so they must be called weak too."""
+    from rexjaw.core.solve import pipeline
+    keep = pipeline._keep_weak_points
+
+    def held(b, st, g, *rest):
+        st = keep(b, st, g, *rest)
+        far = [i for i, node in enumerate(b.point_nodes) if node.id in ids]
+        b.problem.o_active = b.problem.o_active & ~np.isin(b.problem.o_pt, far)
+        return st
+
+    monkeypatch.setattr(pipeline, "_keep_weak_points", held)
+    s, pts, _far = shot([9.0e3, 2.0e4, 9.0e4])
+    ids = {p.id for p in pts}
+    r = solve(s.project, SolveOptions())
+    s.batch("Solve", r.commands())
+    assert all(p.solved for p in pts)
+    assert ids <= set(r.report.weak_points)
+
+
 def test_a_point_seen_once_is_named_as_missing():
     s, pts, _far = shot([9.0e3])
     cam = s.project.cameras[0]
