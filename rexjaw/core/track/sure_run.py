@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -43,6 +43,7 @@ class _Done:
 @dataclass
 class SureRun(TrackRun):
     shutter: float = 0.0
+    trackers: dict = field(default_factory=dict)   # (box, quality) -> SureTracker, for track_and_solve
     check: bool = True          # follow every track back and cut it where it slipped
 
     def _pictures(self, source, recipe, frames, size, progress, cancel):
@@ -86,7 +87,7 @@ class SureRun(TrackRun):
             lo = min(min(j.start, j.end) for j in js)
             hi = max(max(j.start, j.end) for j in js)
             pic, mo = self._pictures(source, recipe, list(range(lo, hi + 1)), size, progress, cancel)
-            trackers: dict = {}
+            trackers = self.trackers
 
             def one(j, trackers=trackers, pic=pic, mo=mo):
                 if cancel is not None and cancel.is_set():
