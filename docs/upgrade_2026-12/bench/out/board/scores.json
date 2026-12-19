@@ -1,0 +1,166 @@
+{
+ "rows": [
+  {
+   "area": "Solver, clean tracks",
+   "before": 9,
+   "rexjaw": 9,
+   "tde": 8,
+   "winner": "RexJaw",
+   "winner_before": "RexJaw",
+   "basis": "Measured",
+   "why": "Closer to the true camera on all four fair shots. 3DE ran from a script without its own adjustment window, so it may do better by hand."
+  },
+  {
+   "area": "Lens calibration guide",
+   "before": 8,
+   "rexjaw": 8,
+   "tde": 7,
+   "winner": "RexJaw",
+   "winner_before": "RexJaw",
+   "basis": "Judgement",
+   "why": "One button finds the chart, and a guide names the next step. Accuracy was not compared."
+  },
+  {
+   "area": "Learning curve",
+   "before": 8,
+   "rexjaw": 8,
+   "tde": 5,
+   "winner": "RexJaw",
+   "winner_before": "RexJaw",
+   "basis": "Judgement",
+   "why": "Numbered steps and plain messages. 3DE expects training."
+  },
+  {
+   "area": "Cost and control",
+   "before": 9,
+   "rexjaw": 9,
+   "tde": 4,
+   "winner": "RexJaw",
+   "winner_before": "RexJaw",
+   "basis": "Judgement",
+   "why": "You own the code and pay no licence fee. RexJaw has no licence of its own yet, so nobody else can safely use it."
+  },
+  {
+   "area": "Rolling shutter",
+   "before": 4,
+   "rexjaw": 9,
+   "tde": 8,
+   "winner": "RexJaw",
+   "winner_before": "3DE4",
+   "basis": "Measured",
+   "why": "The Point Finetuning fault is fixed: 19.9 cm off is now 0.24 cm, against 1.0 cm for 3DE. One shot."
+  },
+  {
+   "area": "Lens maths, shared models",
+   "before": 10,
+   "rexjaw": 10,
+   "tde": 10,
+   "winner": "Tie",
+   "winner_before": "Tie",
+   "basis": "Measured",
+   "why": "All six models match the 3DE nodes in Nuke to about 0.0001 px, and 3DE's own points on your real shot."
+  },
+  {
+   "area": "2D tracking, hard plates",
+   "before": 3,
+   "rexjaw": 7,
+   "tde": 9,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "RexJaw measured",
+   "why": "Tracks off on motion blur: 113 down to 0 of 144. On whip pans: 123 down to 4. Only computer-made shots were measured, and 3DE's tracker has no number here; its score is judgement."
+  },
+  {
+   "area": "Real shot",
+   "before": 6,
+   "rexjaw": 8,
+   "tde": 9,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Measured",
+   "why": "All 33 points now solve and the 14 distant ones are marked weak. 3DE still fits the tracks slightly tighter: 0.44 px against 0.46 px."
+  },
+  {
+   "area": "Zoom without lens data",
+   "before": 5,
+   "rexjaw": 7,
+   "tde": 8,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "RexJaw measured",
+   "why": "About 0.3 cm off from the plate alone on both zoom shots. Still loose with noisy tracks or few points. 3DE's zoom tool was not tested."
+  },
+  {
+   "area": "Range of lens models",
+   "before": 4,
+   "rexjaw": 4,
+   "tde": 10,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Checked",
+   "why": "6 models against 16 in the Nuke plugin set. No Brown-Conrady, and one fisheye type out of five."
+  },
+  {
+   "area": "Lineup and 3D tools",
+   "before": 6,
+   "rexjaw": 6,
+   "tde": 9,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Judgement",
+   "why": "Same menus, far fewer shots behind them."
+  },
+  {
+   "area": "Export",
+   "before": 7,
+   "rexjaw": 7,
+   "tde": 8,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Judgement",
+   "why": "RexJaw writes many formats, but only Maya, Blender and Nuke files were opened in the real program."
+  },
+  {
+   "area": "Scripting",
+   "before": 3,
+   "rexjaw": 3,
+   "tde": 10,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Checked",
+   "why": "26 session commands against more than 400 documented functions, plus years of studio scripts."
+  },
+  {
+   "area": "Platforms",
+   "before": 3,
+   "rexjaw": 3,
+   "tde": 9,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Checked",
+   "why": "RexJaw runs on Windows only and was tested on one PC. 3DE is listed for Windows, Linux and Mac."
+  },
+  {
+   "area": "Reliability",
+   "before": 3,
+   "rexjaw": 3,
+   "tde": 10,
+   "winner": "3DE4",
+   "winner_before": "3DE4",
+   "basis": "Judgement",
+   "why": "RexJaw is a beta. The new build has not been through one finished paid shot, and updating this board found one more bug in it, now fixed. 3DE has decades of film work behind it."
+  }
+ ],
+ "meta": [
+  {
+   "label": "board_data.py",
+   "value": "\"\"\"Data files of the scoreboard page: RexJaw working build, RexJaw experimental build, 3DE4.\"\"\"\nimport json\nimport re\nimport sys\nfrom pathlib import Path\n\nHERE = Path(__file__).resolve().parent\nOUT = HERE / \"out\"\nOLD = Path(sys.argv[1])          # the data files of the board of 17 December 2026\ncode = {\"label\": \"board_data.py\", \"value\": Path(__file__).read_text(encoding=\"utf-8\"), \"type\": \"code\", \"lang\": \"python\"}\nNAMES = {\"s1_easy\": \"Easy dolly\", \"s2_motion_blur\": \"Motion blur\", \"s3_rolling_shutter\": \"Rolling shutter\",\n         \"s4_anim_distortion\": \"Focus pull\", \"s5_anim_focal\": \"Zoom\", \"s6_anim_focal_distortion\": \"Zoom, lens changes\"}\n\n\ndef row(folder, shot, build, tracks):\n    r = json.loads((OUT / folder / f\"{shot}.json\").read_text())[\"score\"]\n    c = r[\"camera\"]\n    return {\"shot\": NAMES[shot], \"tool\": \"RexJaw\", \"build\": build, \"tracks\": tracks,\n            \"cam_cm\": round(c[\"position_cm\"][\"median\"], 3), \"rot_deg\": round(c[\"rotation_deg\"][\"median\"], 3),\n            \"focal_mm\": round(r[\"focal\"][\"abs_err_mm\"][\"median\"], 3),\n            \"points_cm\": round(r[\"points_3d_cm\"][\"median\"], 3), \"reproj_px\": round(r[\"tool_reported_error_px\"], 3),\n            \"tracks_off\": r[\"tracking\"][\"points_off_feature\"], \"tracks_n\": r[\"tracking\"][\"points\"], \"fair\": True}\n\n\ndef save(name, rows, what):\n    (OUT / \"board\" / f\"{name}.json\").write_text(\n        json.dumps({\"rows\": rows, \"meta\": [code, {\"label\": \"Input\", \"value\": what}]}, indent=1, ensure_ascii=False),\n        encoding=\"utf-8\")\n\n\nold = json.loads((OLD / \"accuracy.json\").read_text())[\"rows\"]\nacc = []\nfor shot, name in NAMES.items():\n    for r in old:\n        if r[\"shot\"] == name and not (shot == \"s3_rolling_shutter\" and r[\"tool\"] == \"RexJaw\" and r[\"tracks\"] == \"own\"):\n            acc.append({**r, \"build\": \"3DE4 R8\" if r[\"tool\"] == \"3DE4\" else \"working\"})\n    if shot == \"s3_rolling_shutter\":     # run again with the shot's true readout time\n        acc.append(row(\"working_plate_classic\", shot, \"working\", \"own\"))\n    acc.append(row(\"exp_perfect_final\", shot, \"new\", \"given\"))\n    acc.append(row(\"exp_plate_new\", shot, \"new\", \"own\"))\nsave(\"accuracy\", acc, \"Six Blender shots with known cameras. 3DE4 R8 run 10 Dec 2026; RexJaw working build 17 Dec; \"\n                      \"RexJaw experimental build 17 Dec (own tracks) and 18 Dec 2026 (perfect tracks)\")\n\ntxt = (OUT / \"board\" / \"realshot.txt\").read_text(encoding=\"utf-8\", errors=\"replace\")\nweak = set(re.findall(r\"^WEAK (\\S+) \", txt, re.M))\npts = [{\"point\": m[1], \"parallax_deg\": float(m[4]), \"before\": \"dropped\" if m[1] in weak else \"solved\", \"tde\": \"solved\",\n        \"rexjaw\": \"surveyed\" if m[2] == \"exact\" else \"dropped\" if m[3] != \"True\" else \"weak\" if m[1] in weak else \"solved\"}\n       for m in re.finditer(r\"PAR (\\S+) (\\w+) solved by RexJaw (\\w+) max parallax deg ([\\d.]+)\", txt)]\ndropped = {r[\"point\"] for r in json.loads((OLD / \"points.json\").read_text())[\"rows\"] if r[\"rexjaw\"] == \"dropped\"}\nassert dropped == weak, (dropped, weak)\nsave(\"points\", pts, \"3DE export of one real 76-frame shot, solved again in the RexJaw experimental build from the same tracks\")\ndev = {m[1]: float(m[2]) for m in re.finditer(r\"^(3DE|RexJaw) all points: n \\d+ mean ([\\d.]+)\", txt, re.M)}\ncam = float(re.search(r\"camera rms vs 3DE cm ([\\d.]+)\", txt)[1])\nsave(\"real\", [{\"tool\": \"RexJaw\", \"deviation_px\": dev[\"RexJaw\"], \"points_used\": len(pts), \"camera_cm_from_3de\": cam},\n              {\"tool\": \"3DE4\", \"deviation_px\": dev[\"3DE\"], \"points_used\": len(pts), \"camera_cm_from_3de\": 0}],\n     \"Same shot. Lens values refitted from 3DE's own undistorted points because the export had none\")\n\nNEW = {\n    \"Solver, clean tracks\": (9, \"RexJaw\", \"Closer to the true camera on all four fair shots. 3DE ran from a script without its own adjustment window, so it may do better by hand.\"),\n    \"2D tracking, hard plates\": (7, \"3DE4\", \"Tracks off on motion blur: 113 down to 0 of 144. On whip pans: 123 down to 4. Only computer-made shots were measured, and 3DE's tracker has no number here; its score is judgement.\"),\n    \"Rolling shutter\": (9, \"RexJaw\", \"The Point Finetuning fault is fixed: 19.9 cm off is now 0.24 cm, against 1.0 cm for 3DE. One shot.\"),\n    \"Real shot\": (8, \"3DE4\", \"All 33 points now solve and the 14 distant ones are marked weak. 3DE still fits the tracks slightly tighter: 0.44 px against 0.46 px.\"),\n    \"Zoom without lens data\": (7, \"3DE4\", \"About 0.3 cm off from the plate alone on both zoom shots. Still loose with noisy tracks or few points. 3DE's zoom tool was not tested.\"),\n    \"Reliability\": (3, \"3DE4\", \"RexJaw is a beta. The new build has not been through one finished paid shot, and updating this board found one more bug in it, now fixed. 3DE has decades of film work behind it.\"),\n}\nscores = []\nfor r in json.loads((OLD / \"scores.json\").read_text(encoding=\"utf-8\"))[\"rows\"]:\n    n, w, why = NEW.get(r[\"area\"], (r[\"rexjaw\"], r[\"winner\"], r[\"why\"]))\n    scores.append({\"area\": r[\"area\"], \"before\": r[\"rexjaw\"], \"rexjaw\": n, \"tde\": r[\"tde\"], \"winner\": w,\n                   \"winner_before\": r[\"winner\"], \"basis\": r[\"basis\"], \"why\": why})\nscores.sort(key=lambda r: {\"RexJaw\": 0, \"Tie\": 1, \"3DE4\": 2}[r[\"winner\"]])\nsave(\"scores\", scores, \"Scores written by Claude on 18 Dec 2026 from the measurements on this page, the RexJaw QA notes \"\n                       \"and general knowledge of 3DEqualizer\")\nfor r in scores:\n    print(r[\"area\"], r[\"before\"], r[\"rexjaw\"], r[\"tde\"], r[\"winner\"])\nfor k in (\"before\", \"rexjaw\", \"tde\"):\n    print(k, sum(r[k] for r in scores) / len(scores))\nfor r in acc:\n    print(r[\"shot\"], r[\"tool\"], r[\"build\"], r[\"tracks\"], r[\"cam_cm\"], r[\"tracks_off\"])\nprint(dev, cam, len(pts), len(weak))\n",
+   "type": "code",
+   "lang": "python"
+  },
+  {
+   "label": "Input",
+   "value": "Scores written by Claude on 18 Dec 2026 from the measurements on this page, the RexJaw QA notes and general knowledge of 3DEqualizer"
+  }
+ ]
+}

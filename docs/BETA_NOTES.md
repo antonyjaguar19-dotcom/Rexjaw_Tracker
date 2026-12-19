@@ -4,13 +4,14 @@ Read this before using the beta on a production shot.
 
 ## Not supported in this beta
 
-- **Zoom shots without lens data.** Solving an animated focal from the tracks
-  alone is not reliable: on QA's synthetic zoom the focal came out up to 38 %
-  low, with the camera several metres off. When this happens the solver warns
-  "zoom focal is poorly determined and cannot be trusted". Do not deliver such
-  a camera. On the farm, `rexjaw solve` prints every warning to stderr, and
-  `--fail-on-warning` makes such a solve exit 5. Set the focal curve from lens metadata and lock it, or add survey
-  points or constraints.
+- **Zoom shots without lens data, with few or noisy tracks.** With many good tracks an
+  animated focal now solves well (0.3 cm camera error on two computer-made zooms). With few
+  points or tracks noisier than about 0.3 px it is still loose: the focal can come out far
+  off and the camera with it. The solver then warns "zoom focal is poorly determined and
+  cannot be trusted", and Check Shot says when the focal length is loosely held. Do not
+  deliver such a camera. On the farm, `rexjaw solve` prints every warning to stderr, and
+  `--fail-on-warning` makes such a solve exit 5. Set the focal curve from lens metadata and
+  lock it, or add survey points or constraints.
 
 ## Known limits
 
@@ -21,6 +22,11 @@ Read this before using the beta on a production shot.
   stretch after its marker turns away from the camera, drifting by 3 to 6 px.
   Review tracks and mark those frames invalid. The solver's outlier warnings
   usually flag them.
+- **New tracker on real footage.** The tracker for blur and fast pans (Track menu, New
+  Tracker, on by default) was developed on six computer-made shots and tried on one real
+  one. If it does worse than the old one on a shot, untick it and say which shot.
+- **Distant points.** A point seen from less than 1 degree apart is kept and listed as "weak
+  depth": its direction is good, its distance is not. Do not place geometry on it.
 
 ## How fields behave
 

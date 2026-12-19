@@ -319,6 +319,8 @@ PANELS = [
       ("Robust loss", "huber (default) or cauchy keep outliers from dragging the solve; none treats every point the same."),
       ("Max iterations, Zoom smoothness", "Solver iterations; how smooth a solved zoom curve must be."),
       ("Solve, Refine, Cancel", "Solve (F5), solve again from the current result (Shift+F5), stop."),
+      ("Track and Solve", "Tracks the points and solves together (Ctrl+Alt+C): tracks that do not fit the camera move are cut, lost points are found again, and it repeats. One undo takes it all back."),
+      ("Check Shot, Go to Weak Frames", "Shows how sure the camera is on each frame, and goes to the weak frames with the reason."),
       ("Report", "Average and worst error, frames, parameters solved, time, and warnings. Read the warnings before using a camera."),
       ("Show solved points in the viewport", "Draw the solved 3D points projected over the plate.")]),
     ("solve_outliers", "Outliers",

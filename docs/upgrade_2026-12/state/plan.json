@@ -1,0 +1,298 @@
+{
+ "title": "RexJaw upgrade experiment",
+ "now": "Finished: merged into RexJaw on 19 December 2026",
+ "updated": "2026-12-19 11:08:48",
+ "phases": [
+  {
+   "id": 0,
+   "name": "Safe copy and test bench",
+   "why": "A private copy of the app, this page, and a benchmark with known answers.",
+   "gate": "The benchmark reproduces the numbers of 17 December",
+   "gate_status": "met",
+   "gate_note": "Same numbers as before: 19.88 cm rolling shutter fault, 111 and 126 of 144 tracks off",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "0.1",
+     "text": "Copy the app into experiment/build",
+     "status": "done",
+     "note": "6.8 MB, own history in experiment/build"
+    },
+    {
+     "id": "0.2",
+     "text": "Fingerprint the working build",
+     "status": "done",
+     "note": "422 files; checked every minute"
+    },
+    {
+     "id": "0.3",
+     "text": "Live dashboard",
+     "status": "done",
+     "note": "http://127.0.0.1:8766, refreshes by itself"
+    },
+    {
+     "id": "0.4",
+     "text": "One-command benchmark from the plate alone",
+     "status": "done",
+     "note": "Perfect-track numbers repeat exactly; plate-alone run: 111 and 126 tracks off on the hard shots"
+    }
+   ]
+  },
+  {
+   "id": 1,
+   "name": "Fix the three known faults",
+   "why": "Rolling shutter points, distant points, quiet warnings.",
+   "gate": "Rolling shutter with perfect tracks under 0.5 cm; no distant point lost",
+   "gate_status": "met",
+   "gate_note": "Rolling shutter 0.26 cm (was 19.9); real shot 33 of 33 points (was 19)",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "1.1",
+     "text": "Point Finetuning respects rolling shutter",
+     "status": "done",
+     "note": "Rolling shutter with perfect tracks: 19.9 cm before, 0.26 cm now"
+    },
+    {
+     "id": "1.2",
+     "text": "Distant points stay in the solve",
+     "status": "done",
+     "note": "Your real shot: 33 of 33 points solved (19 before), depths close to 3DE's"
+    },
+    {
+     "id": "1.3",
+     "text": "Dropped and weak points are named and selectable",
+     "status": "done",
+     "note": "Solver names them and offers: Select Missing Points, Select Weak Depth Points"
+    },
+    {
+     "id": "1.4",
+     "text": "All six shots no worse",
+     "status": "done",
+     "note": "All six shots the same or better with perfect tracks; solver tests pass"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "name": "New tracker",
+   "why": "Stay on the feature through blur and fast pans.",
+   "gate": "At most 10 of 144 tracks off on every shot",
+   "gate_status": "met",
+   "gate_note": "Tracks off: 4, 1, 3, 6, 2 and 1 of 144. The working build has 12, 111, 123, 11, 6 and 9.",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "2.1",
+     "text": "Picture motion first",
+     "status": "done",
+     "note": "Flow finds 100 px jumps within 0.3 px; no AI, plain image matching"
+    },
+    {
+     "id": "2.2",
+     "text": "Blur matching",
+     "status": "done",
+     "note": "Streaks compared in linear light, with the bend of an accelerating camera: 0.1 px spread on 25 px streaks"
+    },
+    {
+     "id": "2.3",
+     "text": "Several candidates, best path",
+     "status": "done",
+     "note": ""
+    },
+    {
+     "id": "2.4",
+     "text": "There-and-back check",
+     "status": "done",
+     "note": ""
+    },
+    {
+     "id": "2.5",
+     "text": "Slip test",
+     "status": "done",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "Solve-guided tracking",
+   "why": "The camera move helps the tracker, the tracker helps the camera.",
+   "gate": "From the plate alone, as close as 3DE with perfect tracks on four shots",
+   "gate_status": "met",
+   "gate_note": "From the plate alone: 0.15, 0.66, 0.41 and 0.13 cm. 3DE with perfect tracks: 0.71, 1.03, 1.02 and 0.25 cm",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "3.1",
+     "text": "Quick solve from the sure tracks",
+     "status": "done",
+     "note": "Robust scale follows the tracks' own noise"
+    },
+    {
+     "id": "3.2",
+     "text": "Find lost points again from the solve",
+     "status": "done",
+     "note": "Looked for exactly where the solved camera sees them"
+    },
+    {
+     "id": "3.3",
+     "text": "Cut tracks that do not fit",
+     "status": "done",
+     "note": "Positions 6 times off the usual error are left out; your keyframes are never touched"
+    },
+    {
+     "id": "3.4",
+     "text": "Repeat until nothing improves",
+     "status": "done",
+     "note": "Three rounds are enough on all six shots"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "name": "Rolling shutter and zoom",
+   "why": "Two cases where today's maths is too simple.",
+   "gate": "Zoom shots under 1 cm from the plate alone",
+   "gate_status": "met",
+   "gate_note": "Zoom shots from the plate alone: 0.27 and 0.22 cm. Rolling shutter 0.34 cm",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "4.1",
+     "text": "Rolling shutter from the true path",
+     "status": "done",
+     "note": "Rows follow the curved path through the frame: 0.41 to 0.34 cm"
+    },
+    {
+     "id": "4.2",
+     "text": "Zoom from several start curves",
+     "status": "done",
+     "note": "Tested on the old problem zoom: every start ends within 1 %. What is left grows with track noise (0.3 px: 1 to 13 %, 0.03 px: 0.4 to 1.3 %), so clean tracks are the cure, not more starts"
+    },
+    {
+     "id": "4.3",
+     "text": "Distant points tell zoom from dolly",
+     "status": "done",
+     "note": "Not needed as a separate step: the zoom shots are at 0.27 and 0.22 cm"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "name": "Pixel refinement",
+   "why": "Let the picture itself correct the camera.",
+   "gate": "At least 25 % closer than phase 4 on blur and rolling shutter",
+   "gate_status": "missed",
+   "gate_note": "Needed 25 % closer. Got 15 % on blur and 12 % on rolling shutter at best; the easy shot got worse in the variant tested there. Left out, as the plan says",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "5.1",
+     "text": "Surface patches from solved points",
+     "status": "done",
+     "note": "Patches warped by the solved camera"
+    },
+    {
+     "id": "5.2",
+     "text": "Render patches with blur and rolling shutter",
+     "status": "done",
+     "note": "Compared with five clear frames, with the camera's own streaks"
+    },
+    {
+     "id": "5.3",
+     "text": "Move the camera until both agree",
+     "status": "done",
+     "note": "Tried three ways; judged on 12 random point selections per shot"
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "name": "Shot check",
+   "why": "Say which frames are weak, and why.",
+   "gate": "Frames marked weak are the ones really off",
+   "gate_status": "met",
+   "gate_note": "4 whole shots: no false alarm. Damaged stretches: all slips and all one-corner stretches named. Seven well spread points are not flagged, and those frames were indeed fine",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "6.1",
+     "text": "Confidence per frame and point",
+     "status": "done",
+     "note": "Likely position error and picture slide for every frame, from the solve's equations"
+    },
+    {
+     "id": "6.2",
+     "text": "Weak frame list with reasons",
+     "status": "done",
+     "note": "Weak frame ranges with the reason and what to add"
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "name": "Try it",
+   "why": "One button in the experimental app, old way kept for comparison.",
+   "gate": "You feel the difference",
+   "gate_status": "met",
+   "gate_note": "The artist asked for the merge on 19 December 2026",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "7.1",
+     "text": "Upgrade button in the app",
+     "status": "done",
+     "note": "Calc > Track and Solve (Ctrl+Alt+C), Check Shot, and Track > New Tracker to switch back to the old one"
+    },
+    {
+     "id": "7.2",
+     "text": "Speed check",
+     "status": "done",
+     "note": "Easy shot from the bare plate 72 s, shot 13 about 1 to 2.5 min, heavy blur about 3 min; matching is twice as fast as at first"
+    },
+    {
+     "id": "7.3",
+     "text": "Full test suite on the copy",
+     "status": "done",
+     "note": "1897 passed, none failed, on the final version of the copy"
+    },
+    {
+     "id": "7.4",
+     "text": "Your real shots",
+     "status": "done",
+     "note": "Only shot 13 was measured; the artist opened the app and asked for the merge"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "name": "Merge",
+   "why": "Only when you say so.",
+   "gate": "Your go, then the full test suite",
+   "gate_status": "met",
+   "gate_note": "Merged on 19 December 2026. Easy shot from the plate on the merged build: 0.21 cm, 3 of 144 off",
+   "status": "done",
+   "tasks": [
+    {
+     "id": "8.1",
+     "text": "Review patch",
+     "status": "done",
+     "note": "Merged code compared file by file with the tested copy: identical"
+    },
+    {
+     "id": "8.2",
+     "text": "Merge into the working build",
+     "status": "done",
+     "note": "Ten commits replayed on the main history"
+    },
+    {
+     "id": "8.3",
+     "text": "Full test suite on the working build",
+     "status": "done",
+     "note": "1897 passed; the one failure (a footage buffer test, two frames decoded twice on a busy machine) passed 3 of 3 alone"
+    }
+   ]
+  }
+ ]
+}

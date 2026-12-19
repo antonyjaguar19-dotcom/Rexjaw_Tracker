@@ -1,0 +1,66 @@
+problems ["3DE export: tde4.get3DModelRotationScale3D('14cbee8603c', '14cbee6b0bc', '14c74157a3c') failed: function takes exactly 2 arguments (4 given)", '3DE export: tde4.getPointCalculated3D is not available']
+size 2732 1440 frames 25 100 focal 61.23122390687696 fb (35.424933333333335, 18.672) anamorphic_standard_deg4
+pgroup#1 camera 33 solved 33 survey {'free', 'exact'} passive 0 weights {1.0} tracks frames [76, 76, 76, 53, 76, 76, 76, 76, 76, 76, 76, 76, 68, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76]
+pgroup#2 object 6 solved 0 survey {'free'} passive 2 weights {0.0, 1.0} tracks frames [76, 76, 76, 76, 76, 76]
+ref keys ['source', 'conventions', 'deviation_3de', 'checks', 'cameras', 'groups', 'points', 'lenses']
+3DE solve measured by RexJaw (lens restored): mean 0.4417 median 0.3913 max 2.0422 n 2477
+{'n': 2477, 'mean': 0.4416594606920975, 'median': 0.391296179006668, 'max': 2.042198521119097, 'rms': 0.519137869643064, 'points': '...'}
+3DE focal curve [37.4427, 37.3649, 37.3765]
+unsolved after RexJaw: []
+exact: 10
+3DE all points: n 2477 mean 0.4417 median 0.3913 max 2.0422 rms 0.5191 | mean of point avgs 0.4404 | free 0.4098 exact 0.5108
+RexJaw all points: n 2477 mean 0.4587 median 0.4090 max 2.0955 rms 0.5382 | mean of point avgs 0.4574 | free 0.4627 exact 0.4450
+MSG ['14 points have a weak depth (seen from less than 1 degree apart), the direction is good: 02, 03, 04, 10, 11, 24, 25, 27, 28, 29, 32, 34 and 2 more']
+EXTRA {}
+{'id': '..', 'name': '02', 'locked': set(), 'color': '#ff3333', 'weight': 1.0, 'passive': False, 'survey': 'free', 'survey_pos': (0.0, 0.0, 0.0), 'survey_weight': 1.0, 'survey_source': '', 'pos': (61.97768208690104, 254.02527565893251, -235.50621053762734), 'solved': True, 'error_px': 0.0, 'errors': {}, 'weighting': {}, 'color3d': 'green', 'triangulation': 'default', 'survey_radius': 10.0, 'infinite': False, 'valid_mode': '..', 'mocap_zfilter': 2.0}
+{'id': '..', 'name': '01', 'locked': set(), 'color': '#ff3333', 'weight': 1.0, 'passive': False, 'survey': 'free', 'survey_pos': (0.0, 0.0, 0.0), 'survey_weight': 1.0, 'survey_source': '', 'pos': (172.9260301659233, 76.2317129972871, 311.63961217325414), 'solved': True, 'error_px': 0.0, 'errors': {}, 'weighting': {}, 'color3d': 'green', 'triangulation': 'default', 'survey_radius': 10.0, 'infinite': False, 'valid_mode': '..', 'mocap_zfilter': 2.0}
+{'01': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '02': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '03': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '04': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '05': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '06': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '07': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '08': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '09': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '10': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '11': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '12': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '13': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '14': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '15': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '16': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '17': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '18': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '22': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '23': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '24': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '25': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '27': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '28': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '29': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '31': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '32': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '33': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '34': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '35': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0), '36': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '37': ('CALC_ACTIVE', 'SURVEY_FREE', 1.0), '39': ('CALC_ACTIVE', 'SURVEY_EXACT', 1.0)}
+PAR camera travel cm 50.1 extent [ 0.5  0.7 50.1]
+PAR 01 free solved by RexJaw True max parallax deg 3.162 dist 360
+PAR 02 free solved by RexJaw True max parallax deg 0.486 dist 885
+PAR 03 free solved by RexJaw True max parallax deg 0.627 dist 910
+PAR 04 free solved by RexJaw True max parallax deg 0.206 dist 964
+PAR 05 free solved by RexJaw True max parallax deg 1.325 dist 529
+PAR 06 exact solved by RexJaw True max parallax deg 0.704 dist 943
+PAR 07 exact solved by RexJaw True max parallax deg 0.803 dist 964
+PAR 08 free solved by RexJaw True max parallax deg 1.051 dist 844
+PAR 09 free solved by RexJaw True max parallax deg 1.041 dist 855
+PAR 10 free solved by RexJaw True max parallax deg 0.735 dist 846
+PAR 11 free solved by RexJaw True max parallax deg 0.643 dist 844
+PAR 12 exact solved by RexJaw True max parallax deg 1.742 dist 528
+PAR 13 free solved by RexJaw True max parallax deg 3.224 dist 379
+PAR 14 free solved by RexJaw True max parallax deg 2.247 dist 480
+PAR 15 free solved by RexJaw True max parallax deg 1.140 dist 749
+PAR 16 free solved by RexJaw True max parallax deg 3.945 dist 236
+PAR 17 exact solved by RexJaw True max parallax deg 1.507 dist 524
+PAR 18 exact solved by RexJaw True max parallax deg 1.414 dist 589
+PAR 22 exact solved by RexJaw True max parallax deg 0.971 dist 651
+PAR 23 exact solved by RexJaw True max parallax deg 0.932 dist 652
+PAR 24 free solved by RexJaw True max parallax deg 0.994 dist 606
+PAR 25 free solved by RexJaw True max parallax deg 0.553 dist 903
+PAR 27 free solved by RexJaw True max parallax deg 0.957 dist 852
+PAR 28 free solved by RexJaw True max parallax deg 0.877 dist 875
+PAR 29 free solved by RexJaw True max parallax deg 0.764 dist 916
+PAR 31 exact solved by RexJaw True max parallax deg 0.493 dist 939
+PAR 32 free solved by RexJaw True max parallax deg 0.337 dist 916
+PAR 33 free solved by RexJaw True max parallax deg 2.738 dist 418
+PAR 34 free solved by RexJaw True max parallax deg 0.925 dist 866
+PAR 35 exact solved by RexJaw True max parallax deg 0.589 dist 936
+PAR 36 free solved by RexJaw True max parallax deg 0.504 dist 881
+PAR 37 free solved by RexJaw True max parallax deg 0.712 dist 868
+PAR 39 exact solved by RexJaw True max parallax deg 1.276 dist 620
+WEAK 02 deg 0.477 3DE depth 885 RexJaw depth 889
+WEAK 03 deg 0.602 3DE depth 910 RexJaw depth 915
+WEAK 04 deg 0.193 3DE depth 969 RexJaw depth 1013
+WEAK 10 deg 0.721 3DE depth 846 RexJaw depth 850
+WEAK 11 deg 0.630 3DE depth 844 RexJaw depth 851
+WEAK 24 deg 0.973 3DE depth 606 RexJaw depth 608
+WEAK 25 deg 0.540 3DE depth 903 RexJaw depth 901
+WEAK 27 deg 0.932 3DE depth 852 RexJaw depth 851
+WEAK 28 deg 0.855 3DE depth 875 RexJaw depth 873
+WEAK 29 deg 0.744 3DE depth 916 RexJaw depth 915
+WEAK 32 deg 0.316 3DE depth 916 RexJaw depth 932
+WEAK 34 deg 0.903 3DE depth 866 RexJaw depth 864
+WEAK 36 deg 0.492 3DE depth 881 RexJaw depth 893
+WEAK 37 deg 0.696 3DE depth 868 RexJaw depth 875
+camera rms vs 3DE cm 0.442 WARN []

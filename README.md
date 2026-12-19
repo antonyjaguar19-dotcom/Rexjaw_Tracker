@@ -40,6 +40,10 @@ that means and what it does not.
 - Camera, object and mocap point groups in one bundle adjustment
 - Fixed, animated (zoom) and solved focal length; rolling shutter; survey,
   distance, line and plane constraints
+- **Track and Solve** (Calc menu, Ctrl+Alt+C): tracks and solves together, cuts what does
+  not fit one camera move, finds lost points again and repeats
+- **Check Shot**: how sure the camera is on each frame, the weak frames and why
+- Distant points stay in the solve and are marked as weak in depth
 - Parameter Adjustment (brute force and adaptive), LSF finetuning,
   outlier search, pivot editing, network calculation
 
@@ -103,13 +107,31 @@ Median errors against the true camera:
 |---|---|---|---|---|
 | Easy dolly | 0.21 cm | 0.003 mm | 0.71 cm | 0.021 mm |
 | Motion blur | 0.06 cm | 0.001 mm | 1.03 cm | 0.004 mm |
-| Rolling shutter | 0.26 cm | 0.003 mm | 1.02 cm | 0.016 mm |
+| Rolling shutter | 0.24 cm | 0.002 mm | 1.02 cm | 0.016 mm |
 | Animated distortion | 0.17 cm | 0.002 mm | 0.25 cm | 0.007 mm |
 
 The 3DE runs were driven from scripts, so some 3DE tools (its own Parameter
 Adjustment window, Calculate Zoom Curve) were replaced by script stand-ins; 3DE run
 by hand may do better. Method, all six shots and the caveats are in
 [docs/QC_3DE_VS_REXJAW.md](docs/QC_3DE_VS_REXJAW.md).
+
+The same kind of test from the plate alone, with RexJaw's own tracker and no clean-up by
+hand, before and after the December 2026 upgrade (camera error, and how many of 144 tracks
+slid off their feature):
+
+| Shot | Before | After | Tracks off before | Tracks off after |
+|---|---|---|---|---|
+| Easy dolly | 17 cm | 0.21 cm | 12 | 3 |
+| Motion blur | failed | 0.26 cm | 113 | 0 |
+| Rolling shutter, whip pans | failed | 0.72 cm | 123 | 4 |
+| Animated distortion | 15 cm | 0.20 cm | 12 | 5 |
+| Zoom | 22 cm | 0.33 cm | 6 | 1 |
+| Zoom with lens change | 17 cm | 0.27 cm | 9 | 1 |
+
+These shots are computer-made and the new tracker was developed on them, so expect less on
+real footage. Numbers change from run to run (blur 0.26 to 0.66 cm). 3DE's tracker was not
+measured. The plan, scripts and results are in
+[docs/upgrade_2026-12](docs/upgrade_2026-12/PLAN.md).
 
 ## Getting started (Windows)
 

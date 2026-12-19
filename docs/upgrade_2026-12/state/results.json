@@ -1,0 +1,254 @@
+{
+ "shots": {
+  "s1_easy": {
+   "working": {
+    "off": 12,
+    "total": 144,
+    "cam_cm": 17.0874,
+    "cam_cm_perfect": 0.2133
+   },
+   "tde": {
+    "cam_cm": 0.7054
+   },
+   "exp": {
+    "off": 3,
+    "total": 144,
+    "cam_cm": 0.2097
+   }
+  },
+  "s2_motion_blur": {
+   "working": {
+    "off": 113,
+    "total": 144,
+    "cam_cm": 1025.8568,
+    "cam_cm_perfect": 0.0549
+   },
+   "tde": {
+    "cam_cm": 1.0266
+   },
+   "exp": {
+    "off": 0,
+    "total": 144,
+    "cam_cm": 0.2559
+   }
+  },
+  "s3_rolling_shutter": {
+   "working": {
+    "off": 123,
+    "total": 144,
+    "cam_cm": 1092.2752,
+    "cam_cm_perfect": 19.8827
+   },
+   "tde": {
+    "cam_cm": 1.0162
+   },
+   "exp": {
+    "off": 4,
+    "total": 144,
+    "cam_cm": 0.7201
+   }
+  },
+  "s4_anim_distortion": {
+   "working": {
+    "off": 12,
+    "total": 144,
+    "cam_cm": 15.0831,
+    "cam_cm_perfect": 0.1734
+   },
+   "tde": {
+    "cam_cm": 0.2488
+   },
+   "exp": {
+    "off": 5,
+    "total": 144,
+    "cam_cm": 0.1985
+   }
+  },
+  "s5_anim_focal": {
+   "working": {
+    "off": 6,
+    "total": 144,
+    "cam_cm": 22.0125,
+    "cam_cm_perfect": 0.2722
+   },
+   "tde": {
+    "cam_cm": 237.2259
+   },
+   "exp": {
+    "off": 1,
+    "total": 144,
+    "cam_cm": 0.3255
+   }
+  },
+  "s6_anim_focal_distortion": {
+   "working": {
+    "off": 9,
+    "total": 144,
+    "cam_cm": 17.4618,
+    "cam_cm_perfect": 0.4779
+   },
+   "tde": {
+    "cam_cm": 17.9511
+   },
+   "exp": {
+    "off": 1,
+    "total": 144,
+    "cam_cm": 0.2664
+   }
+  }
+ },
+ "history": [
+  {
+   "time": "2026-12-17 20:14:01",
+   "shot": "s1_easy",
+   "label": "New tracker, first solve",
+   "off": 4,
+   "total": 144,
+   "cam_cm": 1.1915
+  },
+  {
+   "time": "2026-12-17 20:17:46",
+   "shot": "s2_motion_blur",
+   "label": "New tracker, first solve",
+   "off": 1,
+   "total": 144,
+   "cam_cm": 1.327
+  },
+  {
+   "time": "2026-12-17 20:18:49",
+   "shot": "s3_rolling_shutter",
+   "label": "New tracker, first solve",
+   "off": 3,
+   "total": 144,
+   "cam_cm": 1.3186
+  },
+  {
+   "time": "2026-12-17 20:20:48",
+   "shot": "s4_anim_distortion",
+   "label": "New tracker, first solve",
+   "off": 6,
+   "total": 144,
+   "cam_cm": 1.0975
+  },
+  {
+   "time": "2026-12-17 20:22:31",
+   "shot": "s5_anim_focal",
+   "label": "New tracker, first solve",
+   "off": 2,
+   "total": 144,
+   "cam_cm": 3.2819
+  },
+  {
+   "time": "2026-12-17 20:24:24",
+   "shot": "s6_anim_focal_distortion",
+   "label": "New tracker, first solve",
+   "off": 1,
+   "total": 144,
+   "cam_cm": 4.8606
+  },
+  {
+   "time": "2026-12-17 20:31:53",
+   "shot": "s1_easy",
+   "label": "Track and solve together",
+   "off": 4,
+   "total": 144,
+   "cam_cm": 0.1449
+  },
+  {
+   "time": "2026-12-17 20:33:17",
+   "shot": "s3_rolling_shutter",
+   "label": "Track and solve together",
+   "off": 2,
+   "total": 144,
+   "cam_cm": 0.409
+  },
+  {
+   "time": "2026-12-17 20:37:12",
+   "shot": "s2_motion_blur",
+   "label": "Track and solve together",
+   "off": 0,
+   "total": 144,
+   "cam_cm": 0.6563
+  },
+  {
+   "time": "2026-12-17 20:39:46",
+   "shot": "s4_anim_distortion",
+   "label": "Track and solve together",
+   "off": 6,
+   "total": 144,
+   "cam_cm": 0.125
+  },
+  {
+   "time": "2026-12-17 20:41:40",
+   "shot": "s5_anim_focal",
+   "label": "Track and solve together",
+   "off": 1,
+   "total": 144,
+   "cam_cm": 0.2734
+  },
+  {
+   "time": "2026-12-17 20:45:00",
+   "shot": "s6_anim_focal_distortion",
+   "label": "Track and solve together",
+   "off": 0,
+   "total": 144,
+   "cam_cm": 0.2177
+  },
+  {
+   "time": "2026-12-17 20:47:36",
+   "shot": "s3_rolling_shutter",
+   "label": "Rolling shutter along the true path",
+   "off": 2,
+   "total": 144,
+   "cam_cm": 0.3422
+  },
+  {
+   "time": "2026-12-17 22:14:37",
+   "shot": "s1_easy",
+   "label": "Track and solve, faster",
+   "off": 3,
+   "total": 144,
+   "cam_cm": 0.2097
+  },
+  {
+   "time": "2026-12-17 22:16:59",
+   "shot": "s2_motion_blur",
+   "label": "Track and solve, faster",
+   "off": 0,
+   "total": 144,
+   "cam_cm": 0.2559
+  },
+  {
+   "time": "2026-12-17 22:19:09",
+   "shot": "s3_rolling_shutter",
+   "label": "Track and solve, faster",
+   "off": 4,
+   "total": 144,
+   "cam_cm": 0.7201
+  },
+  {
+   "time": "2026-12-17 22:21:25",
+   "shot": "s4_anim_distortion",
+   "label": "Track and solve, faster",
+   "off": 5,
+   "total": 144,
+   "cam_cm": 0.1985
+  },
+  {
+   "time": "2026-12-17 22:23:52",
+   "shot": "s5_anim_focal",
+   "label": "Track and solve, faster",
+   "off": 1,
+   "total": 144,
+   "cam_cm": 0.3255
+  },
+  {
+   "time": "2026-12-17 22:27:25",
+   "shot": "s6_anim_focal_distortion",
+   "label": "Track and solve, faster",
+   "off": 1,
+   "total": 144,
+   "cam_cm": 0.2664
+  }
+ ]
+}

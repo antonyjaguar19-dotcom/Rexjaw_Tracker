@@ -1,0 +1,72 @@
+{"time": "2026-12-17 19:18:37", "kind": "good", "text": "0.1 Copy the app into experiment/build: done (6.8 MB, own history in experiment/build)"}
+{"time": "2026-12-17 19:18:37", "kind": "good", "text": "0.2 Fingerprint the working build: done (422 files; checked every minute)"}
+{"time": "2026-12-17 19:18:37", "kind": "info", "text": "0.3 Live dashboard: doing"}
+{"time": "2026-12-17 19:19:11", "kind": "good", "text": "0.3 Live dashboard: done (http://127.0.0.1:8766, refreshes by itself)"}
+{"time": "2026-12-17 19:31:06", "kind": "info", "text": "0.4 One-command benchmark from the plate alone: doing"}
+{"time": "2026-12-17 19:31:35", "kind": "good", "text": "0.4 One-command benchmark from the plate alone: done (Perfect-track numbers repeat exactly; plate-alone run: 111 and 126 tracks off on the hard shots)"}
+{"time": "2026-12-17 19:31:35", "kind": "good", "text": "Gate of phase 0 met: Same numbers as before: 19.88 cm rolling shutter fault, 111 and 126 of 144 tracks off"}
+{"time": "2026-12-17 19:31:35", "kind": "info", "text": "1.1 Point Finetuning respects rolling shutter: doing"}
+{"time": "2026-12-17 19:33:28", "kind": "good", "text": "1.1 Point Finetuning respects rolling shutter: done (Rolling shutter with perfect tracks: 19.9 cm before, 0.26 cm now)"}
+{"time": "2026-12-17 19:33:28", "kind": "info", "text": "1.2 Distant points stay in the solve: doing"}
+{"time": "2026-12-17 19:33:58", "kind": "good", "text": "1.2 Distant points stay in the solve: done (Your real shot: 33 of 33 points solved (19 before), depths close to 3DE's)"}
+{"time": "2026-12-17 19:33:58", "kind": "info", "text": "1.3 Dropped and weak points are named and selectable: doing"}
+{"time": "2026-12-17 19:33:58", "kind": "info", "text": "1.4 All six shots no worse: doing"}
+{"time": "2026-12-17 19:42:08", "kind": "good", "text": "1.3 Dropped and weak points are named and selectable: done (Solver names them and offers: Select Missing Points, Select Weak Depth Points)"}
+{"time": "2026-12-17 19:42:08", "kind": "good", "text": "1.4 All six shots no worse: done (All six shots the same or better with perfect tracks; solver tests pass)"}
+{"time": "2026-12-17 19:42:08", "kind": "good", "text": "Gate of phase 1 met: Rolling shutter 0.26 cm (was 19.9); real shot 33 of 33 points (was 19)"}
+{"time": "2026-12-17 19:42:08", "kind": "info", "text": "2.1 Picture motion first: doing"}
+{"time": "2026-12-17 19:51:01", "kind": "info", "text": "Benchmark truth corrected: the rolling shutter plates were rendered with 25 % overscan, so their readout is 0.36 frame, not 0.45. Plate runs of both builds are scored with 0.36 from now on."}
+{"time": "2026-12-17 20:12:32", "kind": "good", "text": "2.1 Picture motion first: done (Flow finds 100 px jumps within 0.3 px; no AI, plain image matching)"}
+{"time": "2026-12-17 20:12:32", "kind": "good", "text": "2.2 Blur matching: done (Streaks compared in linear light, with the bend of an accelerating camera: 0.1 px spread on 25 px streaks)"}
+{"time": "2026-12-17 20:12:32", "kind": "info", "text": "2.3 Several candidates, best path: doing"}
+{"time": "2026-12-17 20:12:32", "kind": "info", "text": "2.4 There-and-back check: doing"}
+{"time": "2026-12-17 20:12:32", "kind": "info", "text": "2.5 Slip test: doing"}
+{"time": "2026-12-17 20:26:56", "kind": "good", "text": "2.3 Several candidates, best path: done"}
+{"time": "2026-12-17 20:26:56", "kind": "good", "text": "2.4 There-and-back check: done"}
+{"time": "2026-12-17 20:26:57", "kind": "good", "text": "2.5 Slip test: done"}
+{"time": "2026-12-17 20:26:57", "kind": "good", "text": "Gate of phase 2 met: Tracks off: 4, 1, 3, 6, 2 and 1 of 144. The working build has 12, 111, 123, 11, 6 and 9."}
+{"time": "2026-12-17 20:26:57", "kind": "info", "text": "3.1 Quick solve from the sure tracks: doing"}
+{"time": "2026-12-17 20:37:21", "kind": "good", "text": "3.1 Quick solve from the sure tracks: done (Robust scale follows the tracks' own noise)"}
+{"time": "2026-12-17 20:37:21", "kind": "info", "text": "3.2 Find lost points again from the solve: doing"}
+{"time": "2026-12-17 20:37:21", "kind": "info", "text": "3.3 Cut tracks that do not fit: doing"}
+{"time": "2026-12-17 20:37:21", "kind": "info", "text": "3.4 Repeat until nothing improves: doing"}
+{"time": "2026-12-17 20:45:11", "kind": "good", "text": "3.2 Find lost points again from the solve: done (Looked for exactly where the solved camera sees them)"}
+{"time": "2026-12-17 20:45:11", "kind": "good", "text": "3.3 Cut tracks that do not fit: done (Positions 6 times off the usual error are left out; your keyframes are never touched)"}
+{"time": "2026-12-17 20:45:11", "kind": "good", "text": "3.4 Repeat until nothing improves: done (Three rounds are enough on all six shots)"}
+{"time": "2026-12-17 20:45:11", "kind": "good", "text": "Gate of phase 3 met: From the plate alone: 0.15, 0.66, 0.41 and 0.13 cm. 3DE with perfect tracks: 0.71, 1.03, 1.02 and 0.25 cm"}
+{"time": "2026-12-17 20:45:11", "kind": "info", "text": "4.1 Rolling shutter from the true path: doing"}
+{"time": "2026-12-17 20:47:45", "kind": "good", "text": "4.1 Rolling shutter from the true path: done (Rows follow the curved path through the frame: 0.41 to 0.34 cm)"}
+{"time": "2026-12-17 20:47:45", "kind": "info", "text": "4.2 Zoom from several start curves: doing"}
+{"time": "2026-12-17 20:50:50", "kind": "good", "text": "4.2 Zoom from several start curves: done (Tested on the old problem zoom: every start ends within 1 %. What is left grows with track noise (0.3 px: 1 to 13 %, 0.03 px: 0.4 to 1.3 %), so clean tracks are the cure, not more starts)"}
+{"time": "2026-12-17 20:50:50", "kind": "good", "text": "4.3 Distant points tell zoom from dolly: done (Not needed as a separate step: the zoom shots are at 0.27 and 0.22 cm)"}
+{"time": "2026-12-17 20:50:50", "kind": "good", "text": "Gate of phase 4 met: Zoom shots from the plate alone: 0.27 and 0.22 cm. Rolling shutter 0.34 cm"}
+{"time": "2026-12-17 20:50:50", "kind": "info", "text": "5.1 Surface patches from solved points: doing"}
+{"time": "2026-12-17 20:51:22", "kind": "info", "text": "Phase 5: refining every point against several frames at once"}
+{"time": "2026-12-17 21:19:21", "kind": "info", "text": "Pixel refinement: position noise on the blur shot 0.22 to 0.14-0.16 px, but the camera number swings by luck from run to run. Judging it fairly now with many solves on random halves of the points"}
+{"time": "2026-12-17 21:30:59", "kind": "good", "text": "5.1 Surface patches from solved points: done (Patches warped by the solved camera)"}
+{"time": "2026-12-17 21:30:59", "kind": "good", "text": "5.2 Render patches with blur and rolling shutter: done (Compared with five clear frames, with the camera's own streaks)"}
+{"time": "2026-12-17 21:30:59", "kind": "good", "text": "5.3 Move the camera until both agree: done (Tried three ways; judged on 12 random point selections per shot)"}
+{"time": "2026-12-17 21:31:00", "kind": "bad", "text": "Gate of phase 5 missed: Needed 25 % closer. Got 15 % on blur and 12 % on rolling shutter at best; the easy shot got worse in the variant tested there. Left out, as the plan says"}
+{"time": "2026-12-17 21:31:00", "kind": "info", "text": "6.1 Confidence per frame and point: doing"}
+{"time": "2026-12-17 21:31:00", "kind": "info", "text": "6.2 Weak frame list with reasons: doing"}
+{"time": "2026-12-17 21:40:38", "kind": "good", "text": "6.1 Confidence per frame and point: done (Likely position error and picture slide for every frame, from the solve's equations)"}
+{"time": "2026-12-17 21:40:38", "kind": "good", "text": "6.2 Weak frame list with reasons: done (Weak frame ranges with the reason and what to add)"}
+{"time": "2026-12-17 21:40:39", "kind": "good", "text": "Gate of phase 6 met: 4 whole shots: no false alarm. Damaged stretches: all slips and all one-corner stretches named. Seven well spread points are not flagged, and those frames were indeed fine"}
+{"time": "2026-12-17 21:40:39", "kind": "info", "text": "7.1 Upgrade button in the app: doing"}
+{"time": "2026-12-17 21:57:59", "kind": "good", "text": "7.1 Upgrade button in the app: done (Calc > Track and Solve (Ctrl+Alt+C), Check Shot, and Track > New Tracker to switch back to the old one)"}
+{"time": "2026-12-17 21:57:59", "kind": "info", "text": "7.2 Speed check: doing"}
+{"time": "2026-12-17 22:27:25", "kind": "info", "text": "7.3 Full test suite on the copy: doing"}
+{"time": "2026-12-17 22:28:09", "kind": "info", "text": "7.4 Your real shots: doing (Shot 13: camera path 0.10 cm from your 3DE camera over 50 cm of travel; solved focal 37.36 mm, 3DE 37.37)"}
+{"time": "2026-12-17 22:28:09", "kind": "good", "text": "7.2 Speed check: done (Easy shot from the bare plate 72 s, shot 13 about 1 to 2.5 min, heavy blur about 3 min; matching is twice as fast as at first)"}
+{"time": "2026-12-17 22:29:18", "kind": "info", "text": "Final run with the faster tracker: rolling shutter 0.72 cm (0.34 before), blur 0.26 (0.66 before), zoom 0.33 and 0.27. Single runs scatter this much; all are still closer than 3DE with perfect tracks"}
+{"time": "2026-12-17 22:49:37", "kind": "bad", "text": "Full test suite: 1894 passed, 1 failed. Stop threw away partial tracks with the new tracker. Fixed; complete suite is running again"}
+{"time": "2026-12-17 23:05:02", "kind": "good", "text": "7.3 Full test suite on the copy: done (1897 passed, none failed, on the final version of the copy)"}
+{"time": "2026-12-17 23:05:02", "kind": "info", "text": "Working build compared with the copy's first commit: all 422 files have the same content. (The fingerprint had been renewed by mistake today, so it was checked this way.)"}
+{"time": "2026-12-18 02:54:45", "kind": "info", "text": "Scoreboard page updated with the new build. Found and fixed on the way: distant points on shot 13 were kept but not marked weak."}
+{"time": "2026-12-18 03:38:21", "kind": "info", "text": "Full suite on the final copy (b29db36): 1898 passed, 0 failed"}
+{"time": "2026-12-19 11:08:47", "kind": "good", "text": "7.4 Your real shots: done (Only shot 13 was measured; the artist opened the app and asked for the merge)"}
+{"time": "2026-12-19 11:08:47", "kind": "good", "text": "Gate of phase 7 met: The artist asked for the merge on 19 December 2026"}
+{"time": "2026-12-19 11:08:47", "kind": "good", "text": "8.1 Review patch: done (Merged code compared file by file with the tested copy: identical)"}
+{"time": "2026-12-19 11:08:47", "kind": "good", "text": "8.2 Merge into the working build: done (Ten commits replayed on the main history)"}
+{"time": "2026-12-19 11:08:48", "kind": "good", "text": "8.3 Full test suite on the working build: done (1897 passed; the one failure (a footage buffer test, two frames decoded twice on a busy machine) passed 3 of 3 alone)"}
+{"time": "2026-12-19 11:08:48", "kind": "good", "text": "Gate of phase 8 met: Merged on 19 December 2026. Easy shot from the plate on the merged build: 0.21 cm, 3 of 144 off"}
