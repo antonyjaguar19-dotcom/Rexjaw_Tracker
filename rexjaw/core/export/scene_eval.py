@@ -107,6 +107,15 @@ class CameraExport:
     fps: float
     plate: str                # plate path as the artist chose it (may contain ####)
     center_mm: tuple[float, float] = (0.0, 0.0)   # lens centre offset (x right, y up)
+    plate_px: tuple[int, int] = (0, 0)            # plate size without overscan
+
+    @property
+    def lens_filmback(self) -> tuple[float, float]:
+        """Filmback (mm) as the lens models use it: the height follows from the
+        plate's shape, whatever height the camera has (36 x 24 on a 16:9 plate)."""
+        w, h = self.plate_px
+        fbw = float(self.node.filmback[0])
+        return fbw, fbw * h / (w * self.pixel_aspect) if w and h else float(self.node.filmback[1])
 
     @property
     def animated_focal(self) -> bool:
@@ -228,7 +237,8 @@ def build_snapshot(project: Project, options) -> Snapshot:
             filmback=(cam.filmback[0] * ox, cam.filmback[1] * oy),
             pixel_aspect=float(cam.pixel_aspect or 1.0), rotation_order=cam.rotation_order,
             fps=float(cam.fps), plate=options.plate_path or cam.footage,
-            center_mm=tuple(lens.center_offset) if lens is not None else (0.0, 0.0)))
+            center_mm=tuple(lens.center_offset) if lens is not None else (0.0, 0.0),
+            plate_px=(int(w), int(h))))
 
     sc = np.diag([factor, factor, factor, 1.0])
     inv = np.diag([1.0 / factor] * 3 + [1.0])

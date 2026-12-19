@@ -12,8 +12,8 @@ The lens-distortion node uses the node class and knob names of the LDPK Nuke
 plugin that studios install with LDPK.  Parameter knobs are derived from the
 parameter names of our lens model (`rexjaw.core.lens.get_model(name).params`),
 never hard-coded.  The class names and the context-knob names come from the
-mapping table below (checked against an installed LDPK Nuke plugin, not yet
-against LDPK sources; see HANDOFF_pipeline.md); a studio can override any of it
+mapping table below; the exported nodes move pixels exactly as RexJaw does
+(checked in Nuke by tests/test_phase10_dcc.py); a studio can override any of it
 with a JSON profile (ExportOptions.ld_profile).
 """
 from __future__ import annotations
@@ -34,7 +34,8 @@ from rexjaw.core.export.transforms import euler_filter, matrix_to_euler
 # is not in the repo).  Checked on 30 Nov 2026 against the LDPK Nuke plugin
 # installed on the build machine (Nuke 15.0v4): all six classes exist and have
 # every context knob, the "direction" knob (distort/undistort) and one knob per
-# parameter of our models (tests/test_phase10_dcc.py, opt-in).
+# parameter of our models (tests/test_phase10_dcc.py, opt-in).  Since 17 Dec 2026
+# the same test also compares the pixels the exported nodes read.
 # Our model name -> Nuke node class of the LDPK plugin.
 LDPK_NUKE_CLASSES = {
     "classic": "LD_3DE_Classic_LD_Model",
@@ -140,8 +141,8 @@ def _lens_node(nk: _Nk, cam: CameraExport, fmt: str, profile: dict, notes: list[
     knobs += [
         (ctx["focal_cm"], _vec1(frames, cam.focal / 10.0)),
         (ctx["focus_cm"], _vec1(frames, focus)),
-        (ctx["filmback_w_cm"], num(cam.node.filmback[0] / 10.0)),
-        (ctx["filmback_h_cm"], num(cam.node.filmback[1] / 10.0)),
+        (ctx["filmback_w_cm"], num(cam.lens_filmback[0] / 10.0)),
+        (ctx["filmback_h_cm"], num(cam.lens_filmback[1] / 10.0)),
         (ctx["center_x_cm"], num(lens.center_offset[0] / 10.0)),
         (ctx["center_y_cm"], num(lens.center_offset[1] / 10.0)),
         (ctx["pixel_aspect"], num(cam.pixel_aspect)),

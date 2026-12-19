@@ -298,7 +298,7 @@ PANELS = [
      "The guide on the right of the Distortion Grid window (F3). Pick Grid Chart or Straight Lines and follow the numbered steps.",
      [("Model", "The lens model. A camera without a lens gets one with Radial Standard, Degree 4 when you start."),
       ("Grid Chart", "For footage of a checkerboard shot with this lens. The most exact way."),
-      ("Find Chart", "Lays the grid over the checkerboard on this frame. The chart may have any size and may run out of the image."),
+      ("Find Chart", "Lays the grid over the checkerboard on this frame. The chart may have any size. Where it runs out of the image, the grid goes on outside; points out there are grey and not used."),
       ("Place by Hand, Grow to Fill", "When the chart is not found: drag the four corners of the small grid onto corners of the chart, so that it covers 3 x 3 squares. Grow to Fill then adds rows and columns up to the edge of the chart."),
       ("Add more frames", "Repeat Find Chart on two or three frames with the chart at other angles. The list shows every frame with a grid. Click one to go there."),
       ("Also measure the focal length", "Works when the chart is seen at an angle. Seen square-on it does not show the focal length, which then stays as it is."),

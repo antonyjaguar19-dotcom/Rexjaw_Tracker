@@ -23,10 +23,11 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTol = 1e-13;
 constexpr int kIters = 60;
+constexpr int kSteps = 32;
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 struct Frame {
-    double cx, cy, sx, sy, r, fn;
+    double cx, cy, sx, sy, r, fn, pa;
 };
 
 Frame make_frame(const double* c) {
@@ -40,6 +41,7 @@ Frame make_frame(const double* c) {
     f.cx = w / 2 + c[4] / f.sx;
     f.cy = h / 2 - c[5] / f.sy;
     f.fn = c[6] / f.r;
+    f.pa = pa;
     return f;
 }
 
@@ -52,9 +54,10 @@ struct Model {
     double m11 = 1, m12 = 0, m22 = 1;    // cylindric matrix
     bool cyl = false;
     double kx[9] = {0}, ky[9] = {0};
-    double sqx = 1, sqy = 1, rescale = 1;
+    double sqx = 1, sqy = 1;
+    double aspect = 1;                   // pixel aspect times Rescale (anamorphic)
 
-    Model(int id_, const double* v, size_t n, double fn_) : id(id_), p(v, v + n), fn(fn_) {
+    Model(int id_, const double* v, size_t n, double fn_, double pa) : id(id_), p(v, v + n), fn(fn_), aspect(pa) {
         static const size_t counts[] = {5, 8, 4, 13, 21, 14};
         if (id < 0 || id > 5) throw std::invalid_argument("unknown lens model id");
         if (n != counts[id]) throw std::invalid_argument("wrong number of lens parameters");
@@ -72,7 +75,7 @@ struct Model {
             sn = std::sin(p[ro] * kPi / 180);
             sqx = p[ro + 1];
             sqy = p[ro + 2];
-            if (id == 5) rescale = p[13];
+            if (id == 5) aspect *= p[13];
             // order: c02, c22, c04, c24, c44, c06, c26, c46, c66
             const int nk = id == 4 ? 9 : 5;
             for (int k = 0; k < nk; ++k) {
@@ -109,12 +112,9 @@ struct Model {
             return;
         }
         case 2: {
-            const double r2 = x * x + y * y;
-            const double poly = 1 + r2 * (p[0] + r2 * (p[1] + r2 * (p[2] + r2 * p[3])));
-            const double rd = std::sqrt(r2);
-            const double re = rd * poly;
-            const double arg = re / (2 * fn);
-            if (!(std::fabs(arg) <= 1)) {
+            const double rd = std::sqrt(x * x + y * y);
+            const double arg = rd / (2 * fn);
+            if (!(arg <= 1)) {
                 ox = oy = kNaN;
                 return;
             }
@@ -123,14 +123,17 @@ struct Model {
                 ox = oy = kNaN;
                 return;
             }
-            const double ru = fn * std::tan(theta);
-            const double scale = rd > 1e-12 ? ru / rd : poly;
+            const double rp = fn * std::tan(theta), r2 = rp * rp;
+            const double poly = 1 + r2 * (p[0] + r2 * (p[1] + r2 * (p[2] + r2 * p[3])));
+            const double scale = rd > 1e-12 ? poly * rp / rd : 1.0;
             ox = x * scale;
             oy = y * scale;
             return;
         }
         default: {
-            const double xr = cs * x + sn * y, yr = -sn * x + cs * y;
+            // squeezed as on the film, in the axes of the lens (see _anamorphic in models.py)
+            const double xs = x / aspect;
+            const double xr = cs * xs + sn * y, yr = -sn * xs + cs * y;
             const double x2 = xr * xr, y2 = yr * yr;
             const double r2 = x2 + y2, r4 = r2 * r2;
             const double h2 = x2 - y2;
@@ -142,18 +145,52 @@ struct Model {
                 px += kx[k] * t[k];
                 py += ky[k] * t[k];
             }
-            const double X = xr * px, Y = yr * py;
-            ox = (cs * X - sn * Y) * sqx * rescale;
-            oy = (sn * X + cs * Y) * sqy * rescale;
+            const double X = xr * px * sqx * aspect, Y = yr * py * sqy;
+            ox = cs * X - sn * Y;
+            oy = sn * X + cs * Y;
             return;
         }
         }
     }
 
-    // undistorted -> distorted by damped Newton (NaN when there is no inverse)
-    inline void inv(double ux, double uy, double& dx, double& dy) const {
+    // does the lens still open up at (x, y)? (Jacobian determinant > 0)
+    inline bool opens(double x, double y) const {
         const double h = 1e-6;
-        double x = ux, y = uy, fx, fy;
+        double a, b, c, d, g, k, l, m;
+        f(x + h, y, a, b);
+        f(x - h, y, c, d);
+        f(x, y + h, g, k);
+        f(x, y - h, l, m);
+        return (a - c) * (k - m) - (g - l) * (b - d) > 0;
+    }
+
+    // undistorted -> distorted (NaN when there is no inverse). A strongly bent lens
+    // folds over further out and has more than one solution: the one that counts is
+    // connected to the lens centre. Where the direct solution is not, it is followed
+    // from the centre outwards.
+    inline void inv(double ux, double uy, double& dx, double& dy) const {
+        newton(ux, uy, ux, uy, dx, dy);
+        if (std::isfinite(dx) && opens(dx, dy) && opens(0.75 * dx, 0.75 * dy) && opens(0.5 * dx, 0.5 * dy)) return;
+        double x = 0, y = 0;
+        for (int k = 1; k <= kSteps; ++k) {
+            const double s = static_cast<double>(k) / kSteps;
+            double nx, ny;
+            newton(s * ux, s * uy, x, y, nx, ny);
+            if (!std::isfinite(nx) || !opens(nx, ny)) {
+                dx = dy = kNaN;
+                return;
+            }
+            x = nx;
+            y = ny;
+        }
+        dx = x;
+        dy = y;
+    }
+
+    // damped Newton from (x, y)
+    inline void newton(double ux, double uy, double x, double y, double& dx, double& dy) const {
+        const double h = 1e-6;
+        double fx, fy;
         f(x, y, fx, fy);
         // start inside the model's domain (a fisheye is undefined far out)
         for (int k = 0; k < 40 && !(std::isfinite(fx) && std::isfinite(fy)); ++k) {
@@ -217,7 +254,7 @@ py::array_t<double> eval_points(int id, DArr params, DArr ctx, DArr xy, bool for
     if (ctx.size() != 7) throw std::invalid_argument("ctx must have 7 values");
     if (xy.ndim() != 2 || xy.shape(1) != 2) throw std::invalid_argument("xy must be (N, 2)");
     const Frame fr = make_frame(ctx.data());
-    const Model m(id, params.data(), static_cast<size_t>(params.size()), fr.fn);
+    const Model m(id, params.data(), static_cast<size_t>(params.size()), fr.fn, fr.pa);
     const py::ssize_t n = xy.shape(0);
     py::array_t<double> out({n, static_cast<py::ssize_t>(2)});
     const double* src = xy.data();
@@ -247,7 +284,7 @@ py::array_t<float> grid(int id, DArr params, DArr ctx, int forward, double x0, d
     if (ctx.size() != 7) throw std::invalid_argument("ctx must have 7 values");
     if (nx <= 0 || ny <= 0) throw std::invalid_argument("grid size must be positive");
     const Frame fr = make_frame(ctx.data());
-    const Model m(id, params.data(), static_cast<size_t>(params.size()), fr.fn);
+    const Model m(id, params.data(), static_cast<size_t>(params.size()), fr.fn, fr.pa);
     py::array_t<float> out({static_cast<py::ssize_t>(ny), static_cast<py::ssize_t>(nx), static_cast<py::ssize_t>(2)});
     float* dst = out.mutable_data();
     {

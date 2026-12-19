@@ -61,9 +61,8 @@ its own maths on 3DE's solve and compares:
 | deviation | 3DE's own deviation vs the deviation RexJaw measures for 3DE's solve | |
 
 **OK** means at most 0.01 px. A failing lens check with a passing pinhole check
-points at a lens model difference. See `HANDOFF_lens.md`, "Where my models may
-differ": the models have not yet been verified against LDPK, and this check is
-the way to verify them.
+points at a lens model difference. Since 17 December 2026 the six models match the
+LD_3DE4 nodes in Nuke (`tests/test_lens_ld_nodes.py`), so none is expected.
 
 The importer does not assume how 3DE hands out a rotation (rows or columns), or
 whether an object group's pose is in world space or relative to the camera. It

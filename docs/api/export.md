@@ -437,8 +437,8 @@ The lens-distortion node uses the node class and knob names of the LDPK Nuke
 plugin that studios install with LDPK.  Parameter knobs are derived from the
 parameter names of our lens model (`rexjaw.core.lens.get_model(name).params`),
 never hard-coded.  The class names and the context-knob names come from the
-mapping table below (checked against an installed LDPK Nuke plugin, not yet
-against LDPK sources; see HANDOFF_pipeline.md); a studio can override any of it
+mapping table below; the exported nodes move pixels exactly as RexJaw does
+(checked in Nuke by tests/test_phase10_dcc.py); a studio can override any of it
 with a JSON profile (ExportOptions.ld_profile).
 
 ### Nuke lens-distortion node
@@ -457,8 +457,8 @@ The lens-distortion node uses the node class and knob names of the LDPK Nuke
 plugin that studios install with LDPK.  Parameter knobs are derived from the
 parameter names of our lens model (`rexjaw.core.lens.get_model(name).params`),
 never hard-coded.  The class names and the context-knob names come from the
-mapping table below (checked against an installed LDPK Nuke plugin, not yet
-against LDPK sources; see HANDOFF_pipeline.md); a studio can override any of it
+mapping table below; the exported nodes move pixels exactly as RexJaw does
+(checked in Nuke by tests/test_phase10_dcc.py); a studio can override any of it
 with a JSON profile (ExportOptions.ld_profile).
 
 ### 3DEqualizer (JSON + import script)

@@ -73,7 +73,7 @@ def build_data(snap: Snapshot) -> dict:
             "id": n.id, "name": cam.name, "footage": footage_pattern(n, "hash") or cam.plate,
             "first": int(n.first_frame), "last": int(n.last_frame), "fps": cam.fps,
             "width": cam.width, "height": cam.height, "pixel_aspect": cam.pixel_aspect,
-            "filmback_cm": [cam.filmback[0] / 10.0, cam.filmback[1] / 10.0], "lens": ld,
+            "filmback_cm": [cam.filmback[0] / 10.0, cam.filmback[0] / 10.0 * cam.height / (cam.width * cam.pixel_aspect)], "lens": ld,
             "frames": [int(f) for f in cam.frames],
             "focal_cm": _r(cam.focal / 10.0),
             "position": _r(cam.matrices[:, :3, 3]), "rotation": _r(cam.matrices[:, :3, :3]),

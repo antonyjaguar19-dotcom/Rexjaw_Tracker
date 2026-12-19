@@ -33,7 +33,8 @@ that means and what it does not.
 - Dynamic distortion keyed by focus distance or focal length, solved per frame
 - Step-by-step lens calibration from a checkerboard (found automatically, at any size)
   or from straight edges in the shot; see [Lens calibration](#lens-calibration)
-- ST-map export, lens library
+- The six models match the LD_3DE4 nodes in Nuke to about 0.0001 px; export the node
+  or ST-maps. Lens library
 
 **Solving**
 - Camera, object and mocap point groups in one bundle adjustment
@@ -64,9 +65,9 @@ that means and what it does not.
 
 The Lens environment (F3) has a guide beside the plate with two ways to measure a lens:
 
-- **Grid Chart**: *Find Chart* lays the grid over a checkerboard, also when the chart
-  runs out of the image. *Calculate Lens* solves the distortion, and the focal length
-  when the chart is seen at an angle.
+- **Grid Chart**: *Find Chart* lays the grid over a checkerboard. Where the chart runs
+  out of the image the grid goes on outside. *Calculate Lens* solves the distortion,
+  and the focal length when the chart is seen at an angle.
 - **Straight Lines**: no chart needed. Click both ends of edges that are straight in
   reality; each line follows its edge. *Calculate Lens* finds the distortion that makes
   them straight and marks a line that does not fit. Lines do not show the focal length.

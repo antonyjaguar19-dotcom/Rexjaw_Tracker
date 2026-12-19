@@ -476,8 +476,7 @@ class LensCalibration(QWidget):
         self.frame_list.clear()
         for f, m in ms.items():
             s = MX.summary(m)
-            it = QListWidgetItem(f"Frame {f}: {m['cols']} x {m['rows']}, {s['auto'] + s['manual']} of "
-                                 f"{s['points']} points placed")
+            it = QListWidgetItem(f"Frame {f}: {m['cols']} x {m['rows']}, {s['auto'] + s['manual']} points placed")
             it.setData(Qt.UserRole, f)
             self.frame_list.addItem(it)
 
@@ -493,8 +492,8 @@ class LensCalibration(QWidget):
                     "grid covers 3 x 3 squares. Then press Grow to Fill.")
         else:
             s = MX.summary(m)
-            text = (f"This frame: {m['cols']} x {m['rows']} grid, {s['auto'] + s['manual']} of {s['points']} points "
-                    "placed. Grey points are not used. Drag a point that sits wrong. "
+            text = (f"This frame: {m['cols']} x {m['rows']} grid, {s['auto'] + s['manual']} points placed. Grey points "
+                    "(outside the image, covered) are not used. Drag a point that sits wrong. "
                     "Ctrl+arrow adds a row or column on that side, Alt+arrow deletes it.")
         self.grid_hint.setText(text)
 

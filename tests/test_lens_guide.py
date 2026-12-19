@@ -99,12 +99,12 @@ def drag(win, a, b) -> None:
 # ------------------------------------------------------------------------- core
 
 
-@pytest.mark.parametrize("frame, size", [(1, (12, 8)), (2, (12, 8)), (3, (13, 8))])
+@pytest.mark.parametrize("frame, size", [(1, (14, 9)), (2, (14, 9)), (3, (15, 10))])
 def test_a_chart_is_found_also_when_it_runs_out_of_the_image(folder, frame, size):
     """OpenCV alone leaves a whole row out on frame 2."""
     m = MX.find(read(folder, f"chart.{frame:04d}.png"))
     assert (m["cols"], m["rows"]) == size
-    assert m["status"].count("auto") >= {1: 94, 2: 89, 3: 104}[frame]
+    assert m["status"].count("auto") >= {1: 95, 2: 90, 3: 104}[frame]
     assert MX.alternating(m, read(folder, f"chart.{frame:04d}.png")) == 1.0
 
 
@@ -116,7 +116,31 @@ def test_a_side_that_stopped_early_goes_on(folder):
     cells = MX._cells(MX.grid(MX.from_detection(detect_any(img))), to_gray8(img))
     for c in cells[:8]:
         m = MX.grow(MX._pack(c, np.full((2, 2), "auto", object), np.ones((2, 2), bool)), img)
-        assert (m["cols"], m["rows"]) == (12, 8)
+        assert (m["cols"], m["rows"]) == (14, 9)
+
+
+def test_the_grid_goes_on_outside_the_image(folder):
+    """Frame 3: the chart fills the image, so the grid ends with one line outside
+    on every side, where the chart is. Frame 1: at the right the chart ends inside
+    the image, and so does the grid."""
+    m = MX.find(read(folder, "chart.0003.png"))
+    G, S = MX.grid(m), MX._arr(m, "status")
+    inside = ((G >= 0) & (G < (1920, 1080))).all(-1)
+    assert not (inside[0].any() or inside[-1].any() or inside[:, 0].any() or inside[:, -1].any())
+    assert inside[1:-1, 1:-1].all() and (S[1:-1, 1:-1] == "auto").all()
+    assert (S[~inside] == "released").all()                               # not used by the calibration
+    model = get_model(MODEL)
+    flat = model.undistort(G.reshape(-1, 2), {**model.defaults(), **TRUTH}, CTX)
+    jj, ii = np.indices(S.shape)
+    board = np.stack([ii, jj], -1).reshape(-1, 2).astype(float)
+    on = (S == "auto").ravel()
+    H_, _ = cv2.findHomography(board[on], flat[on])
+    err = np.linalg.norm(cv2.perspectiveTransform(board.reshape(-1, 1, 2), H_).reshape(-1, 2) - flat, axis=1)
+    assert err[~on].max() < 3.0
+
+    m = MX.find(read(folder, "chart.0001.png"))
+    last = MX.grid(m)[:, -1]
+    assert (last[1:, 0] < 1920).all() and (MX._arr(m, "status")[1:, -1] == "auto").all()
 
 
 def test_no_chart_no_grid(folder):
@@ -166,7 +190,7 @@ def test_a_square_on_chart_leaves_the_focal_length_alone(win, folder):
 
 def test_placing_the_grid_by_hand(win, folder):
     pan, cam = start(win, folder, "chart.####.png")
-    auto = MX.grid(MX.find(read(folder, "chart.0001.png")))
+    auto = MX.grid(MX.find(read(folder, "chart.0001.png")))[1:, 1:]        # (without the lines outside)
     QTest.mouseClick(pan.hand_btn, Qt.LeftButton)
     dw = win.distortion_window
     assert win.viewport.tool is dw.tool and "corners" in pan.grid_hint.text()
@@ -175,8 +199,8 @@ def test_placing_the_grid_by_hand(win, folder):
         drag(win, MX.outline(dw.matrix())[k], q)
     QTest.mouseClick(pan.grow_btn, Qt.LeftButton)
     m = dw.matrix()
-    assert (m["cols"], m["rows"]) == (12, 8) and "fit" not in m
-    assert np.abs(MX.grid(m)[3, 4] - auto[3, 4]).max() < 0.1
+    assert (m["cols"], m["rows"]) == (14, 9) and "fit" not in m
+    assert np.abs(MX.grid(m)[4, 5] - auto[3, 4]).max() < 0.1
     assert pan.calibrate() is not None
     assert lens_error(win.session.project.find(cam.lens_id).distortion) < 0.2
 
@@ -203,9 +227,9 @@ def test_points_are_dragged_where_they_are_seen_on_the_undistorted_plate(win, fo
     QApplication.processEvents()
     dw = win.distortion_window
     win.reg["dg.auto_snap"].trigger()
-    q = np.asarray(dw.matrix()["pts"][2 * 12 + 1])
+    q = np.asarray(dw.matrix()["pts"][3 * 14 + 4])
     drag(win, q, q + (30, 10))
-    got = np.asarray(dw.matrix()["pts"][2 * 12 + 1])
+    got = np.asarray(dw.matrix()["pts"][3 * 14 + 4])
     assert np.abs(got - q - (30, 10)).max() < 2.0 / win.viewport.xf.sx      # (the mouse moves by whole pixels)
 
 

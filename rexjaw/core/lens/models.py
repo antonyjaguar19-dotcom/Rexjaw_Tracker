@@ -2,7 +2,8 @@
 
 Written from published mathematical descriptions (Brown-Conrady radial and
 decentering distortion, the polar-harmonic anamorphic polynomial, equisolid
-fisheye projection). Parameter names and their order follow the names the
+fisheye projection); the order of the steps was settled by feeding coordinates
+through the LD_3DE4 nodes and comparing (tests/test_lens_ld_nodes.py). Parameter names and their order follow the names the
 industry lens-distortion plugins use, so values can be copied across.
 
 Shared conventions of every model here:
@@ -33,6 +34,7 @@ from rexjaw.core.lens import LensContext, LensModel, ParamSpec, backend, registe
 
 NEWTON_TOL = 1e-13      # normalised units (about 1e-10 px)
 NEWTON_ITERS = 60
+STEPS = 32                # from the lens centre outwards, where Newton alone is not sure
 
 
 def frame_geometry(ctx: LensContext) -> tuple[float, float, float, float, float, float]:
@@ -46,6 +48,10 @@ def frame_geometry(ctx: LensContext) -> tuple[float, float, float, float, float,
     cx = w / 2 + ctx.center_offset_mm[0] / sx
     cy = h / 2 - ctx.center_offset_mm[1] / sy
     return cx, cy, sx, sy, r, float(ctx.focal_mm) / r
+
+
+def _aspect(ctx: LensContext) -> float:
+    return float(ctx.pixel_aspect) if ctx.pixel_aspect > 0 else 1.0
 
 
 def ctx_array(ctx: LensContext) -> np.ndarray:
@@ -75,8 +81,8 @@ class PolyLensModel(LensModel):
     def vector(self, p: Mapping[str, float]) -> np.ndarray:
         return np.array([float(p.get(s.name, s.default)) for s in self.params], np.float64)
 
-    def f(self, x: np.ndarray, y: np.ndarray, v: np.ndarray, fn: float):
-        """Undistort in normalised coordinates; v = parameter vector."""
+    def f(self, x: np.ndarray, y: np.ndarray, v: np.ndarray, fn: float, pa: float = 1.0):
+        """Undistort in normalised coordinates; v = parameter vector, pa = pixel aspect."""
         raise NotImplementedError
 
     # -- public interface
@@ -90,7 +96,7 @@ class PolyLensModel(LensModel):
                                 be == "ldpk")
             return out.reshape(xy.shape)
         x, y = to_norm(xy, ctx)
-        ux, uy = self.f(x, y, v, frame_geometry(ctx)[5])
+        ux, uy = self.f(x, y, v, frame_geometry(ctx)[5], _aspect(ctx))
         return from_norm(ux, uy, ctx)
 
     def distort(self, xy, p, ctx):
@@ -103,8 +109,8 @@ class PolyLensModel(LensModel):
                               be == "ldpk")
             return out.reshape(xy.shape)
         ux, uy = to_norm(xy, ctx)
-        fn = frame_geometry(ctx)[5]
-        dx, dy = newton_inverse(lambda a, b: self.f(a, b, v, fn), ux, uy)
+        fn, pa = frame_geometry(ctx)[5], _aspect(ctx)
+        dx, dy = inverse(lambda a, b: self.f(a, b, v, fn, pa), ux, uy)
         return from_norm(dx, dy, ctx)
 
     def grid(self, p, ctx, direction: str, x0: float, y0: float, dx: float, dy: float,
@@ -134,14 +140,44 @@ def _numpy_grid(model, p, ctx, direction, x0, y0, dx, dy, nx, ny) -> np.ndarray:
     return out
 
 
-def newton_inverse(f: Callable, ux: np.ndarray, uy: np.ndarray, h: float = 1e-6):
-    """Solve f(d) = u for d, elementwise, by damped Newton with a central
-    difference Jacobian. Non-converged points are NaN."""
+def inverse(f: Callable, ux: np.ndarray, uy: np.ndarray):
+    """Solve f(d) = u for d, elementwise; NaN where there is no inverse. A
+    strongly bent lens folds over further out and has more than one solution: the
+    one that counts is connected to the lens centre. Where the direct solution is
+    not, it is followed from the centre outwards."""
+    ux, uy = np.asarray(ux, np.float64), np.asarray(uy, np.float64)
+    shape = ux.shape
+    ux, uy = ux.reshape(-1), uy.reshape(-1)
+
+    def opens(x, y, h=1e-6):
+        (a, b), (c, d), (g, k), (l_, m) = f(x + h, y), f(x - h, y), f(x, y + h), f(x, y - h)
+        return (a - c) * (k - m) - (g - l_) * (b - d) > 0
+
+    with np.errstate(invalid="ignore", over="ignore"):
+        dx, dy = newton_inverse(f, ux, uy)
+        ok = np.isfinite(dx) & opens(dx, dy) & opens(0.75 * dx, 0.75 * dy) & opens(0.5 * dx, 0.5 * dy)
+        a = np.flatnonzero(~ok)
+        dx[a] = dy[a] = np.nan
+        x, y = np.zeros(a.size), np.zeros(a.size)
+        for k in range(1, STEPS + 1):
+            if a.size == 0:
+                break
+            s = k / STEPS
+            x, y = newton_inverse(f, s * ux[a], s * uy[a], start=(x, y))
+            on = np.isfinite(x) & opens(x, y)
+            a, x, y = a[on], x[on], y[on]
+        dx[a], dy[a] = x, y
+    return dx.reshape(shape), dy.reshape(shape)
+
+
+def newton_inverse(f: Callable, ux: np.ndarray, uy: np.ndarray, h: float = 1e-6, start=None):
+    """Damped Newton with a central difference Jacobian, from `start` (the
+    default: u itself). Non-converged points are NaN."""
     ux = np.asarray(ux, np.float64)
     uy = np.asarray(uy, np.float64)
     shape = ux.shape
     ux, uy = ux.reshape(-1), uy.reshape(-1)
-    dx, dy = ux.copy(), uy.copy()
+    dx, dy = (ux.copy(), uy.copy()) if start is None else (start[0].copy(), start[1].copy())
     done = np.zeros(ux.shape, bool)
     fx, fy = f(dx, dy)
     # start inside the model's domain (a fisheye is undefined far out)
@@ -222,7 +258,7 @@ class Classic(PolyLensModel):
         _c("Quartic Distortion", lo=-0.5, hi=0.5),
     )
 
-    def f(self, x, y, v, fn):
+    def f(self, x, y, v, fn, pa=1.0):
         ld, sq, kx, ky, qu = v
         x2, y2 = x * x, y * y
         cxx, cxy = ld / sq, (ld + kx) / sq
@@ -252,7 +288,7 @@ class RadialStandard4(PolyLensModel):
         _c("B - Cylindric Bending", lo=-0.1, hi=0.1),
     )
 
-    def f(self, x, y, v, fn):
+    def f(self, x, y, v, fn, pa=1.0):
         c2, u2, v2, c4, u4, v4, phi, b = v
         r2 = x * x + y * y
         rad = 1 + c2 * r2 + c4 * r2 * r2
@@ -271,8 +307,8 @@ class RadialStandard4(PolyLensModel):
 
 
 class RadialFisheye8(PolyLensModel):
-    """Equisolid fisheye: an even radial polynomial (degrees 2..8) in the
-    fisheye image, then equisolid -> rectilinear projection with the focal."""
+    """Equisolid fisheye: equisolid -> rectilinear projection with the focal,
+    then an even radial polynomial (degrees 2..8) in the rectilinear image."""
 
     name = "radial_fisheye_deg8"
     label = "Radial fisheye, degree 8"
@@ -284,18 +320,17 @@ class RadialFisheye8(PolyLensModel):
         _c("Degree 8", lo=-0.5, hi=0.5),
     )
 
-    def f(self, x, y, v, fn):
+    def f(self, x, y, v, fn, pa=1.0):
         c2, c4, c6, c8 = v
-        r2 = x * x + y * y
-        poly = 1 + r2 * (c2 + r2 * (c4 + r2 * (c6 + r2 * c8)))
-        re = np.sqrt(r2) * poly
-        with np.errstate(invalid="ignore", divide="ignore"):
-            arg = re / (2 * fn)
-            theta = 2 * np.arcsin(np.where(np.abs(arg) <= 1, arg, np.nan))
-            ru = fn * np.tan(np.where(theta < math.pi / 2 - 1e-9, theta, np.nan))
-            # scale = ru / rd, with its limit poly at the centre
-            rd = np.sqrt(r2)
-            scale = np.where(rd > 1e-12, ru / np.where(rd > 1e-12, rd, 1.0), poly)
+        rd = np.sqrt(x * x + y * y)
+        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+            arg = rd / (2 * fn)
+            theta = 2 * np.arcsin(np.where(arg <= 1, arg, np.nan))
+            rp = fn * np.tan(np.where(theta < math.pi / 2 - 1e-9, theta, np.nan))
+            r2 = rp * rp
+            poly = 1 + r2 * (c2 + r2 * (c4 + r2 * (c6 + r2 * c8)))
+            # scale = rp / rd, with its limit 1 at the centre
+            scale = poly * np.where(rd > 1e-12, rp / np.where(rd > 1e-12, rd, 1.0), 1.0)
         return x * scale, y * scale
 
 
@@ -309,8 +344,13 @@ def _harmonics(x, y):
     return r2, c2, c4, c6
 
 
-def _anamorphic(x, y, cx, cy, rot_deg, sqx, sqy, rescale=1.0):
-    """cx/cy: coefficient tuples (c02, c22, c04, c24, c44, c06, c26, c46, c66)."""
+def _anamorphic(x, y, cx, cy, rot_deg, sqx, sqy, aspect=1.0):
+    """cx/cy: coefficient tuples (c02, c22, c04, c24, c44, c06, c26, c46, c66).
+
+    The series works on the picture as it lies on the film, squeezed by
+    `aspect` (pixel aspect times Rescale), in the axes of the rotated lens. The
+    way back: unsqueeze and Squeeze-X/Y in the lens axes, then the rotation."""
+    x = x / aspect
     c, s = math.cos(math.radians(rot_deg)), math.sin(math.radians(rot_deg))
     xr = c * x + s * y          # into the lens' own axes
     yr = -s * x + c * y
@@ -321,11 +361,9 @@ def _anamorphic(x, y, cx, cy, rot_deg, sqx, sqy, rescale=1.0):
         return (1 + k[0] * r2 + k[1] * h2 + k[2] * r4 + k[3] * r2 * h2 + k[4] * h4
                 + k[5] * r4 * r2 + k[6] * r4 * h2 + k[7] * r2 * h4 + k[8] * h6)
 
-    X = xr * poly(cx)
-    Y = yr * poly(cy)
-    ux = c * X - s * Y          # back to filmback axes
-    uy = s * X + c * Y
-    return ux * sqx * rescale, uy * sqy * rescale
+    X = xr * poly(cx) * (sqx * aspect)
+    Y = yr * poly(cy) * sqy
+    return c * X - s * Y, s * X + c * Y          # back to filmback axes
 
 
 _ANA4_NAMES = ("Cx02 - Degree 2", "Cy02 - Degree 2", "Cx22 - Degree 2", "Cy22 - Degree 2",
@@ -349,10 +387,10 @@ class AnamorphicStandard4(PolyLensModel):
     cpp_id = 3
     params = tuple(_c(n) for n in _ANA4_NAMES) + _ROT_SQ
 
-    def f(self, x, y, v, fn):
+    def f(self, x, y, v, fn, pa=1.0):
         cx = (v[0], v[2], v[4], v[6], v[8], 0, 0, 0, 0)
         cy = (v[1], v[3], v[5], v[7], v[9], 0, 0, 0, 0)
-        return _anamorphic(x, y, cx, cy, v[10], v[11], v[12])
+        return _anamorphic(x, y, cx, cy, v[10], v[11], v[12], pa)
 
 
 class Anamorphic6(PolyLensModel):
@@ -363,24 +401,25 @@ class Anamorphic6(PolyLensModel):
     cpp_id = 4
     params = tuple(_c(n) for n in _ANA4_NAMES + _ANA6_EXTRA) + _ROT_SQ
 
-    def f(self, x, y, v, fn):
+    def f(self, x, y, v, fn, pa=1.0):
         cx = (v[0], v[2], v[4], v[6], v[8], v[10], v[12], v[14], v[16])
         cy = (v[1], v[3], v[5], v[7], v[9], v[11], v[13], v[15], v[17])
-        return _anamorphic(x, y, cx, cy, v[18], v[19], v[20])
+        return _anamorphic(x, y, cx, cy, v[18], v[19], v[20], pa)
 
 
 class AnamorphicRescaled4(PolyLensModel):
-    """Anamorphic standard degree 4 with an overall rescale of the result."""
+    """Anamorphic standard degree 4 whose series works on a picture squeezed by
+    Rescale on top of the pixel aspect. Rescale alone changes nothing."""
 
     name = "anamorphic_rescaled_deg4"
     label = "Anamorphic rescaled, degree 4"
     cpp_id = 5
     params = AnamorphicStandard4.params + (_c("Rescale", lo=0.25, hi=4.0, default=1.0),)
 
-    def f(self, x, y, v, fn):
+    def f(self, x, y, v, fn, pa=1.0):
         cx = (v[0], v[2], v[4], v[6], v[8], 0, 0, 0, 0)
         cy = (v[1], v[3], v[5], v[7], v[9], 0, 0, 0, 0)
-        return _anamorphic(x, y, cx, cy, v[10], v[11], v[12], v[13])
+        return _anamorphic(x, y, cx, cy, v[10], v[11], v[12], pa * v[13])
 
 
 for _m in (Classic(), RadialStandard4(), RadialFisheye8(), AnamorphicStandard4(), Anamorphic6(),

@@ -14,8 +14,9 @@ REALISTIC = {
                               "B - Cylindric Bending": 0.01},
                              dict(width_px=4096, height_px=2160, focal_mm=18.0, center_offset_mm=(0.1, 0.05),
                                   filmback_mm=(28.25, 14.9))),
-    "radial_fisheye_deg8": ({"Distortion - Degree 2": -0.05, "Quartic Distortion - Degree 4": 0.01,
-                             "Degree 6": -0.002, "Degree 8": 0.0005},
+    # (its polynomial works on the rectilinear image, where the corners of a wide lens are far out)
+    "radial_fisheye_deg8": ({"Distortion - Degree 2": -0.01, "Quartic Distortion - Degree 4": 0.0005,
+                             "Degree 6": -0.00001, "Degree 8": 0.0000002},
                             dict(width_px=1920, height_px=1080, focal_mm=12.0, **S35)),
     "anamorphic_standard_deg4": ({"Cx02 - Degree 2": -0.07, "Cy02 - Degree 2": -0.03, "Cx22 - Degree 2": 0.01,
                                   "Cy22 - Degree 2": -0.02, "Cx04 - Degree 4": 0.01, "Cy04 - Degree 4": 0.005,

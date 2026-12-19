@@ -241,6 +241,11 @@ def _cameras(data, proj: Project, lens_by_id, res: ImportResult) -> dict[str, tu
             fb = ld.get("filmback_cm") or (3.6, 2.4)
             cam.filmback = (float(fb[0]) * 10.0, float(fb[1]) * 10.0)
             cam.pixel_aspect = float(ld.get("pixel_aspect") or 1.0)
+            if cam.width and cam.height and fb[1]:
+                shape = cam.width * cam.pixel_aspect / cam.height
+                if abs(float(fb[0]) / float(fb[1]) / shape - 1) > 0.002:
+                    res.problems.append(f"camera {cam.name!r}: the filmback in 3DE does not have the shape of the plate; "
+                                        "RexJaw takes the height from the plate, so the distortion can differ")
         if not cam.width or not cam.height:
             res.problems.append(f"camera {cam.name!r}: 3DE gave no plate size; 2D positions need it")
         focal = np.asarray(d.get("focal_cm") or [], np.float64) * 10.0

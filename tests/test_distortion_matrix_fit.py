@@ -64,8 +64,10 @@ def test_small_grid_is_moved_and_pulled_onto_the_chart(board):
     assert n == 16 and set(m["status"]) == {"auto"}
     want = np.array([corner(i, j) for j in range(4, 8) for i in range(8, 12)])
     assert np.abs(np.asarray(m["pts"]) - want).max() < 0.2
-    with_fold = MX.set_corner(m, 0, corner(13, 9))            # pulled across the opposite corner
-    assert with_fold["pts"] == m["pts"]
+    folded = MX.set_corner(m, 0, corner(13, 9))               # pulled across the opposite corner: the start
+    assert np.allclose(MX.outline(folded)[0], corner(13, 9))  # grid follows, the other corners may be next
+    grown = {k: v for k, v in m.items() if k != "fit"}
+    assert MX.set_corner(grown, 0, corner(13, 9))["pts"] == m["pts"]
 
 
 def test_growing_keeps_hitting_the_right_corners(board):

@@ -133,3 +133,31 @@ def test_nuke_ldpk_plugin_classes_and_knobs():
             missing[model] = sorted(miss)
         assert "undistort" in info["direction"], info["direction"]
     assert not missing, missing
+
+
+def test_exported_ld_nodes_do_what_rexjaw_does(tmp_path):
+    """Every lens model through the export and the real plugin node: the plate is
+    read where RexJaw reads it. The camera's filmback height (36 x 24 on a 16:9
+    plate) is not the plate's, as in a new project."""
+    from lens_fixtures import REALISTIC
+    from rexjaw.core.lens import get_model, lens_context, lens_params
+
+    exe = _exe("REXJAW_NUKE", r"C:\Program Files\Nuke15.0v4\Nuke15.0.exe")
+    w, h, want = 1920, 1080, {}
+    for model, (params, _ctx) in REALISTIC.items():
+        s = solved_shot(None, n_frames=2, width=w, height=h, lens_model=model, distortion=params)
+        cam = s.project.cameras[0]
+        s.set_attr(cam.id, "filmback", (36.0, 24.0))
+        s.set_attr(cam.id, "pixel_aspect", 2.0 if "anamorphic" in model else 1.0)
+        lens = s.project.find(cam.lens_id)
+        s.set_attr(lens.id, "center_offset", (0.4, -0.25))
+        export_scene(s.project, "nuke_ld", tmp_path / f"{model}.nk")
+        want[model] = (get_model(model), lens_params(lens, 1001.0, cam), lens_context(cam, lens, 1001.0, w, h))
+    d = _run([exe, "-t", str(CHECKS / "nuke_ld_eval.py"), str(w), str(h), *(str(tmp_path / f"{m}.nk") for m in want)])
+    P = np.array(d["points"])
+    for model, (m, p, ctx) in want.items():
+        got = d["files"][f"{model}.nk"]
+        for direction, ours in (("undistort", m.distort(P, p, ctx)), ("distort", m.undistort(P, p, ctx))):
+            err = np.abs(np.array(got[direction]) - ours).max()
+            print(model, direction, f"{err:.6f} px, moves up to {np.abs(ours - P).max():.0f} px")
+            assert err < 5e-4, (model, direction, err)

@@ -118,7 +118,14 @@ def set_corner(m: dict, k: int, xy) -> dict:
     nxt = np.roll(side, -1, 0)
     turn = (side[:, 0] * nxt[:, 1] - side[:, 1] * nxt[:, 0]).tolist()
     if min(turn) <= 1e-6 < max(turn) or max(abs(t) for t in turn) < 1e-6:
-        return m                                        # folded over itself: no such view of a chart
+        if not m.get("fit"):
+            return m                                    # folded over itself: no such view of a chart
+        # the start grid on its way: the next corner is not on the chart yet
+        u, v = (P / (c, r)).T[:, :, None]
+        out = copy.deepcopy(m)
+        out["pts"] = ((1 - u) * (1 - v) * dst[0] + u * (1 - v) * dst[1] + u * v * dst[2] + (1 - u) * v * dst[3]).tolist()
+        out["status"] = ["released"] * len(P)
+        return out
     H = cv2.getPerspectiveTransform(src.astype(np.float32), dst.astype(np.float32))
     Q = cv2.perspectiveTransform(P.reshape(-1, 1, 2), H).reshape(-1, 2)
     out = copy.deepcopy(m)
@@ -310,8 +317,10 @@ GROW_LIMIT = 60        # rows or columns
 def grow(m: dict, img: np.ndarray, noise: float = 0.2) -> dict:
     """Grow the grid over the whole chart: rows and columns are added on every
     side for as long as at least three of their points (and a quarter of them)
-    land on corners. Points where the chart is covered or leaves the image stay
-    unplaced and are not used by the calibration."""
+    land on corners. Where the chart runs out of the image the grid goes on past
+    the border, up to the first line that lies outside altogether. Points where
+    the chart is covered or outside the image stay unplaced and are not used by
+    the calibration."""
     from rexjaw.core.lens.calib_grid import to_gray8
 
     img = to_gray8(img)                                      # (once, not for every row)
@@ -320,9 +329,7 @@ def grow(m: dict, img: np.ndarray, noise: float = 0.2) -> dict:
     todo, before = list(sides), m
     while todo:
         for side in list(todo):
-            m2 = add_side(m, side)
-            n = m2["rows"] if side in ("left", "right") else m2["cols"]
-            new = [i for i, s in enumerate(m2["status"]) if s == "released" and _outer(m2, i, side)]
+            m2, new, n = _next_line(m, side)
             seen = [i for i in new if 0 <= m2["pts"][i][0] < w and 0 <= m2["pts"][i][1] < h]
             hit = 0
             if len(seen) >= min(3, n) and max(m2["cols"], m2["rows"]) <= GROW_LIMIT:
@@ -333,7 +340,87 @@ def grow(m: dict, img: np.ndarray, noise: float = 0.2) -> dict:
                 m = m2
         if not todo and m is not before:       # a side that stopped early may go on now
             todo, before = list(sides), m
+    return _past_border(m, img, noise)
+
+
+def _next_line(m: dict, side: str) -> tuple[dict, list[int], int]:
+    """One more row or column: the matrix, the new points, and how many."""
+    m2 = add_side(m, side)
+    new = [i for i, s in enumerate(m2["status"]) if s == "released" and _outer(m2, i, side)]
+    return m2, new, m2["rows"] if side in ("left", "right") else m2["cols"]
+
+
+def _past_border(m: dict, img: np.ndarray, noise: float) -> dict:
+    """Go on over the image border on the sides where the chart does: a line is
+    added while the one before it still reaches into the image and no point of
+    it well inside the image misses its corner (there the chart has ended)."""
+    h, w = img.shape[:2]
+    m = settle(m, w, h)
+    todo = ["right", "bottom", "left", "top"]
+    while todo and max(m["cols"], m["rows"]) < GROW_LIMIT:
+        for side in list(todo):
+            last = np.array([m["pts"][i] for i in range(len(m["pts"])) if _outer(m, i, side)])
+            if not ((last >= 0) & (last < (w, h))).all(1).any():
+                todo.remove(side)                            # the last line is outside already
+                continue
+            m2, new, _n = _next_line(m, side)
+            m2 = settle(m2, w, h)
+            m2, _hit = snap(m2, img, new, noise)
+            P, edge = np.array(m2["pts"]), 0.4 * local_spacing(m2)
+            missed = [i for i in new if m2["status"][i] == "released"
+                      and edge[i] < P[i][0] < w - edge[i] and edge[i] < P[i][1] < h - edge[i]]
+            if missed:
+                todo.remove(side)
+            else:
+                m = m2
     return m
+
+
+def settle(m: dict, w: int, h: int) -> dict:
+    """Put the points that are not placed where the chart has them, also far
+    outside the image: a flat chart seen through a radial lens is fitted to the
+    placed points. Unchanged where that does not fit."""
+    from scipy.optimize import least_squares
+
+    P, on = grid(m), _arr(m, "status") != "released"
+    if on.sum() < 12 or on.all() or min(on.any(0).sum(), on.any(1).sum()) < 3:
+        return m
+    jj, ii = np.indices(on.shape)
+    G = np.stack([ii, jj], -1) - np.array([ii[on].mean(), jj[on].mean()])
+    G = G / max(1.0, np.abs(G[on]).max())
+    c, r = np.array([w, h]) / 2.0, np.hypot(w, h) / 2.0
+    Q = (P - c) / r                                          # plate, 1 at the image corners
+
+    def flat(q, k1, k2):
+        r2 = (q ** 2).sum(-1, keepdims=True)
+        return q * (1 + k1 * r2 + k2 * r2 * r2)
+
+    def chart(x, g):
+        d = 1 + g @ x[6:8]
+        return np.stack([(g @ x[0:2] + x[2]) / d, (g @ x[3:5] + x[5]) / d], -1)
+
+    g, q = G[on], Q[on]
+    A = np.c_[g, np.ones(len(g))]
+    sx, sy = (np.linalg.lstsq(A, q[:, k], rcond=None)[0] for k in (0, 1))
+    sol = least_squares(lambda x: (flat(q, x[8], x[9]) - chart(x, g)).ravel(),
+                        np.r_[sx, sy, 0, 0, 0, 0], loss="soft_l1", f_scale=1.0 / r, x_scale="jac", max_nfev=200)
+    x = sol.x
+    if np.median(np.linalg.norm(flat(q, x[8], x[9]) - chart(x, g), axis=1)) * r > 0.05 * spacing(m):
+        return m
+    g = G[~on]
+    d = 1 + g @ x[6:8]
+    ideal = np.full((len(g), 2), np.nan)
+    ideal[d > 0.05] = chart(x, g[d > 0.05])                  # (behind the horizon there is no chart)
+    R = np.linalg.norm(ideal, axis=1)
+    s = np.linspace(0, 4, 4001)                              # radius on the plate for a radius on the flat chart
+    f = s * (1 + x[8] * s ** 2 + x[9] * s ** 4)
+    end = int(np.argmax(np.diff(f) <= 0)) if (np.diff(f) <= 0).any() else len(s) - 1
+    ok = np.isfinite(R) & (R < f[end])
+    new = P[~on].copy()
+    new[ok] = c + r * ideal[ok] * (np.interp(R[ok], f[:end + 1], s[:end + 1]) / np.maximum(R[ok], 1e-9))[:, None]
+    P = P.copy()
+    P[~on] = new
+    return {**m, "pts": P.reshape(-1, 2).tolist()}
 
 
 def _outer(m: dict, i: int, side: str) -> bool:

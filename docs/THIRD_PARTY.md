@@ -35,8 +35,12 @@ files that a user can replace.
 The app uses RexJaw's own lens models (`rexjaw/core/lens/models.py`, C++ in
 `cpp/modules/lens/`), written from published mathematical descriptions. The
 parameter names and order follow the names the LDPK models use, so values typed
-over from 3DE or the LDPK Nuke nodes land in the right fields. The exact
-formulas have **not** been checked against LDPK (see HANDOFF_lens.md, "Known gaps").
+over from 3DE or the LDPK Nuke nodes land in the right fields. The results were
+compared with the LD_3DE4 nodes of an installed Nuke plugin (17 December 2026): the
+nodes were given parameters and a coordinate image, and only their output was used,
+no source code. The order of the steps in the fisheye and anamorphic models was
+corrected from that output. `tests/data/ld_nodes.json` keeps the answers as a test
+(this replaces "Where my models may differ" in HANDOFF_lens.md).
 
 `REXJAW_LENS_BACKEND=ldpk|native|numpy` already selects the implementation.
 `ldpk` falls back to `native` with a log warning while `rexjaw._lens.HAS_LDPK`

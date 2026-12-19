@@ -41,10 +41,19 @@ Read this before using the beta on a production shot.
 
 ## Before shipping beyond the beta
 
-- Lens distortion uses RexJaw's own models, written from the published
-  equations. Nothing from the Lens Distortion Plugin Kit (LDPK) is included, and
-  the formulas have not been compared with it (see `docs/THIRD_PARTY.md`). Compare
-  an undistorted plate with your other package before mixing the two on a shot.
+- Lens distortion uses RexJaw's own models; nothing from the Lens Distortion
+  Plugin Kit (LDPK) is included. All six models were compared with the real
+  LD_3DE4 nodes in Nuke 15.0 and give the same positions to about 0.0001 px, both
+  directions, also with pixel aspect and lens centre offset
+  (`tests/test_lens_ld_nodes.py`, `tests/test_phase10_dcc.py`). Past the radius
+  where an extreme lens folds over itself there is no answer: RexJaw leaves it
+  empty, the nodes give some point.
+- Before 17 December 2026 the fisheye and the three anamorphic models did not
+  match the nodes. Calibrate or solve lenses of those models made before that
+  again. Values typed in or imported from 3DE are right as they are.
+- 3DE models RexJaw does not have: Brown-Conrady, Anamorphic Rescaled Degree 6, the
+  stabilizer and homomorphic models, and the four other fisheyes. A scene import
+  names them and brings the lens in without distortion.
 - Exports to Maya (2022), Blender (4.2) and Nuke (15.0) are opened in the real
   application by `tests/test_phase10_dcc.py` (run it with `REXJAW_DCC_TESTS=1`):
   camera, focal length, points and the ST-map arrive as RexJaw has them. Houdini,

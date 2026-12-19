@@ -315,6 +315,7 @@ class DistortionWindow(ControlWindow):
         if add and self.o.snap_added:
             img = self._image()
             if img is not None:
+                m2 = MX.settle(m2, img.shape[1], img.shape[0])       # (also outside the image)
                 new = [i for i in range(len(m2["pts"])) if m2["status"][i] == "released"]
                 m2, _n = MX.snap(m2, img, new, float(self._cam().snap_noise))
         self.selected = set()
